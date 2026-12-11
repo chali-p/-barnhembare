@@ -1,0 +1,1730 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Car,
+  Check,
+  Copy,
+  Download,
+  ImagePlus,
+  Link2,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  SlidersHorizontal,
+  TableProperties,
+  X,
+} from 'lucide-react';
+import {
+  DEFAULT_DRIVER_STATUS,
+  fetchAllReports,
+  fetchDriverStatus,
+  fetchDriverWeatherAssets,
+  fetchRecentDriverAttendance,
+  saveDriverStatus,
+  saveDriverWeatherAsset,
+  saveSystemConfig,
+  saveSystemThemeAssets,
+  updateStaffLeaveStatus,
+  updateSupplyRequestStatus,
+} from '../firebase';
+import {
+  BUILT_IN_USERS,
+  BarnhemUser,
+  DEFAULT_DRIVER_WEATHER_IMAGES,
+  DEFAULT_MENU_GRID_IMAGE,
+  DEFAULT_REGISTER_BANNER_IMAGE,
+  DriverStatusConfig,
+  DriverStatusValue,
+  DriverWeatherAssetsMap,
+  DriverWeatherSlotId,
+  HealthLogRecord,
+  MorningCheckinRecord,
+  StaffAttendanceRecord,
+  StaffLeaveRecord,
+  SupplyRequestRecord,
+  SystemConfig,
+  SystemThemeAssets,
+  formatKidDisplayName,
+} from '../types';
+import {
+  compressImageFile,
+  downloadCsv,
+  formatThaiDateTime,
+} from '../utils/imageCompress';
+import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
+import { ChangePinButton } from './ChangePinModal';
+
+interface SettingsPageProps {
+  user: BarnhemUser;
+  systemConfig: SystemConfig;
+  themeAssets: SystemThemeAssets;
+  onConfigUpdated: (next: SystemConfig) => void;
+  onThemeUpdated: (next: SystemThemeAssets) => void;
+  onUserUpdated?: (updated: BarnhemUser) => void;
+}
+
+type SettingsTab = 'controls' | 'reports';
+type ReportCategory =
+  | 'wakeup'
+  | 'shopping'
+  | 'health'
+  | 'attendance'
+  | 'leave'
+  | 'directory';
+
+export function SettingsPage({
+  user,
+  systemConfig,
+  themeAssets,
+  onConfigUpdated,
+  onThemeUpdated,
+  onUserUpdated,
+}: SettingsPageProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>('controls');
+
+  // Tab 1: Controls & Theme state
+  const [allowWakeupDaily, setAllowWakeupDaily] = useState(
+    systemConfig.allowWakeupDaily
+  );
+  const [enableShopping, setEnableShopping] = useState(
+    systemConfig.enableShopping
+  );
+  const [enableHealth, setEnableHealth] = useState(systemConfig.enableHealth);
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  const [themeLabel, setThemeLabel] = useState(
+    themeAssets.themeLabel || 'ค่าเริ่มต้น'
+  );
+  const [menuGridImage, setMenuGridImage] = useState(themeAssets.menuGridImage);
+  const [registerBannerImage, setRegisterBannerImage] = useState(
+    themeAssets.registerBannerImage
+  );
+  const [savingTheme, setSavingTheme] = useState(false);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
+  const [copiedKey, setCopiedKey] = useState('');
+
+  const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
+
+  // Driver Status (KOOK & KIK) & 4-Season Cartoons state
+  const [driverStatus, setDriverStatus] = useState<DriverStatusConfig>(
+    DEFAULT_DRIVER_STATUS
+  );
+  const [driverWeatherAssets, setDriverWeatherAssets] =
+    useState<DriverWeatherAssetsMap>({});
+  const [savingWeatherSlot, setSavingWeatherSlot] = useState<string>('');
+  const [savingDriverStatus, setSavingDriverStatus] = useState(false);
+  const [recentDriverLogs, setRecentDriverLogs] = useState<
+    StaffAttendanceRecord[]
+  >([]);
+  const [loadingDrivers, setLoadingDrivers] = useState(false);
+
+  // Tab 2: Reports state
+  const [reportCategory, setReportCategory] =
+    useState<ReportCategory>('wakeup');
+  const [loadingReports, setLoadingReports] = useState(false);
+  const [wakeups, setWakeups] = useState<MorningCheckinRecord[]>([]);
+  const [supplies, setSupplies] = useState<SupplyRequestRecord[]>([]);
+  const [healths, setHealths] = useState<HealthLogRecord[]>([]);
+  const [attendances, setAttendances] = useState<StaffAttendanceRecord[]>([]);
+  const [leaves, setLeaves] = useState<StaffLeaveRecord[]>([]);
+  const [previewPhoto, setPreviewPhoto] = useState<string>('');
+
+  const loadDriverPanel = async () => {
+    setLoadingDrivers(true);
+    try {
+      const [statusData, logs, weatherImgs] = await Promise.all([
+        fetchDriverStatus(),
+        fetchRecentDriverAttendance(10),
+        fetchDriverWeatherAssets(),
+      ]);
+      setDriverStatus(statusData);
+      setRecentDriverLogs(logs);
+      setDriverWeatherAssets(weatherImgs);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถโหลดสถานะคนขับรถได้'
+      );
+    } finally {
+      setLoadingDrivers(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadDriverPanel();
+  }, []);
+
+  const handleSaveDriverStatus = async () => {
+    setSavingDriverStatus(true);
+    setStatusMessage('');
+    setErrorMessage('');
+    const now = new Date();
+    const nowTime = now.toLocaleTimeString('th-TH', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const todayKey = `${now.getFullYear()}-${String(
+      now.getMonth() + 1
+    ).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    try {
+      await saveDriverStatus(
+        {
+          kookStatus: driverStatus.kookStatus,
+          kookNote: driverStatus.kookNote,
+          kookStartedAt: driverStatus.kookStartedAt || `${nowTime} น.`,
+          kookStartedAtMs: driverStatus.kookStartedAtMs || 0,
+          kookDateKey: driverStatus.kookDateKey || todayKey,
+          kikStatus: driverStatus.kikStatus,
+          kikNote: driverStatus.kikNote,
+          kikStartedAt: driverStatus.kikStartedAt || `${nowTime} น.`,
+          kikStartedAtMs: driverStatus.kikStartedAtMs || 0,
+          kikDateKey: driverStatus.kikDateKey || todayKey,
+        },
+        user.pin
+      );
+      await loadDriverPanel();
+      setStatusMessage('บันทึกสถานะคนขับรถ KOOK & KIK เรียบร้อยแล้ว');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกสถานะคนขับรถได้'
+      );
+    } finally {
+      setSavingDriverStatus(false);
+    }
+  };
+
+  const handleUploadDriverSeasonSlot = async (
+    slotId: DriverWeatherSlotId,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSavingWeatherSlot(slotId);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 600,
+        quality: 0.72,
+        maxChars: 180000,
+      });
+      await saveDriverWeatherAsset(slotId, compressed, user.pin);
+      setDriverWeatherAssets((prev) => ({ ...prev, [slotId]: compressed }));
+      setStatusMessage('บันทึกรูปการ์ตูนคนขับรถตามสภาพอากาศเรียบร้อยแล้ว');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถอัปโหลดรูปภาพได้'
+      );
+    } finally {
+      setSavingWeatherSlot('');
+      e.target.value = '';
+    }
+  };
+
+  const handleResetDriverSeasonSlot = async (slotId: DriverWeatherSlotId) => {
+    setSavingWeatherSlot(slotId);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      await saveDriverWeatherAsset(slotId, '', user.pin);
+      setDriverWeatherAssets((prev) => {
+        const next = { ...prev };
+        delete next[slotId];
+        return next;
+      });
+      setStatusMessage('ลบรูปเฉพาะฤดูออกแล้ว (ใช้รูปหลักเริ่มต้นแทน)');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถรีเซ็ตรูปภาพได้'
+      );
+    } finally {
+      setSavingWeatherSlot('');
+    }
+  };
+
+  const loadReports = async () => {
+    setLoadingReports(true);
+    setErrorMessage('');
+    try {
+      const data = await fetchAllReports(100);
+      setWakeups(data.wakeups);
+      setSupplies(data.supplies);
+      setHealths(data.healths);
+      setAttendances(data.attendances);
+      setLeaves(data.leaves);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถโหลดข้อมูลรายงานได้'
+      );
+    } finally {
+      setLoadingReports(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'reports') {
+      void loadReports();
+    }
+  }, [activeTab]);
+
+  const handleSaveControls = async () => {
+    setSavingConfig(true);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      const next: SystemConfig = {
+        allowWakeupDaily,
+        enableShopping,
+        enableHealth,
+      };
+      await saveSystemConfig(next, user.pin);
+      onConfigUpdated(next);
+      setStatusMessage('บันทึกการตั้งค่าปุ่มคำสั่งเด็กเรียบร้อยแล้ว');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกการตั้งค่าได้'
+      );
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleThemeImageUpload = async (
+    target: 'menu' | 'register',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMessage('');
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 1200,
+        quality: 0.78,
+        maxChars: 420000,
+      });
+      if (target === 'menu') {
+        setMenuGridImage(compressed);
+      } else {
+        setRegisterBannerImage(compressed);
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถอัปโหลดรูปภาพได้'
+      );
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleSaveTheme = async () => {
+    setSavingTheme(true);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      const next: SystemThemeAssets = {
+        menuGridImage,
+        registerBannerImage,
+        themeLabel: themeLabel.trim() || 'ธีมพิเศษ',
+      };
+      await saveSystemThemeAssets(next, user.pin);
+      onThemeUpdated(next);
+      setStatusMessage('อัปเดตรูปภาพธีมหน้าหลักเรียบร้อยแล้ว');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกรูปภาพธีมได้'
+      );
+    } finally {
+      setSavingTheme(false);
+    }
+  };
+
+  const handleResetTheme = async () => {
+    setSavingTheme(true);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      const next: SystemThemeAssets = {
+        menuGridImage: '',
+        registerBannerImage: '',
+        themeLabel: 'ค่าเริ่มต้น',
+      };
+      await saveSystemThemeAssets(next, user.pin);
+      setMenuGridImage('');
+      setRegisterBannerImage('');
+      setThemeLabel('ค่าเริ่มต้น');
+      onThemeUpdated(next);
+      setStatusMessage('รีเซ็ตเป็นรูปภาพเริ่มต้นเรียบร้อยแล้ว');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถรีเซ็ตรูปภาพได้'
+      );
+    } finally {
+      setSavingTheme(false);
+    }
+  };
+
+  const handleSupplyStatus = async (
+    id: string,
+    status: 'pending' | 'approved' | 'purchased'
+  ) => {
+    try {
+      await updateSupplyRequestStatus(id, status);
+      setSupplies((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, status } : item))
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'อัปเดตสถานะไม่สำเร็จ'
+      );
+    }
+  };
+
+  const handleLeaveStatus = async (
+    id: string,
+    status: StaffLeaveRecord['status']
+  ) => {
+    try {
+      await updateStaffLeaveStatus(id, status, user.pin);
+      setLeaves((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, status } : item))
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'อัปเดตสถานะไม่สำเร็จ'
+      );
+    }
+  };
+
+  const getAttendanceActionLabel = (
+    actionType: StaffAttendanceRecord['actionType']
+  ) => {
+    switch (actionType) {
+      case 'clock_in':
+        return 'เข้างาน';
+      case 'clock_out':
+        return 'ออกงาน';
+      case 'night_watch':
+        return 'ไนท์วอช';
+      case 'emergency_leave':
+        return 'ลาด่วนฉุกเฉิน';
+      default:
+        return 'ขับรถนอกเวลา (OT)';
+    }
+  };
+
+  const getLeaveTypeLabel = (row: StaffLeaveRecord) => {
+    if (row.requestType === 'swap' || row.leaveType === 'swap') {
+      return `แลกกะ (${row.swapWithName || '-'})`;
+    }
+    if (row.leaveType === 'long_leave') return 'ลาหยุดยาว';
+    if (row.leaveType === 'sick_cert') return 'ลาป่วย (มีใบรับรองแพทย์)';
+    if (row.leaveType === 'sick_nocert') return 'ลาป่วย (ไม่มีใบรับรองแพทย์)';
+    if (row.leaveType === 'ot_holiday') return 'วันหยุดชดเชย OT';
+    if (row.leaveType === 'sick') return 'ลาป่วย';
+    if (row.leaveType === 'vacation') return 'ลาพักร้อน';
+    return 'ลากิจ';
+  };
+
+  const getLeaveStatusLabel = (status: StaffLeaveRecord['status']) => {
+    switch (status) {
+      case 'approved':
+        return 'อนุมัติแล้ว';
+      case 'rejected':
+        return 'ไม่อนุมัติ';
+      case 'acknowledged':
+        return 'รับทราบแล้ว';
+      default:
+        return 'รออนุมัติ';
+    }
+  };
+
+  const handleExportCsv = () => {
+    const todayTag = new Date().toISOString().slice(0, 10);
+    if (reportCategory === 'wakeup') {
+      downloadCsv(
+        `barnhem-wakeup-${todayTag}.csv`,
+        ['ชื่อเล่น', 'PIN', 'สถานะ', 'วันที่เช็กอิน', 'โหมดอุปกรณ์', 'หมายเหตุ', 'เวลาบันทึก'],
+        wakeups.map((r) => [
+          r.role === 'kid'
+            ? formatKidDisplayName(r.nickname, r.userId)
+            : r.nickname,
+          r.userId,
+          r.role === 'kid' ? 'น้อง' : 'พี่เลี้ยง',
+          r.checkedInDate,
+          r.deviceMode,
+          r.note || '-',
+          formatThaiDateTime(r.createdAt),
+        ])
+      );
+    } else if (reportCategory === 'shopping') {
+      downloadCsv(
+        `barnhem-shopping-${todayTag}.csv`,
+        ['ผู้เบิก', 'หมวดหมู่', 'รายการ', 'จำนวน', 'หน่วย', 'ราคา(บาท)', 'สถานะ', 'รายละเอียด/ร้านค้า', 'เวลาบันทึก'],
+        supplies.map((r) => [
+          r.role === 'kid'
+            ? formatKidDisplayName(r.nickname, r.userId)
+            : r.nickname,
+          r.category || 'ค่าของใช้ส่วนตัว',
+          r.itemName,
+          r.quantity,
+          r.unit,
+          r.estimatedPrice,
+          r.status,
+          r.note || '-',
+          formatThaiDateTime(r.createdAt),
+        ])
+      );
+    } else if (reportCategory === 'health') {
+      downloadCsv(
+        `barnhem-health-${todayTag}.csv`,
+        ['ชื่อเล่น', 'เดือน', 'น้ำหนัก(กก.)', 'ส่วนสูง(ซม.)', 'ไซส์เสื้อ', 'เบอร์รองเท้า', 'อาการ/สุขภาพ', 'หมายเหตุ', 'เวลาบันทึก'],
+        healths.map((r) => [
+          r.role === 'kid'
+            ? formatKidDisplayName(r.nickname, r.userId)
+            : r.nickname,
+          r.monthKey,
+          r.weightKg,
+          r.heightCm,
+          r.shirtSize || '-',
+          r.shoeSize || '-',
+          r.condition,
+          r.note || '-',
+          formatThaiDateTime(r.createdAt),
+        ])
+      );
+    } else if (reportCategory === 'attendance') {
+      downloadCsv(
+        `barnhem-attendance-${todayTag}.csv`,
+        ['พี่เลี้ยง', 'PIN', 'ประเภท', 'กะงาน', 'โหมดอุปกรณ์', 'หมายเหตุ', 'เวลาบันทึก'],
+        attendances.map((r) => [
+          r.nickname,
+          r.userId,
+          getAttendanceActionLabel(r.actionType),
+          r.shiftLabel || '-',
+          r.deviceMode,
+          r.note || '-',
+          formatThaiDateTime(r.createdAt),
+        ])
+      );
+    } else if (reportCategory === 'directory') {
+      downloadCsv(
+        `barnhem-members-${todayTag}.csv`,
+        ['ชื่อ', 'ตำแหน่ง', 'ประเภทบัญชี', 'สถานะมือถือ', 'เช็กอินเช้า', 'PIN'],
+        BUILT_IN_USERS.map((u) => [
+          u.role === 'kid' ? formatKidDisplayName(u.nickname, u) : u.nickname,
+          u.position,
+          u.role === 'staff' ? 'ผู้ใหญ่/พี่เลี้ยง' : 'เด็ก',
+          u.hasMobile ? 'มีมือถือ 📱' : 'ไม่มีมือถือ',
+          u.role === 'kid'
+            ? u.hasMobile
+              ? 'วันอาทิตย์ (กลุ่ม 📱)'
+              : 'จันทร์–อาทิตย์'
+            : '-',
+          isMasterAdmin ? u.pin : '••••',
+        ])
+      );
+    } else {
+      downloadCsv(
+        `barnhem-leaves-${todayTag}.csv`,
+        ['พี่เลี้ยง', 'ประเภทคำขอ', 'วันที่เริ่ม', 'ถึงวันที่', 'เหตุผล', 'สถานะ', 'เวลาบันทึก'],
+        leaves.map((r) => [
+          r.nickname,
+          getLeaveTypeLabel(r),
+          r.leaveDate,
+          r.endDate || r.leaveDate,
+          r.reason,
+          getLeaveStatusLabel(r.status),
+          formatThaiDateTime(r.createdAt),
+        ])
+      );
+    }
+  };
+
+  const baseUrl =
+    typeof window !== 'undefined' ? window.location.origin : '';
+  const lineLinks = [
+    { key: 'register', label: 'ลงทะเบียนผู้ใช้ใหม่' },
+    { key: 'morning-checkin', label: 'เช็กอินตื่นเช้า' },
+    { key: 'shopping', label: 'เบิกรายการซื้อของใช้' },
+    { key: 'health', label: 'อัปเดตข้อมูลสุขภาพ' },
+    { key: 'attendance', label: 'เข้า-ออกงาน' },
+    { key: 'leave', label: 'แจ้งลางาน' },
+    { key: 'driver', label: 'เช็คสถานะคนขับรถ' },
+    { key: 'settings', label: 'ตั้งค่าปุ่มคำสั่งเด็ก' },
+  ];
+
+  const copyLink = async (key: string) => {
+    const full = `${baseUrl}/?page=${key}`;
+    try {
+      await navigator.clipboard.writeText(full);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 1800);
+    } catch {
+      // Fallback ignored
+    }
+  };
+
+  return (
+    <main className="max-w-5xl mx-auto px-3 sm:px-6 py-5 pb-safe space-y-5">
+      {/* Staff Greeting Card */}
+      <div className="rounded-3xl bg-white border-2 border-[#EDD8C7] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+        <div className="flex items-center gap-3">
+          <BearAvatar className="w-12 h-12 shrink-0" />
+          <div>
+            <p className="text-sm font-bold text-[#388575]">
+              สวัสดี {user.isMasterAdmin ? 'ทีมงาน BARNHEM' : user.nickname}
+            </p>
+            <h1 className="text-xl sm:text-2xl font-bold text-[#4A2E20] font-display">
+              ตั้งค่าปุ่มคำสั่งเด็ก &amp; สรุปข้อมูล
+            </h1>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <ChangePinButton user={user} onPinChanged={onUserUpdated} />
+          {/* Main 2-Tab Switcher */}
+          <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-[#FFF3E8] border border-[#EAD5C3]">
+            <button
+              type="button"
+              onClick={() => setActiveTab('controls')}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'controls'
+                  ? 'bg-white text-[#4A2E20] shadow-xs'
+                  : 'text-[#7C5C4C] hover:text-[#4A2E20]'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>ตั้งค่า &amp; รูปธีม</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('reports')}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'reports'
+                  ? 'bg-white text-[#4A2E20] shadow-xs'
+                  : 'text-[#7C5C4C] hover:text-[#4A2E20]'
+              }`}
+            >
+              <TableProperties className="w-4 h-4" />
+              <span>ดูสรุปข้อมูลทั้งหมด</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {statusMessage && (
+        <BearAlertBox variant="success">
+          <p className="font-semibold">{statusMessage}</p>
+        </BearAlertBox>
+      )}
+      {errorMessage && (
+        <BearAlertBox variant="error">
+          <p className="font-semibold">{errorMessage}</p>
+        </BearAlertBox>
+      )}
+
+      {/* TAB 1: Controls, Driver Status & Seasonal Theme Uploader */}
+      {activeTab === 'controls' && (
+        <div className="space-y-5">
+          {/* Driver Status Card (KOOK & KIK) inside ตั้งค่าปุ่มคำสั่งเด็ก */}
+          <section className="rounded-3xl bg-white border-2 border-[#B6E4D4] p-5 sm:p-6 shadow-sm space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-[#E3F3EE] text-[#287863] flex items-center justify-center shrink-0">
+                  <Car className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-[#4A2E20] font-display">
+                    เช็คสถานะคนขับรถ (KOOK &amp; KIK)
+                  </h2>
+                  <p className="text-xs text-[#7C5C4C]">
+                    ตรวจสอบและอัปเดตสถานะการขับรถของพี่กุ๊กและพี่กิ๊ก พร้อมประวัติเข้า-ออกงานล่าสุด
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadDriverPanel()}
+                disabled={loadingDrivers}
+                className="self-start sm:self-auto min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#287863] inline-flex items-center gap-1.5 hover:bg-[#D8F2E8]"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingDrivers ? 'animate-spin' : ''}`}
+                />
+                <span>อัปเดตสถานะล่าสุด</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* KOOK & KIK Illustration */}
+              <div className="lg:col-span-4 overflow-hidden rounded-2xl border-2 border-[#B6E4D4] bg-[#EEF9F4]">
+                <img
+                  src="/assets/aistudio/Gemini_Generated_Image_ftudq8ftudq8ftud_405e9f35.jpeg"
+                  alt="KOOK และ KIK คนขับรถประจำ BARNHEM"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-auto block"
+                />
+              </div>
+
+              {/* KOOK & KIK Status Controls */}
+              <div className="lg:col-span-8 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* KOOK Card */}
+                  <div className="rounded-2xl bg-[#FFFDF9] border border-[#EAD5C3] p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-base text-[#4A2E20] font-display">
+                        คนขับรถ: KOOK (กุ๊ก)
+                      </span>
+                      <span className="text-xs font-bold text-[#287863]">
+                        {driverStatus.kookStatus === 'driving_kids' ||
+                        driverStatus.kookStatus === 'driving'
+                          ? 'กำลังขับรถรับ-ส่งน้อง'
+                          : driverStatus.kookStatus === 'driving_ot'
+                          ? 'ขับรถนอกเวลา (OT)'
+                          : 'ว่าง / อยู่ที่มูลนิธิ'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'at_foundation', label: 'อยู่ที่มูลนิธิ' },
+                          { id: 'driving_kids', label: 'รับ-ส่งน้อง' },
+                          { id: 'driving_ot', label: 'ขับนอกเวลา' },
+                        ] as { id: DriverStatusValue; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            setDriverStatus((prev) => ({
+                              ...prev,
+                              kookStatus: opt.id,
+                            }))
+                          }
+                          className={`min-h-[38px] px-2 py-1.5 rounded-xl border text-[11px] font-bold transition-all ${
+                            driverStatus.kookStatus === opt.id
+                              ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F]'
+                              : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:border-[#388575]/40'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={driverStatus.kookNote}
+                      onChange={(e) =>
+                        setDriverStatus((prev) => ({
+                          ...prev,
+                          kookNote: e.target.value,
+                        }))
+                      }
+                      placeholder="เส้นทาง / หมายเหตุของ KOOK"
+                      className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#E6D0BE] px-3 py-1.5 text-xs text-[#4A2E20] placeholder:text-[#A98D7B] focus:outline-none focus:border-[#388575]"
+                    />
+                  </div>
+
+                  {/* KIK Card */}
+                  <div className="rounded-2xl bg-[#FFFDF9] border border-[#EAD5C3] p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-base text-[#4A2E20] font-display">
+                        คนขับรถ: KIK (กิ๊ก)
+                      </span>
+                      <span className="text-xs font-bold text-[#287863]">
+                        {driverStatus.kikStatus === 'driving_kids' ||
+                        driverStatus.kikStatus === 'driving'
+                          ? 'กำลังขับรถรับ-ส่งน้อง'
+                          : driverStatus.kikStatus === 'driving_ot'
+                          ? 'ขับรถนอกเวลา (OT)'
+                          : 'ว่าง / อยู่ที่มูลนิธิ'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'at_foundation', label: 'อยู่ที่มูลนิธิ' },
+                          { id: 'driving_kids', label: 'รับ-ส่งน้อง' },
+                          { id: 'driving_ot', label: 'ขับนอกเวลา' },
+                        ] as { id: DriverStatusValue; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            setDriverStatus((prev) => ({
+                              ...prev,
+                              kikStatus: opt.id,
+                            }))
+                          }
+                          className={`min-h-[38px] px-2 py-1.5 rounded-xl border text-[11px] font-bold transition-all ${
+                            driverStatus.kikStatus === opt.id
+                              ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F]'
+                              : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:border-[#388575]/40'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={driverStatus.kikNote}
+                      onChange={(e) =>
+                        setDriverStatus((prev) => ({
+                          ...prev,
+                          kikNote: e.target.value,
+                        }))
+                      }
+                      placeholder="เส้นทาง / หมายเหตุของ KIK"
+                      className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#E6D0BE] px-3 py-1.5 text-xs text-[#4A2E20] placeholder:text-[#A98D7B] focus:outline-none focus:border-[#388575]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-xs text-[#7C5C4C]">
+                    {driverStatus.updatedAt
+                      ? `อัปเดตล่าสุด: ${formatThaiDateTime(driverStatus.updatedAt)}`
+                      : 'ยังไม่ได้บันทึกการอัปเดตสถานะล่าสุด'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={savingDriverStatus}
+                    onClick={handleSaveDriverStatus}
+                    className="min-h-[44px] rounded-2xl bg-[#388575] text-white font-bold text-xs sm:text-sm px-5 py-2.5 flex items-center justify-center gap-2 hover:bg-[#2E7062] active:scale-[0.98] transition-all disabled:opacity-60"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>
+                      {savingDriverStatus
+                        ? 'กำลังบันทึกสถานะ...'
+                        : 'บันทึกสถานะคนขับรถ'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Recent Staff Driving & Attendance Check-ins */}
+                <div className="pt-3 border-t border-[#E6EFEA]">
+                  <div className="text-xs font-bold text-[#4A2E20] mb-2">
+                    บันทึกเวลาคนขับรถ / พี่เลี้ยงล่าสุด ({recentDriverLogs.length})
+                  </div>
+                  {recentDriverLogs.length === 0 ? (
+                    <p className="text-xs text-[#7C5C4C]">
+                      ยังไม่มีประวัติการลงเวลาขับรถหรือเข้า-ออกงาน
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+                      {recentDriverLogs.map((log) => (
+                        <div
+                          key={log.id}
+                          className="flex items-center gap-2.5 rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] p-2 text-xs"
+                        >
+                          {log.photoDataUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewPhoto(log.photoDataUrl)}
+                              className="w-10 h-10 rounded-lg overflow-hidden border border-[#EAD5C3] shrink-0"
+                            >
+                              <img
+                                src={log.photoDataUrl}
+                                alt={log.nickname}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="font-bold text-[#4A2E20] truncate">
+                              {log.nickname} ·{' '}
+                              <span className="text-[#287863]">
+                                {getAttendanceActionLabel(log.actionType)}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[#7C5C4C] truncate">
+                              {log.note ? `${log.note} · ` : ''}
+                              {formatThaiDateTime(log.createdAt)}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Kid Command Toggles */}
+            <section className="rounded-3xl bg-white border-2 border-[#EDD8C7] p-5 sm:p-6 shadow-sm space-y-5">
+            <div>
+              <h2 className="text-lg font-bold text-[#4A2E20] font-display">
+                ตั้งค่าปุ่มคำสั่งเด็ก
+              </h2>
+              <p className="text-xs text-[#7C5C4C] mt-0.5">
+                กำหนดวันและสิทธิ์การกดปุ่มต่างๆ ในหน้าแรกสำหรับน้องๆ
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              {/* Wakeup Schedule Toggle */}
+              <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-bold text-sm text-[#4A2E20]">
+                    วันเปิดเช็กอินตื่นเช้า
+                  </div>
+                  <div className="text-xs text-[#7C5C4C] mt-0.5">
+                    {allowWakeupDaily
+                      ? 'เปิดให้กดเช็กอินได้ทุกวัน'
+                      : 'ค่าเริ่มต้น: เปิดให้กดได้เฉพาะวันอาทิตย์'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowWakeupDaily}
+                  onClick={() => setAllowWakeupDaily((v) => !v)}
+                  className={`shrink-0 min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold border-2 transition-all ${
+                    allowWakeupDaily
+                      ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F]'
+                      : 'bg-white border-[#DFC4AE] text-[#7C5C4C]'
+                  }`}
+                >
+                  {allowWakeupDaily ? 'เปิดทุกวัน' : 'เฉพาะวันอาทิตย์'}
+                </button>
+              </div>
+
+              {/* Shopping Toggle */}
+              <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-bold text-sm text-[#4A2E20]">
+                    ปุ่มเบิกรายการซื้อของใช้
+                  </div>
+                  <div className="text-xs text-[#7C5C4C] mt-0.5">
+                    เปิดหรือปิดการส่งคำขอเบิกซื้อของใช้
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enableShopping}
+                  onClick={() => setEnableShopping((v) => !v)}
+                  className={`shrink-0 min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold border-2 transition-all ${
+                    enableShopping
+                      ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F]'
+                      : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
+                  }`}
+                >
+                  {enableShopping ? 'เปิดใช้งาน' : 'ปิดใช้งาน'}
+                </button>
+              </div>
+
+              {/* Health Toggle */}
+              <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-bold text-sm text-[#4A2E20]">
+                    ปุ่มอัปเดตข้อมูลสุขภาพประจำเดือน
+                  </div>
+                  <div className="text-xs text-[#7C5C4C] mt-0.5">
+                    เปิดหรือปิดการบันทึกน้ำหนัก ส่วนสูง และสุขภาพ
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enableHealth}
+                  onClick={() => setEnableHealth((v) => !v)}
+                  className={`shrink-0 min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold border-2 transition-all ${
+                    enableHealth
+                      ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F]'
+                      : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
+                  }`}
+                >
+                  {enableHealth ? 'เปิดใช้งาน' : 'ปิดใช้งาน'}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={savingConfig}
+              onClick={handleSaveControls}
+              className="w-full min-h-[50px] rounded-2xl bg-[#388575] text-white font-bold text-sm px-5 py-3 flex items-center justify-center gap-2 hover:bg-[#2E7062] active:scale-[0.98] transition-all disabled:opacity-60"
+            >
+              <Save className="w-4 h-4" />
+              <span>
+                {savingConfig ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่าปุ่มคำสั่ง'}
+              </span>
+            </button>
+
+            {/* LINE Rich Menu Deep Links Helper */}
+            <div className="pt-4 border-t border-[#F2E4D8] space-y-2.5">
+              <div className="flex items-center gap-1.5 text-sm font-bold text-[#4A2E20]">
+                <Link2 className="w-4 h-4 text-[#388575]" />
+                <span>ลิงก์สำหรับปุ่มใน LINE Rich Menu</span>
+              </div>
+              <div className="space-y-1.5">
+                {lineLinks.map((item) => (
+                  <div
+                    key={item.key}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-bold text-[#4A2E20]">
+                        {item.label}
+                      </span>
+                      <span className="ml-2 text-[#7C5C4C] font-mono">
+                        ?page={item.key}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyLink(item.key)}
+                      className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#DFC4AE] font-semibold text-[#4A2E20] hover:bg-[#FFF3E8]"
+                    >
+                      {copiedKey === item.key ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#388575]" />
+                          <span>คัดลอกแล้ว</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>คัดลอก</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* Seasonal Theme Images Uploader */}
+          <section className="rounded-3xl bg-white border-2 border-[#EDD8C7] p-5 sm:p-6 shadow-sm space-y-5">
+            <div>
+              <h2 className="text-lg font-bold text-[#4A2E20] font-display">
+                เปลี่ยนรูปภาพหน้าหลักตามเทศกาล
+              </h2>
+              <p className="text-xs text-[#7C5C4C] mt-0.5">
+                อัปโหลดภาพธีมใหม่ (เช่น สงกรานต์, เปิดเทอม, ปิดเทอม) ระบบจะย่อขนาดให้อัตโนมัติ
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="theme-label"
+                className="block text-sm font-bold text-[#4A2E20] mb-1.5"
+              >
+                ชื่อธีมเทศกาล
+              </label>
+              <input
+                id="theme-label"
+                type="text"
+                maxLength={80}
+                value={themeLabel}
+                onChange={(e) => setThemeLabel(e.target.value)}
+                placeholder="เช่น ธีมสงกรานต์ 2026"
+                className="w-full min-h-[46px] rounded-2xl bg-[#FFF9F2] border-2 border-[#E6D0BE] px-4 py-2 text-sm text-[#4A2E20] focus:outline-none focus:border-[#388575]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Image 1: Menu Grid */}
+              <div className="space-y-2">
+                <span className="block text-xs font-bold text-[#4A2E20]">
+                  รูปภาพที่ 1: ภาพเมนู 6 ช่อง
+                </span>
+                <div className="overflow-hidden rounded-2xl border border-[#EAD5C3] bg-[#FFF9F2] aspect-[2500/1686]">
+                  <img
+                    src={menuGridImage || DEFAULT_MENU_GRID_IMAGE}
+                    alt="ตัวอย่างภาพเมนู 6 ช่อง"
+                    className="w-full h-full object-cover block"
+                  />
+                </div>
+                <label className="min-h-[42px] rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] px-3 py-2 flex items-center justify-center gap-1.5 text-xs font-bold text-[#4A2E20] cursor-pointer hover:bg-[#FFE8D6]">
+                  <ImagePlus className="w-4 h-4 text-[#D65A69]" />
+                  <span>เปลี่ยนภาพเมนู 6 ช่อง</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => handleThemeImageUpload('menu', e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {/* Image 2: Register Banner */}
+              <div className="space-y-2">
+                <span className="block text-xs font-bold text-[#4A2E20]">
+                  รูปภาพที่ 2: ภาพลงทะเบียนผู้ใช้ใหม่
+                </span>
+                <div className="overflow-hidden rounded-2xl border border-[#EAD5C3] bg-[#FFF9F2] aspect-square max-h-44 mx-auto">
+                  <img
+                    src={registerBannerImage || DEFAULT_REGISTER_BANNER_IMAGE}
+                    alt="ตัวอย่างภาพลงทะเบียน"
+                    className="w-full h-full object-cover block"
+                  />
+                </div>
+                <label className="min-h-[42px] rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] px-3 py-2 flex items-center justify-center gap-1.5 text-xs font-bold text-[#4A2E20] cursor-pointer hover:bg-[#FFE8D6]">
+                  <ImagePlus className="w-4 h-4 text-[#D65A69]" />
+                  <span>เปลี่ยนภาพลงทะเบียน</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => handleThemeImageUpload('register', e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={savingTheme}
+                onClick={handleSaveTheme}
+                className="flex-1 min-h-[50px] rounded-2xl bg-[#4A2E20] text-white font-bold text-sm px-5 py-3 flex items-center justify-center gap-2 hover:bg-[#3A2318] active:scale-[0.98] transition-all disabled:opacity-60"
+              >
+                <BearPawIcon className="w-4 h-4" />
+                <span>{savingTheme ? 'กำลังบันทึก...' : 'บันทึกรูปภาพธีม'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingTheme}
+                onClick={handleResetTheme}
+                className="min-h-[50px] rounded-2xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] font-bold text-sm px-4 py-3 flex items-center justify-center gap-1.5 hover:bg-[#FFE8D6]"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>รีเซ็ตค่าเริ่มต้น</span>
+              </button>
+            </div>
+          </section>
+          </div>
+
+          {/* 8 Seasonal Driver Cartoon Upload Slots (Master Admin 1942 Only) */}
+          {isMasterAdmin && (
+            <section className="rounded-3xl bg-white border-2 border-[#B6E4D4] p-5 sm:p-6 shadow-sm space-y-5">
+              <div>
+                <h2 className="text-lg font-bold text-[#4A2E20] font-display">
+                  อัปโหลดรูปการ์ตูนคนขับรถ 4 ฤดู (8 ช่อง — เฉพาะผู้ดูแล 1942)
+                </h2>
+                <p className="text-xs text-[#7C5C4C] mt-0.5">
+                  รูปภาพบนการ์ด KOOK &amp; KIK จะเปลี่ยนตามหมุดสภาพอากาศของอำเภอถลางโดยอัตโนมัติ (ย่อขนาดไม่เกิน 600px)
+                </p>
+              </div>
+
+              {(
+                [
+                  { driver: 'kook', title: '🌻 พี่กุ๊ก (KOOK) — 4 สภาพอากาศ' },
+                  { driver: 'kik', title: '🦋 พี่กิ๊ก (KIK) — 4 สภาพอากาศ' },
+                ] as const
+              ).map(({ driver, title }) => (
+                <div key={driver} className="space-y-3">
+                  <div className="text-sm font-bold text-[#287863]">{title}</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {(
+                      [
+                        { mood: 'rain', label: '🌧️ ฝนตก' },
+                        { mood: 'hot', label: '☀️ แดดจัด' },
+                        { mood: 'clear', label: '⛅ แจ่มใส' },
+                        { mood: 'cold', label: '❄️ อากาศหนาว' },
+                      ] as const
+                    ).map(({ mood, label }) => {
+                      const slotId = `${driver}_${mood}` as DriverWeatherSlotId;
+                      const currentImg = driverWeatherAssets[slotId];
+                      const busy = savingWeatherSlot === slotId;
+                      return (
+                        <div
+                          key={slotId}
+                          className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] p-2.5 space-y-2"
+                        >
+                          <div className="text-xs font-bold text-[#5C3A21] text-center">
+                            {label}
+                          </div>
+                          <div className="overflow-hidden rounded-xl border border-[#C1E8DA] bg-white aspect-square">
+                            <img
+                              src={
+                                currentImg ||
+                                DEFAULT_DRIVER_WEATHER_IMAGES[slotId]
+                              }
+                              alt={slotId}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover block"
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <label className="min-h-[34px] rounded-lg bg-white border border-[#B6E4D4] px-2 py-1 flex items-center justify-center gap-1 text-[11px] font-bold text-[#287863] cursor-pointer hover:bg-[#D8F2E8]">
+                              <ImagePlus className="w-3.5 h-3.5" />
+                              <span>{busy ? 'กำลังบันทึก...' : 'อัปโหลดรูป'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                disabled={busy}
+                                onChange={(e) =>
+                                  void handleUploadDriverSeasonSlot(slotId, e)
+                                }
+                                className="hidden"
+                              />
+                            </label>
+                            {currentImg && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleResetDriverSeasonSlot(slotId)
+                                }
+                                className="min-h-[30px] rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[10px] font-bold text-[#8F2835]"
+                              >
+                                ลบ / ใช้รูปหลัก
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: All Reports Summary & CSV Export */}
+      {activeTab === 'reports' && (
+        <section className="rounded-3xl bg-white border-2 border-[#EDD8C7] p-4 sm:p-6 shadow-sm space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'wakeup', label: `เช็กอินตื่นเช้า (${wakeups.length})` },
+                  { id: 'shopping', label: `เบิกของใช้ (${supplies.length})` },
+                  { id: 'health', label: `สุขภาพ (${healths.length})` },
+                  { id: 'attendance', label: `เข้า-ออกงาน (${attendances.length})` },
+                  { id: 'leave', label: `แจ้งลางาน (${leaves.length})` },
+                  { id: 'directory', label: `รายชื่อ & มือถือ (${BUILT_IN_USERS.length})` },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setReportCategory(cat.id)}
+                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
+                    reportCategory === cat.id
+                      ? 'bg-[#4A2E20] text-white'
+                      : 'bg-[#FFF3E8] text-[#7C5C4C] hover:text-[#4A2E20]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void loadReports()}
+                disabled={loadingReports}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-xs font-bold text-[#4A2E20] flex items-center gap-1.5 hover:bg-[#FFE8D6]"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingReports ? 'animate-spin' : ''}`}
+                />
+                <span>รีเฟรช</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#388575] text-white text-xs font-bold flex items-center gap-1.5 hover:bg-[#2E7062]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>ดาวน์โหลด CSV / Excel</span>
+              </button>
+            </div>
+          </div>
+
+          {loadingReports ? (
+            <div className="py-12 text-center text-sm text-[#7C5C4C]">
+              น้องหมีกำลังรวบรวมข้อมูลจาก Firestore...
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-[#EAD5C3]">
+              {/* 1. Wakeup Check-ins */}
+              {reportCategory === 'wakeup' && (
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                    <tr>
+                      <th className="p-3 font-bold">รูป</th>
+                      <th className="p-3 font-bold">ชื่อเล่น</th>
+                      <th className="p-3 font-bold">วันที่เช็กอิน</th>
+                      <th className="p-3 font-bold">เวลาบันทึก</th>
+                      <th className="p-3 font-bold">หมายเหตุ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2E4D8]">
+                    {wakeups.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="p-6 text-center text-[#7C5C4C]">
+                          ยังไม่มีข้อมูลเช็กอินตื่นเช้า
+                        </td>
+                      </tr>
+                    ) : (
+                      wakeups.map((row) => (
+                        <tr key={row.id} className="hover:bg-[#FFFDF9]">
+                          <td className="p-3">
+                            {row.photoDataUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewPhoto(row.photoDataUrl)}
+                                className="w-12 h-12 rounded-xl overflow-hidden border border-[#EAD5C3] block"
+                              >
+                                <img
+                                  src={row.photoDataUrl}
+                                  alt={row.nickname}
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ) : (
+                              '-'
+                            )}
+                          </td>
+                          <td className="p-3 font-bold text-[#4A2E20]">
+                            {row.role === 'kid'
+                              ? formatKidDisplayName(row.nickname, row.userId)
+                              : row.nickname}
+                          </td>
+                          <td className="p-3 tabular-nums text-[#7C5C4C]">
+                            {row.checkedInDate}
+                          </td>
+                          <td className="p-3 tabular-nums text-[#7C5C4C]">
+                            {formatThaiDateTime(row.createdAt)}
+                          </td>
+                          <td className="p-3 text-[#7C5C4C]">{row.note || '-'}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {/* 2. Supply Requests */}
+              {reportCategory === 'shopping' && (
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                    <tr>
+                      <th className="p-3 font-bold">ผู้ขอเบิก</th>
+                      <th className="p-3 font-bold">รายการของใช้</th>
+                      <th className="p-3 font-bold">จำนวน</th>
+                      <th className="p-3 font-bold">ราคาประมาณ</th>
+                      <th className="p-3 font-bold">รูป/ใบเสร็จ</th>
+                      <th className="p-3 font-bold">สถานะ</th>
+                      <th className="p-3 font-bold">เวลา</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2E4D8]">
+                    {supplies.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="p-6 text-center text-[#7C5C4C]">
+                          ยังไม่มีรายการเบิกซื้อของใช้
+                        </td>
+                      </tr>
+                    ) : (
+                      supplies.map((row) => (
+                        <tr key={row.id} className="hover:bg-[#FFFDF9]">
+                          <td className="p-3 font-bold text-[#4A2E20]">
+                            {row.role === 'kid'
+                              ? formatKidDisplayName(row.nickname, row.userId)
+                              : row.nickname}
+                          </td>
+                          <td className="p-3">
+                            <div className="font-semibold text-[#4A2E20]">
+                              {row.itemName}
+                            </div>
+                            {row.category && (
+                              <div className="text-[11px] font-semibold text-[#BD4665]">
+                                {row.category}
+                              </div>
+                            )}
+                            {row.note && (
+                              <div className="text-xs text-[#7C5C4C]">
+                                {row.note}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-3 tabular-nums">
+                            {row.quantity} {row.unit}
+                          </td>
+                          <td className="p-3 tabular-nums font-semibold">
+                            {row.estimatedPrice.toLocaleString('th-TH')} ฿
+                          </td>
+                          <td className="p-3">
+                            {row.receiptImage ? (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewPhoto(row.receiptImage)}
+                                className="w-11 h-11 rounded-xl overflow-hidden border border-[#EAD5C3] block"
+                              >
+                                <img
+                                  src={row.receiptImage}
+                                  alt="ใบเสร็จ"
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ) : (
+                              '-'
+                            )}
+                          </td>
+                          <td className="p-3">
+                            <select
+                              value={row.status}
+                              onChange={(e) =>
+                                handleSupplyStatus(
+                                  row.id,
+                                  e.target.value as
+                                    | 'pending'
+                                    | 'approved'
+                                    | 'purchased'
+                                )
+                              }
+                              className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20]"
+                            >
+                              <option value="pending">รอดำเนินการ</option>
+                              <option value="approved">อนุมัติแล้ว</option>
+                              <option value="purchased">ซื้อเรียบร้อย</option>
+                            </select>
+                          </td>
+                          <td className="p-3 tabular-nums text-[#7C5C4C]">
+                            {formatThaiDateTime(row.createdAt)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {/* 3. Health Logs */}
+              {reportCategory === 'health' && (
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                    <tr>
+                      <th className="p-3 font-bold">ชื่อเล่น</th>
+                      <th className="p-3 font-bold">เดือน</th>
+                      <th className="p-3 font-bold">น้ำหนัก</th>
+                      <th className="p-3 font-bold">ส่วนสูง</th>
+                      <th className="p-3 font-bold">เสื้อ/รองเท้า</th>
+                      <th className="p-3 font-bold">BMI</th>
+                      <th className="p-3 font-bold">สุขภาพ/อาการ</th>
+                      <th className="p-3 font-bold">รูป</th>
+                      <th className="p-3 font-bold">หมายเหตุ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2E4D8]">
+                    {healths.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="p-6 text-center text-[#7C5C4C]">
+                          ยังไม่มีข้อมูลสุขภาพประจำเดือน
+                        </td>
+                      </tr>
+                    ) : (
+                      healths.map((row) => {
+                        const bmi =
+                          row.heightCm > 0
+                            ? (
+                                row.weightKg /
+                                Math.pow(row.heightCm / 100, 2)
+                              ).toFixed(1)
+                            : '-';
+                        return (
+                          <tr key={row.id} className="hover:bg-[#FFFDF9]">
+                            <td className="p-3 font-bold text-[#4A2E20]">
+                              {row.role === 'kid'
+                                ? formatKidDisplayName(row.nickname, row.userId)
+                                : row.nickname}
+                            </td>
+                            <td className="p-3 tabular-nums text-[#7C5C4C]">
+                              {row.monthKey}
+                            </td>
+                            <td className="p-3 tabular-nums">
+                              {row.weightKg} กก.
+                            </td>
+                            <td className="p-3 tabular-nums">
+                              {row.heightCm} ซม.
+                            </td>
+                            <td className="p-3 text-xs text-[#7C5C4C] whitespace-nowrap">
+                              {row.shirtSize || '-'} /{' '}
+                              {row.shoeSize ? `เบอร์ ${row.shoeSize}` : '-'}
+                            </td>
+                            <td className="p-3 tabular-nums font-semibold">
+                              {bmi}
+                            </td>
+                            <td className="p-3">{row.condition}</td>
+                            <td className="p-3">
+                              {row.photoDataUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewPhoto(row.photoDataUrl || '')
+                                  }
+                                  className="w-11 h-11 rounded-xl overflow-hidden border border-[#EAD5C3] block"
+                                >
+                                  <img
+                                    src={row.photoDataUrl}
+                                    alt={row.nickname}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </button>
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            <td className="p-3 text-[#7C5C4C]">
+                              {row.note || '-'}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {/* 4. Staff Attendance */}
+              {reportCategory === 'attendance' && (
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                    <tr>
+                      <th className="p-3 font-bold">รูป</th>
+                      <th className="p-3 font-bold">พี่เลี้ยง</th>
+                      <th className="p-3 font-bold">ประเภท</th>
+                      <th className="p-3 font-bold">หมายเหตุ</th>
+                      <th className="p-3 font-bold">เวลาบันทึก</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2E4D8]">
+                    {attendances.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="p-6 text-center text-[#7C5C4C]">
+                          ยังไม่มีข้อมูลเข้า-ออกงาน
+                        </td>
+                      </tr>
+                    ) : (
+                      attendances.map((row) => (
+                        <tr key={row.id} className="hover:bg-[#FFFDF9]">
+                          <td className="p-3">
+                            {row.photoDataUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewPhoto(row.photoDataUrl)}
+                                className="w-12 h-12 rounded-xl overflow-hidden border border-[#EAD5C3] block"
+                              >
+                                <img
+                                  src={row.photoDataUrl}
+                                  alt={row.nickname}
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ) : (
+                              '-'
+                            )}
+                          </td>
+                          <td className="p-3 font-bold text-[#4A2E20]">
+                            {row.nickname}
+                            {row.shiftLabel && (
+                              <div className="text-[11px] font-normal text-[#7C5C4C]">
+                                {row.shiftLabel}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-3 font-semibold text-[#388575]">
+                            {getAttendanceActionLabel(row.actionType)}
+                          </td>
+                          <td className="p-3 text-[#7C5C4C]">
+                            {row.note || '-'}
+                          </td>
+                          <td className="p-3 tabular-nums text-[#7C5C4C]">
+                            {formatThaiDateTime(row.createdAt)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {/* 5. Staff Leaves */}
+              {reportCategory === 'leave' && (
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                    <tr>
+                      <th className="p-3 font-bold">พี่เลี้ยง</th>
+                      <th className="p-3 font-bold">ประเภท</th>
+                      <th className="p-3 font-bold">วันที่</th>
+                      <th className="p-3 font-bold">เหตุผล / เอกสาร</th>
+                      <th className="p-3 font-bold">สถานะ</th>
+                      <th className="p-3 font-bold">เวลาส่ง</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2E4D8]">
+                    {leaves.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center text-[#7C5C4C]">
+                          ยังไม่มีรายการแจ้งลางานหรือขอแลกกะ
+                        </td>
+                      </tr>
+                    ) : (
+                      leaves.map((row) => (
+                        <tr key={row.id} className="hover:bg-[#FFFDF9]">
+                          <td className="p-3 font-bold text-[#4A2E20]">
+                            {row.nickname}
+                          </td>
+                          <td className="p-3 font-semibold text-[#287863]">
+                            {getLeaveTypeLabel(row)}
+                          </td>
+                          <td className="p-3 tabular-nums text-[#7C5C4C]">
+                            {row.leaveDate}
+                            {row.endDate && row.endDate !== row.leaveDate
+                              ? ` - ${row.endDate}`
+                              : ''}
+                          </td>
+                          <td className="p-3 text-[#4A2E20] space-y-1">
+                            <div>{row.reason}</div>
+                            {row.attachmentImage && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewPhoto(row.attachmentImage || '')
+                                }
+                                className="text-[11px] font-bold text-[#287863] underline"
+                              >
+                                ดูใบรับรองแพทย์/เอกสาร
+                              </button>
+                            )}
+                          </td>
+                          <td className="p-3">
+                            <select
+                              value={row.status}
+                              onChange={(e) =>
+                                handleLeaveStatus(
+                                  row.id,
+                                  e.target.value as StaffLeaveRecord['status']
+                                )
+                              }
+                              className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20]"
+                            >
+                              <option value="submitted">รออนุมัติ</option>
+                              <option value="acknowledged">รับทราบแล้ว</option>
+                              <option value="approved">อนุมัติแล้ว</option>
+                              <option value="rejected">ไม่อนุมัติ</option>
+                            </select>
+                          </td>
+                          <td className="p-3 tabular-nums text-[#7C5C4C]">
+                            {formatThaiDateTime(row.createdAt)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {/* 6. 21-User Directory & Mobile Ownership Table (Excludes 1942) */}
+              {reportCategory === 'directory' && (
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                    <tr>
+                      <th className="p-3 font-bold">ชื่อ</th>
+                      <th className="p-3 font-bold">ตำแหน่ง</th>
+                      <th className="p-3 font-bold">สถานะมือถือ</th>
+                      <th className="p-3 font-bold">เช็กอินตื่นเช้า</th>
+                      <th className="p-3 font-bold">PIN</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2E4D8]">
+                    {BUILT_IN_USERS.map((u) => (
+                      <tr key={u.pin} className="hover:bg-[#FFFDF9]">
+                        <td className="p-3 font-bold text-[#4A2E20]">
+                          {u.role === 'kid'
+                            ? formatKidDisplayName(u.nickname, u)
+                            : u.nickname}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-lg border text-[11px] font-bold ${
+                              u.role === 'staff'
+                                ? 'bg-[#E3F3EE] border-[#A7DACD] text-[#1F5A4F]'
+                                : u.position === 'พี่ใหญ่'
+                                ? 'bg-[#F3EAFF] border-[#D7C3F6] text-[#5B3A8C]'
+                                : u.position === 'พี่โต'
+                                ? 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
+                                : 'bg-[#FFF3E8] border-[#EAD5C3] text-[#8F6814]'
+                            }`}
+                          >
+                            {u.position}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          {u.hasMobile ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#DBEEFC] border border-[#A9D4F5] text-[#2E6FA3] text-[11px] font-bold">
+                              📱 มีมือถือ
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#F5EFEA] border border-[#E2D4C8] text-[#7C5C4C] text-[11px] font-semibold">
+                              ไม่มีมือถือ
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 text-xs text-[#7C5C4C]">
+                          {u.role === 'kid'
+                            ? u.hasMobile
+                              ? 'เฉพาะเช้าวันอาทิตย์'
+                              : 'ทุกวัน (จ.-อา.)'
+                            : '-'}
+                        </td>
+                        <td className="p-3 tabular-nums font-mono font-bold text-[#4A2E20]">
+                          {isMasterAdmin ? u.pin : '••••'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Photo Lightbox Modal */}
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewPhoto('')}
+        >
+          <div
+            className="relative max-w-lg w-full rounded-3xl overflow-hidden bg-white p-2 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewPhoto('')}
+              aria-label="ปิดภาพขยาย"
+              className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/90 text-[#4A2E20] flex items-center justify-center shadow-md"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={previewPhoto}
+              alt="ภาพถ่ายขนาดเต็ม"
+              className="w-full max-h-[80vh] object-contain rounded-2xl"
+            />
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

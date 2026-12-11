@@ -1,0 +1,982 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CalendarClock,
+  Car,
+  Clock,
+  Lock,
+  LogIn,
+  LogOut,
+  Moon,
+  ShieldAlert,
+  Sparkles,
+  Unlock,
+  Zap,
+} from 'lucide-react';
+import {
+  DEFAULT_DRIVER_STATUS,
+  DEFAULT_ROSTER_MODE,
+  fetchAllStaffLeaves,
+  fetchDriverStatus,
+  fetchOtLogs,
+  fetchRosterMode,
+  fetchStaffAttendanceHistory,
+  saveRosterMode,
+  startDriverSession,
+  stopDriverSession,
+  submitStaffAttendance,
+} from '../firebase';
+import {
+  BarnhemUser,
+  DeviceMode,
+  DriverStatusConfig,
+  OtLogRecord,
+  RosterModeConfig,
+  StaffAttendanceRecord,
+  StaffLeaveRecord,
+} from '../types';
+import {
+  formatThaiDateTime,
+  getTodayDateInput,
+  stampDiagonalWatermark,
+} from '../utils/imageCompress';
+import {
+  computeRosterForDate,
+  formatStaffList,
+  getPersonalDutyForDate,
+  getStaffDisplayName,
+  resolveStaffKey,
+} from '../utils/rosterSchedule';
+import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
+import { CameraCapture } from './CameraCapture';
+import { ChangePinButton } from './ChangePinModal';
+
+interface AttendancePageProps {
+  user: BarnhemUser;
+  deviceMode: DeviceMode;
+  onSuccess: (message: string) => void;
+  onUserUpdated?: (updated: BarnhemUser) => void;
+}
+
+type AttendanceAction = StaffAttendanceRecord['actionType'];
+
+function getRecordTimestampMs(
+  val?: { seconds: number; nanoseconds?: number } | Date | null
+): number {
+  if (!val) return 0;
+  if (val instanceof Date) return val.getTime();
+  if (typeof val.seconds === 'number') return val.seconds * 1000;
+  return 0;
+}
+
+function getLocalDateKey(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatCountdown(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(
+    2,
+    '0'
+  )}:${String(secs).padStart(2, '0')}`;
+}
+
+export function AttendancePage({
+  user,
+  deviceMode,
+  onSuccess,
+  onUserUpdated,
+}: AttendancePageProps) {
+  const staffKey = useMemo(() => resolveStaffKey(user), [user]);
+  const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
+  const isKookOrKik = staffKey === 'kook' || staffKey === 'kik';
+  const isKedOrAke = staffKey === 'ked' || staffKey === 'ake';
+
+  const [actionType, setActionType] = useState<AttendanceAction>('clock_in');
+  const [photoDataUrl, setPhotoDataUrl] = useState('');
+  const [stampingPhoto, setStampingPhoto] = useState(false);
+  const [note, setNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const [rosterMode, setRosterMode] =
+    useState<RosterModeConfig>(DEFAULT_ROSTER_MODE);
+  const [savingMode, setSavingMode] = useState(false);
+  const [allLeaves, setAllLeaves] = useState<StaffLeaveRecord[]>([]);
+  const [history, setHistory] = useState<StaffAttendanceRecord[]>([]);
+  const [driverStatus, setDriverStatus] = useState<DriverStatusConfig>(
+    DEFAULT_DRIVER_STATUS
+  );
+  const [otLogs, setOtLogs] = useState<OtLogRecord[]>([]);
+  const [otDriverTarget, setOtDriverTarget] = useState<'kook' | 'kik'>(
+    staffKey === 'kik' ? 'kik' : 'kook'
+  );
+  const [otStepMode, setOtStepMode] = useState<'start' | 'stop'>('start');
+
+  const [loadingRoster, setLoadingRoster] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [adminTestUnlock, setAdminTestUnlock] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (staffKey === 'kook' || staffKey === 'kik') {
+      setOtDriverTarget(staffKey);
+    }
+  }, [staffKey]);
+
+  useEffect(() => {
+    let active = true;
+    const loadData = async () => {
+      setLoadingRoster(true);
+      try {
+        const [mode, leaves, att, dStatus, ots] = await Promise.all([
+          fetchRosterMode(),
+          fetchAllStaffLeaves(100),
+          fetchStaffAttendanceHistory(120),
+          fetchDriverStatus(),
+          fetchOtLogs(40),
+        ]);
+        if (!active) return;
+        setRosterMode(mode);
+        setAllLeaves(leaves);
+        setHistory(att);
+        setDriverStatus(dStatus);
+        setOtLogs(ots);
+      } catch (err) {
+        if (active) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : 'ไม่สามารถโหลดข้อมูลตารางเวรได้'
+          );
+        }
+      } finally {
+        if (active) setLoadingRoster(false);
+      }
+    };
+    void loadData();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const todayStr = getTodayDateInput();
+  const currentYear = new Date().getFullYear();
+
+  const normalRoster = useMemo(
+    () =>
+      computeRosterForDate({
+        dateStr: todayStr,
+        rosterMode,
+        absentStaffKey: null,
+      }),
+    [todayStr, rosterMode]
+  );
+
+  const effectiveRoster = useMemo(
+    () =>
+      computeRosterForDate({
+        dateStr: todayStr,
+        rosterMode,
+        approvedLeaves: allLeaves,
+      }),
+    [todayStr, rosterMode, allLeaves]
+  );
+
+  const personalDuty = useMemo(() => {
+    if (!staffKey) return null;
+    return getPersonalDutyForDate(staffKey, effectiveRoster, normalRoster);
+  }, [staffKey, effectiveRoster, normalRoster]);
+
+  const myRecords = useMemo(() => {
+    return history.filter((rec) => {
+      if (staffKey && rec.staffKey) return rec.staffKey === staffKey;
+      return rec.userId === user.userId || rec.nickname === user.nickname;
+    });
+  }, [history, staffKey, user.userId, user.nickname]);
+
+  const emergencyUsedThisYear = useMemo(() => {
+    return myRecords.filter((rec) => {
+      if (rec.actionType !== 'emergency_leave') return false;
+      const ms = getRecordTimestampMs(rec.createdAt);
+      if (!ms) return false;
+      return new Date(ms).getFullYear() === currentYear;
+    }).length;
+  }, [myRecords, currentYear]);
+
+  const emergencyRemaining = Math.max(0, 3 - emergencyUsedThisYear);
+
+  const activeClockInMs = useMemo(() => {
+    const todayRecords = myRecords
+      .map((r) => ({ r, ms: getRecordTimestampMs(r.createdAt) }))
+      .filter((x) => x.ms > 0 && getLocalDateKey(x.ms) === todayStr)
+      .sort((a, b) => b.ms - a.ms);
+
+    const latestShiftBoundary = todayRecords.find(
+      (x) =>
+        x.r.actionType === 'clock_in' ||
+        x.r.actionType === 'clock_out' ||
+        x.r.actionType === 'emergency_leave'
+    );
+    if (latestShiftBoundary?.r.actionType === 'clock_in') {
+      return latestShiftBoundary.ms;
+    }
+    return null;
+  }, [myRecords, todayStr]);
+
+  const elapsedSinceClockInMs = activeClockInMs
+    ? Math.max(0, nowMs - activeClockInMs)
+    : 0;
+  const eightHoursMs = 8 * 3600 * 1000;
+  const twoHoursMs = 2 * 3600 * 1000;
+
+  const isClockOutLockedBy8Hrs =
+    isKedOrAke &&
+    !adminTestUnlock &&
+    activeClockInMs !== null &&
+    elapsedSinceClockInMs < eightHoursMs;
+
+  const remaining8HrMs = activeClockInMs
+    ? Math.max(0, eightHoursMs - elapsedSinceClockInMs)
+    : 0;
+
+  const canUseEmergencyLeave =
+    emergencyRemaining > 0 &&
+    (adminTestUnlock ||
+      (activeClockInMs !== null && elapsedSinceClockInMs >= twoHoursMs));
+
+  const remaining2HrForEmergencyMs =
+    activeClockInMs !== null
+      ? Math.max(0, twoHoursMs - elapsedSinceClockInMs)
+      : twoHoursMs;
+
+  const nowDate = new Date(nowMs);
+  const currentTotalMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
+  const inNightWatchWindow =
+    currentTotalMinutes >= 0 && currentTotalMinutes <= 240;
+
+  const hasNightWatchTonight = useMemo(() => {
+    return myRecords.some((rec) => {
+      if (rec.actionType !== 'night_watch') return false;
+      const ms = getRecordTimestampMs(rec.createdAt);
+      if (!ms) return false;
+      return getLocalDateKey(ms) === todayStr;
+    });
+  }, [myRecords, todayStr]);
+
+  const canUseNightWatch =
+    adminTestUnlock || (inNightWatchWindow && !hasNightWatchTonight);
+
+  const showDrivingOtButton = isKookOrKik || isMasterAdmin;
+
+  const activeOtForTarget = useMemo(() => {
+    return otLogs.find(
+      (l) => l.staffKey === otDriverTarget && l.status === 'active'
+    );
+  }, [otLogs, otDriverTarget]);
+
+  const isTargetDrivingOt =
+    Boolean(activeOtForTarget) ||
+    (otDriverTarget === 'kook'
+      ? driverStatus.kookStatus === 'driving_ot'
+      : driverStatus.kikStatus === 'driving_ot');
+
+  useEffect(() => {
+    setOtStepMode(isTargetDrivingOt ? 'stop' : 'start');
+  }, [isTargetDrivingOt, otDriverTarget]);
+
+  const handleToggleSchoolMode = async (next: RosterModeConfig) => {
+    setRosterMode(next);
+    setSavingMode(true);
+    setErrorMsg('');
+    try {
+      await saveRosterMode(next, user.pin);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกโหมดตารางเวรได้'
+      );
+    } finally {
+      setSavingMode(false);
+    }
+  };
+
+  const handleCapturePhoto = async (rawDataUrl: string) => {
+    setErrorMsg('');
+    if (!rawDataUrl) {
+      setPhotoDataUrl('');
+      return;
+    }
+    setStampingPhoto(true);
+    try {
+      const watermarked = await stampDiagonalWatermark(rawDataUrl, new Date(), {
+        maxDimension: 800,
+        quality: 0.75,
+      });
+      setPhotoDataUrl(watermarked);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถประทับลายน้ำบนรูปภาพได้'
+      );
+    } finally {
+      setStampingPhoto(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+
+    if (actionType === 'clock_out' && isClockOutLockedBy8Hrs) {
+      setErrorMsg(
+        `ยังไม่ครบกำหนดกะงาน 8 ชั่วโมง (เหลืออีก ${formatCountdown(
+          remaining8HrMs
+        )})`
+      );
+      return;
+    }
+
+    if (actionType === 'night_watch') {
+      if (!inNightWatchWindow && !adminTestUnlock) {
+        setErrorMsg('ปุ่มไนท์วอชกดได้เฉพาะช่วงเวลา 00:00 – 04:00 น. เท่านั้น');
+        return;
+      }
+      if (hasNightWatchTonight && !adminTestUnlock) {
+        setErrorMsg('คุณได้ลงเวลาไนท์วอชของคืนนี้แล้ว (1 ครั้ง/คืน)');
+        return;
+      }
+    }
+
+    if (actionType === 'emergency_leave') {
+      if (emergencyRemaining <= 0) {
+        setErrorMsg('คุณใช้สิทธิ์ลาด่วนครบ 3 ครั้งต่อปีแล้ว');
+        return;
+      }
+      if (!canUseEmergencyLeave) {
+        setErrorMsg(
+          'ลาด่วนสามารถกดได้หลังจากเข้างานแล้วอย่างน้อย 2 ชั่วโมง'
+        );
+        return;
+      }
+      if (!note.trim()) {
+        setErrorMsg('กรุณาระบุเหตุผลการลาด่วนในช่องหมายเหตุก่อนบันทึก');
+        return;
+      }
+    }
+
+    if (!photoDataUrl) {
+      setErrorMsg('กรุณาถ่ายรูปยืนยันตัวตนก่อนบันทึกเวลา');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const freshWatermarked = await stampDiagonalWatermark(
+        photoDataUrl,
+        new Date(),
+        { maxDimension: 800, quality: 0.75 }
+      );
+
+      const finalNote =
+        actionType === 'driving_ot'
+          ? `${
+              otStepMode === 'start'
+                ? 'เริ่มขับรถ OT (สะสมดาว)'
+                : 'จอดรถ / จบรอบ OT'
+            }${note.trim() ? ` · ${note.trim()}` : ''}`
+          : note.trim();
+
+      await submitStaffAttendance({
+        user,
+        staffKey: staffKey || '',
+        actionType,
+        shiftLabel: personalDuty?.shiftLabel || '',
+        photoDataUrl: freshWatermarked,
+        deviceMode,
+        note: finalNote,
+      });
+
+      if (actionType === 'driving_ot') {
+        if (otStepMode === 'start') {
+          await startDriverSession({
+            driverKey: otDriverTarget,
+            mode: 'driving_ot',
+            note: note.trim() || 'ขับรถนอกเวลา / วันหยุด (OT)',
+            pin: user.pin,
+          });
+        } else {
+          await stopDriverSession({
+            driverKey: otDriverTarget,
+            note: note.trim() || 'จอดรถ / จบภารกิจ OT',
+            pin: user.pin,
+          });
+        }
+      }
+
+      const actionNames: Record<AttendanceAction, string> = {
+        clock_in: 'เข้างาน',
+        clock_out: 'ออกงาน',
+        night_watch: 'ไนท์วอช',
+        driving_ot:
+          otStepMode === 'start'
+            ? 'เริ่มขับรถ OT (กำลังนับเวลาเข้ากระปุกดาว)'
+            : 'จบรอบขับรถ OT (บันทึกเวลากระปุกดาวแล้ว)',
+        emergency_leave: 'ลาด่วน (ไม่หักวันลา)',
+      };
+      onSuccess(
+        `บันทึก "${actionNames[actionType]}" ของ ${user.nickname} สำเร็จ!`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถบันทึกเวลาได้ กรุณาลองอีกครั้ง'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const availableActions: {
+    id: AttendanceAction;
+    label: string;
+    sublabel: string;
+    Icon: React.ComponentType<{ className?: string }>;
+    disabled?: boolean;
+  }[] = [
+    {
+      id: 'clock_in',
+      label: '🟢 เข้างาน',
+      sublabel: 'Check-in เริ่มกะ',
+      Icon: LogIn,
+    },
+    {
+      id: 'clock_out',
+      label: isClockOutLockedBy8Hrs
+        ? `🔒 ออกงาน (${formatCountdown(remaining8HrMs)})`
+        : '🔴 ออกงาน',
+      sublabel: isKedOrAke ? 'ล็อกครบ 8 ชม.' : 'Check-out ออกกะ',
+      Icon: isClockOutLockedBy8Hrs ? Lock : LogOut,
+      disabled: isClockOutLockedBy8Hrs,
+    },
+    {
+      id: 'night_watch',
+      label: '🌙 ไนท์วอช',
+      sublabel: hasNightWatchTonight
+        ? 'ลงแล้วคืนนี้ (1 ครั้ง/คืน)'
+        : inNightWatchWindow
+        ? 'เปิดอยู่ (00:00–04:00 น.)'
+        : 'เปิดเฉพาะ 00:00–04:00 น.',
+      Icon: Moon,
+      disabled: !canUseNightWatch,
+    },
+    ...(showDrivingOtButton
+      ? [
+          {
+            id: 'driving_ot' as const,
+            label: '🚗 ขับรถ OT',
+            sublabel: 'นอกเวลา/วันหยุด ไม่จำกัดรอบ',
+            Icon: Car,
+          },
+        ]
+      : []),
+    ...(canUseEmergencyLeave
+      ? [
+          {
+            id: 'emergency_leave' as const,
+            label: `⚡ ลาด่วน (${emergencyRemaining}/3)`,
+            sublabel: 'จบกะฉุกเฉิน ไม่หักวันลา',
+            Icon: Zap,
+          },
+        ]
+      : []),
+  ];
+
+  const activeOtStartMs =
+    activeOtForTarget?.startedAtMs ||
+    (otDriverTarget === 'kook'
+      ? driverStatus.kookStartedAtMs || 0
+      : driverStatus.kikStartedAtMs || 0);
+
+  return (
+    <main className="max-w-2xl mx-auto px-3.5 sm:px-6 py-5 pb-safe space-y-4">
+      <div className="rounded-3xl bg-[#FBFEFD] border-2 border-[#B6E4D4] p-4 sm:p-6 shadow-sm space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#D5EFE5]">
+          <div className="flex items-center gap-3">
+            <BearAvatar className="w-12 h-12 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-[#287863]">
+                สวัสดี {user.nickname}
+              </p>
+              <h1 className="text-xl sm:text-2xl font-bold text-[#5C3A21] font-display">
+                เข้า-ออกงานพี่เลี้ยง
+              </h1>
+              <p className="text-xs text-[#7C5C4C]">
+                ระบบตารางเวรอัตโนมัติ &amp; ลงเวลาพร้อมลายน้ำวันเวลาจริง
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <ChangePinButton user={user} onPinChanged={onUserUpdated} />
+            {isMasterAdmin && (
+              <button
+                type="button"
+                onClick={() => setAdminTestUnlock((v) => !v)}
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-all ${
+                  adminTestUnlock
+                    ? 'bg-[#D8F2E8] border-[#3B947C] text-[#287863]'
+                    : 'bg-[#EEF9F4] border-[#B6E4D4] text-[#5C3A21]'
+                }`}
+              >
+                {adminTestUnlock ? (
+                  <Unlock className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {adminTestUnlock
+                    ? 'โหมดทดสอบ: ปลดล็อกทุกปุ่ม'
+                    : 'โหมดทดสอบ: ปลดล็อกเงื่อนไข'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <section className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] p-3.5 sm:p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-[#287863]" />
+              <span className="text-xs sm:text-sm font-bold text-[#5C3A21]">
+                สวิตช์ปรับเวลาตารางเวรประจำวัน
+              </span>
+            </div>
+            {savingMode && (
+              <span className="text-[11px] font-semibold text-[#287863]">
+                กำลังบันทึก...
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white border border-[#C1E8DA]">
+              <button
+                type="button"
+                onClick={() =>
+                  void handleToggleSchoolMode({
+                    ...rosterMode,
+                    schoolMode: 'normal',
+                  })
+                }
+                className={`min-h-[40px] rounded-lg px-2 text-xs font-bold transition-all ${
+                  rosterMode.schoolMode === 'normal'
+                    ? 'bg-[#3B947C] text-white shadow-xs'
+                    : 'text-[#5C3A21] hover:bg-[#EEF9F4]'
+                }`}
+              >
+                เปิดเทอมปกติ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleToggleSchoolMode({
+                    ...rosterMode,
+                    schoolMode: 'school_holiday',
+                  })
+                }
+                className={`min-h-[40px] rounded-lg px-2 text-xs font-bold transition-all ${
+                  rosterMode.schoolMode === 'school_holiday'
+                    ? 'bg-[#3B947C] text-white shadow-xs'
+                    : 'text-[#5C3A21] hover:bg-[#EEF9F4]'
+                }`}
+              >
+                ปิดเทอม / วันหยุด
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                void handleToggleSchoolMode({
+                  ...rosterMode,
+                  weekendSchool: !rosterMode.weekendSchool,
+                })
+              }
+              className={`min-h-[48px] rounded-xl border px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 transition-all ${
+                rosterMode.weekendSchool
+                  ? 'bg-[#D8F2E8] border-[#3B947C] text-[#287863]'
+                  : 'bg-white border-[#C1E8DA] text-[#5C3A21]'
+              }`}
+            >
+              <span>เด็กไปโรงเรียนเสาร์-อาทิตย์</span>
+              <span className="px-2 py-0.5 rounded-lg bg-white/80 border border-[#B6E4D4] text-[11px]">
+                {rosterMode.weekendSchool ? 'เปิด (กะ B→A)' : 'ปกติ'}
+              </span>
+            </button>
+          </div>
+          <p className="text-[11px] text-[#7C5C4C]">
+            * ปิดเทอม/วันหยุด: กะ A ใช้เวลา 07:00-15:00 น. · เด็กไป รร.เสาร์-อาทิตย์: กะ B ใช้เวลา 05:30-13:30 น.
+          </p>
+        </section>
+
+        <section
+          className={`rounded-2xl border-2 p-4 space-y-2.5 ${
+            personalDuty?.isSubstituting
+              ? 'bg-[#FEF6E0] border-[#E8C067]'
+              : 'bg-[#E3F5EE] border-[#8FD0B9]'
+          }`}
+        >
+          {loadingRoster ? (
+            <p className="text-xs font-semibold text-[#5C3A21]">
+              กำลังคำนวณตารางเวรวันนี้...
+            </p>
+          ) : (
+            <>
+              <div className="flex items-start gap-2.5">
+                <Sparkles className="w-5 h-5 text-[#287863] shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-xs font-bold text-[#287863]">
+                    วัน{effectiveRoster.dayNameTh}ที่ {todayStr}
+                    {effectiveRoster.absentStaffKey
+                      ? ` · มีตารางแทนกะ (${getStaffDisplayName(
+                          effectiveRoster.absentStaffKey
+                        )} ลาหยุด)`
+                      : ''}
+                    {effectiveRoster.swapSummary
+                      ? ` · ${effectiveRoster.swapSummary}`
+                      : ''}
+                  </div>
+                  <div className="text-base sm:text-lg font-bold text-[#5C3A21] font-display">
+                    {personalDuty
+                      ? personalDuty.headline
+                      : 'มุมมองผู้ดูแล: ตารางเวรประจำวันทั้งหมด'}
+                  </div>
+                  {personalDuty && (
+                    <div className="text-xs text-[#5C3A21] space-y-0.5">
+                      <p>• {personalDuty.nightWatchText}</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-[#B6E4D4]/70 text-[11px] text-[#5C3A21]">
+                {effectiveRoster.shiftA.length > 0 && (
+                  <div className="rounded-xl bg-white/80 px-2.5 py-1.5 border border-[#C1E8DA]">
+                    <div className="font-bold text-[#287863]">
+                      กะ A ({effectiveRoster.shiftTimes.A})
+                    </div>
+                    <div className="font-semibold">
+                      {formatStaffList(effectiveRoster.shiftA)}
+                    </div>
+                  </div>
+                )}
+                {effectiveRoster.shiftB.length > 0 && (
+                  <div className="rounded-xl bg-white/80 px-2.5 py-1.5 border border-[#C1E8DA]">
+                    <div className="font-bold text-[#287863]">
+                      กะ B ({effectiveRoster.shiftTimes.B})
+                    </div>
+                    <div className="font-semibold">
+                      {formatStaffList(effectiveRoster.shiftB)}
+                    </div>
+                  </div>
+                )}
+                {effectiveRoster.shiftC.length > 0 && (
+                  <div className="rounded-xl bg-white/80 px-2.5 py-1.5 border border-[#C1E8DA]">
+                    <div className="font-bold text-[#287863]">
+                      กะ C ({effectiveRoster.shiftTimes.C})
+                    </div>
+                    <div className="font-semibold">
+                      {formatStaffList(effectiveRoster.shiftC)}
+                    </div>
+                  </div>
+                )}
+                <div className="rounded-xl bg-white/80 px-2.5 py-1.5 border border-[#C1E8DA]">
+                  <div className="font-bold text-[#287863]">
+                    กะ D ({effectiveRoster.shiftTimes.D})
+                  </div>
+                  <div className="font-semibold">
+                    {formatStaffList(effectiveRoster.shiftD)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white/80 px-2.5 py-1.5 border border-[#C1E8DA]">
+                  <div className="font-bold text-[#287863]">วันหยุด</div>
+                  <div className="font-semibold">
+                    {formatStaffList(effectiveRoster.off)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white/80 px-2.5 py-1.5 border border-[#C1E8DA]">
+                  <div className="font-bold text-[#287863]">ไนท์วอช</div>
+                  <div className="font-semibold">
+                    {getStaffDisplayName(effectiveRoster.nightWatch)}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
+
+        {activeClockInMs !== null && (
+          <div className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C3A21]">
+            <div className="flex items-center gap-2 font-bold">
+              <Clock className="w-4 h-4 text-[#287863]" />
+              <span>
+                เข้างานวันนี้แล้วเวลา{' '}
+                {new Date(activeClockInMs).toLocaleTimeString('th-TH', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}{' '}
+                น.
+              </span>
+            </div>
+            {isKedOrAke && isClockOutLockedBy8Hrs && (
+              <span className="font-bold text-[#C85A2B] tabular-nums">
+                ล็อกออกงาน 8 ชม. (เหลือ {formatCountdown(remaining8HrMs)})
+              </span>
+            )}
+            {!canUseEmergencyLeave && emergencyRemaining > 0 && (
+              <span className="text-[#7C5C4C] tabular-nums">
+                ปุ่มลาด่วนจะแสดงหลังเข้างาน 2 ชม. (อีก{' '}
+                {formatCountdown(remaining2HrForEmergencyMs)})
+              </span>
+            )}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-5">
+          {errorMsg && (
+            <BearAlertBox variant="error">
+              <p className="font-semibold">{errorMsg}</p>
+            </BearAlertBox>
+          )}
+
+          <div>
+            <span className="block text-sm font-bold text-[#5C3A21] mb-2">
+              เลือกประเภทการลงเวลา
+            </span>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {availableActions.map(({ id, label, sublabel, Icon, disabled }) => {
+                const active = actionType === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      setActionType(id);
+                      setErrorMsg('');
+                    }}
+                    className={`min-h-[84px] rounded-2xl border-2 p-3 flex flex-col items-center justify-center gap-1 text-center transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${
+                      active
+                        ? id === 'emergency_leave'
+                          ? 'bg-[#FEF6E0] border-[#D99B26] text-[#5C3A21] shadow-xs'
+                          : 'bg-[#D8F2E8] border-[#3B947C] text-[#5C3A21] shadow-xs'
+                        : 'bg-white border-[#C1E8DA] text-[#5C3A21] hover:border-[#3B947C]/60'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5 text-[#287863]" />
+                    <span className="text-xs sm:text-sm font-bold leading-tight">
+                      {label}
+                    </span>
+                    <span className="text-[11px] text-[#7C5C4C] leading-tight">
+                      {sublabel}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {actionType === 'driving_ot' && showDrivingOtButton && (
+            <div className="rounded-2xl bg-[#EEF9F4] border-2 border-[#B6E4D4] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs sm:text-sm font-bold text-[#5C3A21]">
+                  โหมดขับรถ OT สะสมเวลากระปุกดาว ({otDriverTarget === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก'})
+                </div>
+                {isMasterAdmin && (
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white border border-[#B6E4D4]">
+                    <button
+                      type="button"
+                      onClick={() => setOtDriverTarget('kook')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                        otDriverTarget === 'kook'
+                          ? 'bg-[#3B947C] text-white'
+                          : 'text-[#5C3A21]'
+                      }`}
+                    >
+                      พี่กุ๊ก
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOtDriverTarget('kik')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                        otDriverTarget === 'kik'
+                          ? 'bg-[#3B947C] text-white'
+                          : 'text-[#5C3A21]'
+                      }`}
+                    >
+                      พี่กิ๊ก
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {isTargetDrivingOt && activeOtStartMs > 0 && (
+                <div className="rounded-xl bg-[#EAE0FA] border border-[#B194E5] px-3 py-2 text-xs font-bold text-[#5B3B99] flex items-center justify-between gap-2">
+                  <span>กำลังจับเวลาขับรถ OT รอบปัจจุบัน</span>
+                  <span className="tabular-nums">
+                    {formatCountdown(Math.max(0, nowMs - activeOtStartMs))}
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOtStepMode('start')}
+                  className={`min-h-[44px] rounded-xl border-2 px-3 py-2 text-xs font-bold transition-all ${
+                    otStepMode === 'start'
+                      ? 'bg-[#8462C2] border-[#6E49B3] text-white'
+                      : 'bg-white border-[#C1E8DA] text-[#5C3A21]'
+                  }`}
+                >
+                  เริ่มขับรถ OT (เริ่มนับดาว)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOtStepMode('stop')}
+                  className={`min-h-[44px] rounded-xl border-2 px-3 py-2 text-xs font-bold transition-all ${
+                    otStepMode === 'stop'
+                      ? 'bg-[#3B947C] border-[#287863] text-white'
+                      : 'bg-white border-[#C1E8DA] text-[#5C3A21]'
+                  }`}
+                >
+                  จอดรถ / จบรอบ OT
+                </button>
+              </div>
+              <p className="text-[11px] text-[#7C5C4C]">
+                * กดเริ่มและจบรอบได้ไม่จำกัดครั้งต่อวัน ระบบจะสะสมเวลานาทีจริงเข้ากระปุกดาว OT ให้อัตโนมัติ
+              </p>
+            </div>
+          )}
+
+          {actionType === 'emergency_leave' && (
+            <BearAlertBox variant="warning">
+              <div className="flex items-start gap-2 text-xs">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-[#C85A2B]" />
+                <div>
+                  <p className="font-bold">
+                    เงื่อนไขลาด่วนฉุกเฉิน (สิทธิ์คงเหลือ {emergencyRemaining}/3 ครั้งในปี {currentYear})
+                  </p>
+                  <p className="mt-0.5">
+                    ใช้สำหรับเหตุจำเป็นหลังเข้างานไปแล้วอย่างน้อย 2 ชั่วโมง เพื่อจบกะทันทีโดยไม่หักวันลา (กรุณาระบุเหตุผลด้านล่าง)
+                  </p>
+                </div>
+              </div>
+            </BearAlertBox>
+          )}
+
+          <CameraCapture
+            deviceMode={deviceMode}
+            photoDataUrl={photoDataUrl}
+            onCapture={(url) => void handleCapturePhoto(url)}
+            label={
+              stampingPhoto
+                ? 'กำลังประทับลายน้ำเวลา BARNHEM...'
+                : 'ถ่ายรูปยืนยันตัวตน (ประทับลายน้ำวัน-เวลาจริงอัตโนมัติ)'
+            }
+            maxDimension={800}
+            quality={0.75}
+          />
+
+          <div>
+            <label
+              htmlFor="att-note"
+              className="block text-sm font-bold text-[#5C3A21] mb-1.5"
+            >
+              {actionType === 'emergency_leave'
+                ? 'เหตุผลการลาด่วนฉุกเฉิน (บังคับกรอก) *'
+                : 'หมายเหตุ (เช่น เส้นทางขับรถ OT / รายละเอียดกะ)'}
+            </label>
+            <input
+              id="att-note"
+              type="text"
+              maxLength={300}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              required={actionType === 'emergency_leave'}
+              placeholder={
+                actionType === 'emergency_leave'
+                  ? 'ระบุเหตุผลจำเป็นเร่งด่วน...'
+                  : 'เช่น ส่งน้องไปโรงเรียน / รับส่งคลินิก / เวรไนท์วอช'
+              }
+              className="w-full min-h-[48px] rounded-2xl bg-[#F6FCF9] border-2 border-[#C1E8DA] px-4 py-2.5 text-sm text-[#5C3A21] placeholder:text-[#8DA79D] focus:outline-none focus:border-[#3B947C]"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting || stampingPhoto || !photoDataUrl}
+            className="w-full min-h-[54px] rounded-2xl bg-[#3B947C] text-white font-bold text-base px-6 py-3.5 flex items-center justify-center gap-2 shadow-sm hover:bg-[#2F7D68] active:scale-[0.98] transition-all disabled:opacity-50"
+          >
+            <BearPawIcon className="w-5 h-5" />
+            <span>
+              {submitting ? 'กำลังบันทึกเวลา...' : 'ยืนยันและบันทึกเวลา'}
+            </span>
+          </button>
+        </form>
+
+        {myRecords.length > 0 && (
+          <div className="pt-4 border-t border-[#D5EFE5] space-y-2">
+            <h2 className="text-xs font-bold text-[#5C3A21]">
+              ประวัติลงเวลาล่าสุดของ {user.nickname}
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {myRecords.slice(0, 4).map((rec) => (
+                <div
+                  key={rec.id}
+                  className="flex items-center gap-2.5 rounded-xl bg-[#EEF9F4] border border-[#C1E8DA] p-2.5 text-xs"
+                >
+                  {rec.photoDataUrl && (
+                    <img
+                      src={rec.photoDataUrl}
+                      alt={rec.nickname}
+                      className="w-10 h-10 rounded-lg object-cover border border-[#B6E4D4] shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-[#5C3A21] truncate">
+                      {rec.actionType === 'clock_in'
+                        ? '🟢 เข้างาน'
+                        : rec.actionType === 'clock_out'
+                        ? '🔴 ออกงาน'
+                        : rec.actionType === 'night_watch'
+                        ? '🌙 ไนท์วอช'
+                        : rec.actionType === 'emergency_leave'
+                        ? '⚡ ลาด่วน'
+                        : '🚗 ขับรถ OT'}
+                    </div>
+                    <div className="text-[11px] text-[#7C5C4C] truncate">
+                      {formatThaiDateTime(rec.createdAt)}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}

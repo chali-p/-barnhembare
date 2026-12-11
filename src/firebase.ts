@@ -1,0 +1,1571 @@
+import { initializeApp } from 'firebase/app';
+import { getAuth } from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { firebaseConfig } from './firebaseConfig';
+import {
+  BUILT_IN_USERS,
+  BarnhemUser,
+  CORE_STAFF_MEMBERS,
+  CoreStaffKey,
+  DeviceMode,
+  DriverLogRecord,
+  DriverStatusConfig,
+  DriverUnavailabilityRecord,
+  DriverWeatherAssetsMap,
+  DriverWeatherSlotId,
+  HealthLogRecord,
+  MorningCheckinRecord,
+  OtLogRecord,
+  OtRedemptionRecord,
+  RosterModeConfig,
+  StaffAttendanceRecord,
+  StaffLeaveRecord,
+  StaffLeaveType,
+  SupplyRequestRecord,
+  SystemConfig,
+  SystemThemeAssets,
+  UserRole,
+  WeatherMood,
+  WeatherPinConfig,
+  formatKidDisplayName,
+} from './types';
+
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid ?? null,
+      email: auth.currentUser?.email ?? null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      tenantId: auth.currentUser?.tenantId ?? null,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export async function testConnection(): Promise<boolean> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+      return false;
+    }
+    return true;
+  }
+}
+
+void testConnection();
+
+const RETIRED_DEFAULT_STAFF_PINS = new Set(['1111', '2222', '3333', '4444']);
+
+// --- Users & Core Staff PIN Resolution ---
+export async function getUserByPin(pin: string): Promise<BarnhemUser | null> {
+  if (!/^\d{4}$/.test(pin) || pin === '1942') return null;
+  const path = `users/${pin}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', pin));
+    if (snap.exists()) {
+      const data = snap.data() as BarnhemUser;
+      // If linked to a core staff key, double-check that staff_pins didn't migrate away
+      if (data.staffKey) {
+        const staffPinSnap = await getDoc(doc(db, 'staff_pins', data.staffKey));
+        if (staffPinSnap.exists()) {
+          const activePin = (staffPinSnap.data() as { activePin?: string })
+            .activePin;
+          if (
+            activePin &&
+            !RETIRED_DEFAULT_STAFF_PINS.has(activePin) &&
+            activePin !== pin
+          ) {
+            return null;
+          }
+        }
+      }
+      const matchedBuiltIn = BUILT_IN_USERS.find(
+        (u) =>
+          u.pin === data.pin ||
+          (data.staffKey && u.staffKey === data.staffKey)
+      );
+      return {
+        ...data,
+        position: data.position || matchedBuiltIn?.position,
+        hasMobile:
+          typeof data.hasMobile === 'boolean'
+            ? data.hasMobile
+            : matchedBuiltIn?.hasMobile,
+      };
+    }
+
+    // Check built-in 21-user directory (Managers, Staff/Nannies, Kids with/without mobile)
+    const builtIn = BUILT_IN_USERS.find((u) => u.pin === pin);
+    if (builtIn) {
+      if (builtIn.staffKey) {
+        const staffPinSnap = await getDoc(
+          doc(db, 'staff_pins', builtIn.staffKey)
+        );
+        if (staffPinSnap.exists()) {
+          const activePin = (staffPinSnap.data() as { activePin?: string })
+            .activePin;
+          if (
+            activePin &&
+            !RETIRED_DEFAULT_STAFF_PINS.has(activePin) &&
+            activePin !== pin
+          ) {
+            return null;
+          }
+        }
+      }
+      return {
+        userId: builtIn.pin,
+        nickname: builtIn.nickname,
+        role: builtIn.role,
+        pin: builtIn.pin,
+        position: builtIn.position,
+        hasMobile: builtIn.hasMobile,
+        staffKey: builtIn.staffKey || '',
+      };
+    }
+
+    return null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function isPinAlreadyInUse(pin: string): Promise<boolean> {
+  if (!/^\d{4}$/.test(pin) || pin === '1942') return true;
+  if (BUILT_IN_USERS.some((u) => u.pin === pin)) return true;
+  const existingUser = await getUserByPin(pin);
+  if (existingUser) return true;
+
+  // Also ensure none of the 4 core staff currently own this PIN via staff_pins
+  const checks = await Promise.all(
+    CORE_STAFF_MEMBERS.map(async (m) => {
+      const s = await getDoc(doc(db, 'staff_pins', m.staffKey));
+      if (s.exists()) {
+        const activePin = (s.data() as { activePin?: string }).activePin;
+        if (activePin && !RETIRED_DEFAULT_STAFF_PINS.has(activePin)) {
+          return activePin === pin;
+        }
+      }
+      return m.defaultPin === pin;
+    })
+  );
+  return checks.some(Boolean);
+}
+
+export async function changeStaffPersonalPin(params: {
+  user: BarnhemUser;
+  newPin: string;
+}): Promise<BarnhemUser> {
+  const cleanNewPin = params.newPin.trim();
+  if (!/^\d{4}$/.test(cleanNewPin)) {
+    throw new Error('รหัส PIN ใหม่ต้องเป็นตัวเลข 4 หลัก');
+  }
+  if (cleanNewPin === '1942') {
+    throw new Error('รหัส PIN นี้ถูกสงวนไว้ กรุณาเลือกเลขอื่น');
+  }
+  if (cleanNewPin === params.user.pin) {
+    throw new Error('รหัส PIN ใหม่ซ้ำกับรหัสเดิม');
+  }
+
+  const taken = await isPinAlreadyInUse(cleanNewPin);
+  if (taken) {
+    throw new Error('รหัส PIN นี้มีผู้ใช้งานแล้ว กรุณาเลือกเลข 4 หลักอื่น');
+  }
+
+  const matchedCore = CORE_STAFF_MEMBERS.find(
+    (m) =>
+      m.staffKey === params.user.staffKey || m.nickname === params.user.nickname
+  );
+  const staffKey: CoreStaffKey | '' = matchedCore ? matchedCore.staffKey : '';
+
+  const newDocPath = `users/${cleanNewPin}`;
+  try {
+    await setDoc(doc(db, 'users', cleanNewPin), {
+      userId: cleanNewPin,
+      nickname: params.user.nickname.slice(0, 60),
+      role: 'staff',
+      pin: cleanNewPin,
+      staffKey,
+      createdAt: serverTimestamp(),
+    });
+
+    if (staffKey) {
+      await setDoc(doc(db, 'staff_pins', staffKey), {
+        staffKey,
+        nickname: params.user.nickname.slice(0, 60),
+        activePin: cleanNewPin,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Remove old users/{oldPin} doc if it exists so old PIN cannot log in
+    const oldSnap = await getDoc(doc(db, 'users', params.user.pin));
+    if (oldSnap.exists()) {
+      await deleteDoc(doc(db, 'users', params.user.pin));
+    }
+
+    return {
+      ...params.user,
+      userId: cleanNewPin,
+      pin: cleanNewPin,
+      staffKey,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, newDocPath);
+  }
+}
+
+export async function registerUserWithPin(params: {
+  nickname: string;
+  role: UserRole;
+  pin: string;
+}): Promise<BarnhemUser> {
+  const cleanNickname = params.nickname.trim().slice(0, 60);
+  const cleanPin = params.pin.trim();
+  if (!cleanNickname) {
+    throw new Error('กรุณากรอกชื่อเล่น');
+  }
+  if (!/^\d{4}$/.test(cleanPin)) {
+    throw new Error('รหัส PIN ต้องเป็นตัวเลข 4 หลัก');
+  }
+  if (cleanPin === '1942') {
+    throw new Error('PIN_DUPLICATE');
+  }
+
+  const taken = await isPinAlreadyInUse(cleanPin);
+  if (taken) {
+    throw new Error('PIN_DUPLICATE');
+  }
+
+  const path = `users/${cleanPin}`;
+  const payload = {
+    userId: cleanPin,
+    nickname: cleanNickname,
+    role: params.role,
+    pin: cleanPin,
+    staffKey: '',
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'users', cleanPin), payload);
+    return {
+      userId: cleanPin,
+      nickname: cleanNickname,
+      role: params.role,
+      pin: cleanPin,
+      staffKey: '',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// --- System Settings & Theme Assets ---
+export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
+  allowWakeupDaily: false,
+  enableShopping: true,
+  enableHealth: true,
+};
+
+export async function fetchSystemConfig(): Promise<SystemConfig> {
+  const path = 'system_settings/config';
+  try {
+    const snap = await getDoc(doc(db, 'system_settings', 'config'));
+    if (!snap.exists()) return DEFAULT_SYSTEM_CONFIG;
+    const data = snap.data() as Partial<SystemConfig>;
+    return {
+      allowWakeupDaily: Boolean(data.allowWakeupDaily),
+      enableShopping: data.enableShopping !== undefined ? Boolean(data.enableShopping) : true,
+      enableHealth: data.enableHealth !== undefined ? Boolean(data.enableHealth) : true,
+      updatedByPin: data.updatedByPin,
+      updatedAt: data.updatedAt,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveSystemConfig(
+  config: Pick<SystemConfig, 'allowWakeupDaily' | 'enableShopping' | 'enableHealth'>,
+  staffPin: string
+): Promise<void> {
+  const path = 'system_settings/config';
+  try {
+    await setDoc(doc(db, 'system_settings', 'config'), {
+      allowWakeupDaily: Boolean(config.allowWakeupDaily),
+      enableShopping: Boolean(config.enableShopping),
+      enableHealth: Boolean(config.enableHealth),
+      updatedByPin: staffPin,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchSystemThemeAssets(): Promise<SystemThemeAssets> {
+  const path = 'system_settings/theme_assets';
+  try {
+    const snap = await getDoc(doc(db, 'system_settings', 'theme_assets'));
+    if (!snap.exists()) {
+      return {
+        menuGridImage: '',
+        registerBannerImage: '',
+        themeLabel: 'ค่าเริ่มต้น',
+      };
+    }
+    const data = snap.data() as Partial<SystemThemeAssets>;
+    return {
+      menuGridImage: typeof data.menuGridImage === 'string' ? data.menuGridImage : '',
+      registerBannerImage: typeof data.registerBannerImage === 'string' ? data.registerBannerImage : '',
+      themeLabel: typeof data.themeLabel === 'string' ? data.themeLabel : 'ค่าเริ่มต้น',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveSystemThemeAssets(
+  assets: Pick<SystemThemeAssets, 'menuGridImage' | 'registerBannerImage' | 'themeLabel'>,
+  staffPin: string
+): Promise<void> {
+  const path = 'system_settings/theme_assets';
+  try {
+    await setDoc(doc(db, 'system_settings', 'theme_assets'), {
+      menuGridImage: assets.menuGridImage.slice(0, 450000),
+      registerBannerImage: assets.registerBannerImage.slice(0, 450000),
+      themeLabel: assets.themeLabel.trim().slice(0, 80) || 'ธีมพิเศษ',
+      updatedByPin: staffPin,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export const DEFAULT_ROSTER_MODE: RosterModeConfig = {
+  schoolMode: 'normal',
+  weekendSchool: false,
+};
+
+export async function fetchRosterMode(): Promise<RosterModeConfig> {
+  const path = 'system_settings/roster_mode';
+  try {
+    const snap = await getDoc(doc(db, 'system_settings', 'roster_mode'));
+    if (!snap.exists()) return DEFAULT_ROSTER_MODE;
+    const data = snap.data() as Partial<RosterModeConfig>;
+    return {
+      schoolMode:
+        data.schoolMode === 'school_holiday' ? 'school_holiday' : 'normal',
+      weekendSchool: Boolean(data.weekendSchool),
+      updatedByPin: data.updatedByPin,
+      updatedAt: data.updatedAt,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveRosterMode(
+  mode: Pick<RosterModeConfig, 'schoolMode' | 'weekendSchool'>,
+  staffPin: string
+): Promise<void> {
+  const path = 'system_settings/roster_mode';
+  try {
+    await setDoc(doc(db, 'system_settings', 'roster_mode'), {
+      schoolMode: mode.schoolMode,
+      weekendSchool: Boolean(mode.weekendSchool),
+      updatedByPin: staffPin,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export const DEFAULT_DRIVER_STATUS: DriverStatusConfig = {
+  kookStatus: 'at_foundation',
+  kookNote: '',
+  kookStartedAt: '',
+  kookStartedAtMs: 0,
+  kookDateKey: '',
+  kikStatus: 'at_foundation',
+  kikNote: '',
+  kikStartedAt: '',
+  kikStartedAtMs: 0,
+  kikDateKey: '',
+};
+
+export async function fetchDriverStatus(): Promise<DriverStatusConfig> {
+  const path = 'system_settings/driver_status';
+  try {
+    const snap = await getDoc(doc(db, 'system_settings', 'driver_status'));
+    if (!snap.exists()) return DEFAULT_DRIVER_STATUS;
+    const data = snap.data() as Partial<DriverStatusConfig>;
+    return {
+      kookStatus: data.kookStatus || 'at_foundation',
+      kookNote: typeof data.kookNote === 'string' ? data.kookNote : '',
+      kookStartedAt:
+        typeof data.kookStartedAt === 'string' ? data.kookStartedAt : '',
+      kookStartedAtMs:
+        typeof data.kookStartedAtMs === 'number' ? data.kookStartedAtMs : 0,
+      kookDateKey:
+        typeof data.kookDateKey === 'string' ? data.kookDateKey : '',
+      kikStatus: data.kikStatus || 'at_foundation',
+      kikNote: typeof data.kikNote === 'string' ? data.kikNote : '',
+      kikStartedAt:
+        typeof data.kikStartedAt === 'string' ? data.kikStartedAt : '',
+      kikStartedAtMs:
+        typeof data.kikStartedAtMs === 'number' ? data.kikStartedAtMs : 0,
+      kikDateKey: typeof data.kikDateKey === 'string' ? data.kikDateKey : '',
+      updatedByPin: data.updatedByPin,
+      updatedAt: data.updatedAt ?? null,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveDriverStatus(
+  status: Pick<
+    DriverStatusConfig,
+    | 'kookStatus'
+    | 'kookNote'
+    | 'kookStartedAt'
+    | 'kookStartedAtMs'
+    | 'kookDateKey'
+    | 'kikStatus'
+    | 'kikNote'
+    | 'kikStartedAt'
+    | 'kikStartedAtMs'
+    | 'kikDateKey'
+  >,
+  staffPin: string
+): Promise<void> {
+  const path = 'system_settings/driver_status';
+  try {
+    await setDoc(doc(db, 'system_settings', 'driver_status'), {
+      kookStatus: status.kookStatus,
+      kookNote: status.kookNote.trim().slice(0, 200),
+      kookStartedAt: (status.kookStartedAt || '').slice(0, 40),
+      kookStartedAtMs: Math.max(0, Number(status.kookStartedAtMs) || 0),
+      kookDateKey: (status.kookDateKey || '').slice(0, 10),
+      kikStatus: status.kikStatus,
+      kikNote: status.kikNote.trim().slice(0, 200),
+      kikStartedAt: (status.kikStartedAt || '').slice(0, 40),
+      kikStartedAtMs: Math.max(0, Number(status.kikStartedAtMs) || 0),
+      kikDateKey: (status.kikDateKey || '').slice(0, 10),
+      updatedByPin: staffPin,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function logDriverTrip(params: {
+  staffKey: 'kook' | 'kik';
+  nickname: string;
+  status: 'at_foundation' | 'driving_kids' | 'driving_ot';
+  note: string;
+  startedAt: string;
+  updatedByPin: string;
+}): Promise<void> {
+  const path = 'driver_logs';
+  try {
+    await addDoc(collection(db, path), {
+      staffKey: params.staffKey,
+      nickname: params.nickname.slice(0, 60),
+      status: params.status,
+      note: params.note.trim().slice(0, 200),
+      startedAt: params.startedAt.slice(0, 40),
+      updatedByPin: params.updatedByPin,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// --- Weather Pin (Thalang, Phuket) & 8 Seasonal Driver Cartoons ---
+export const DEFAULT_WEATHER_PIN: WeatherPinConfig = {
+  weather: 'clear',
+  tempC: 30,
+  source: 'auto',
+  pinnedByName: 'ระบบอัตโนมัติ (อ.ถลาง)',
+};
+
+export async function fetchWeatherPin(): Promise<WeatherPinConfig | null> {
+  const path = 'weather_pin/current';
+  try {
+    const snap = await getDoc(doc(db, 'weather_pin', 'current'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Partial<WeatherPinConfig>;
+    return {
+      weather: data.weather || 'clear',
+      tempC: typeof data.tempC === 'number' ? data.tempC : 30,
+      source: data.source === 'manual' ? 'manual' : 'auto',
+      pinnedByName:
+        typeof data.pinnedByName === 'string' ? data.pinnedByName : 'ระบบอัตโนมัติ',
+      updatedByPin: data.updatedByPin,
+      updatedAt: data.updatedAt ?? null,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveWeatherPin(params: {
+  weather: WeatherMood;
+  tempC: number;
+  source: 'auto' | 'manual';
+  pinnedByName: string;
+  updatedByPin: string;
+}): Promise<void> {
+  const path = 'weather_pin/current';
+  try {
+    await setDoc(doc(db, 'weather_pin', 'current'), {
+      weather: params.weather,
+      tempC: Math.max(-20, Math.min(60, Number(params.tempC) || 30)),
+      source: params.source,
+      pinnedByName: params.pinnedByName.trim().slice(0, 60) || 'ทีมงาน',
+      updatedByPin: params.updatedByPin,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchThalangOpenMeteoWeather(): Promise<{
+  weather: WeatherMood;
+  tempC: number;
+} | null> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(
+      'https://api.open-meteo.com/v1/forecast?latitude=8.0315&longitude=98.3340&current=temperature_2m,weather_code',
+      { signal: controller.signal }
+    );
+    window.clearTimeout(timer);
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      current?: { temperature_2m?: number; weather_code?: number };
+    };
+    const temp = Number(json.current?.temperature_2m ?? 30);
+    const code = Number(json.current?.weather_code ?? 2);
+
+    let weather: WeatherMood = 'clear';
+    if (
+      (code >= 51 && code <= 67) ||
+      (code >= 80 && code <= 82) ||
+      (code >= 95 && code <= 99)
+    ) {
+      weather = 'rain';
+    } else if (temp <= 24) {
+      weather = 'cold';
+    } else if (code <= 1 && temp >= 31) {
+      weather = 'hot';
+    } else {
+      weather = 'clear';
+    }
+    return { weather, tempC: Math.round(temp * 10) / 10 };
+  } catch {
+    return null;
+  }
+}
+
+const DRIVER_WEATHER_SLOTS: DriverWeatherSlotId[] = [
+  'kook_rain',
+  'kook_hot',
+  'kook_clear',
+  'kook_cold',
+  'kik_rain',
+  'kik_hot',
+  'kik_clear',
+  'kik_cold',
+];
+
+export async function fetchDriverWeatherAssets(): Promise<DriverWeatherAssetsMap> {
+  const colName = 'driver_weather_assets';
+  try {
+    const snaps = await Promise.all(
+      DRIVER_WEATHER_SLOTS.map((slotId) =>
+        getDoc(doc(db, colName, slotId))
+      )
+    );
+    const map: DriverWeatherAssetsMap = {};
+    snaps.forEach((snap, idx) => {
+      if (snap.exists()) {
+        const data = snap.data() as { imageDataUrl?: string };
+        if (data.imageDataUrl) {
+          map[DRIVER_WEATHER_SLOTS[idx]] = data.imageDataUrl;
+        }
+      }
+    });
+    return map;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, colName);
+  }
+}
+
+export async function saveDriverWeatherAsset(
+  slotId: DriverWeatherSlotId,
+  imageDataUrl: string,
+  updatedByPin: string
+): Promise<void> {
+  const path = `driver_weather_assets/${slotId}`;
+  try {
+    await setDoc(doc(db, 'driver_weather_assets', slotId), {
+      slotId,
+      imageDataUrl: imageDataUrl.slice(0, 450000),
+      updatedByPin,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+function getCreatedAtSortScore(createdAt: unknown, fallbackMs = 0): number {
+  if (createdAt && typeof createdAt === 'object' && 'seconds' in createdAt) {
+    const sec = (createdAt as { seconds?: unknown }).seconds;
+    if (typeof sec === 'number') return sec * 1000;
+  }
+  return fallbackMs;
+}
+
+// --- Driver Unavailability Calendar ---
+export async function fetchDriverUnavailability(): Promise<
+  DriverUnavailabilityRecord[]
+> {
+  const colName = 'driver_unavailability';
+  try {
+    const q = query(
+      collection(db, colName),
+      where('staffKey', 'in', ['kook', 'kik']),
+      limit(250)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map(
+      (d) =>
+        ({
+          id: d.id,
+          ...(d.data() as Omit<DriverUnavailabilityRecord, 'id'>),
+        })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+export async function toggleDriverUnavailability(params: {
+  staffKey: 'kook' | 'kik';
+  nickname: string;
+  date: string;
+  createdByPin: string;
+  currentlyUnavailable: boolean;
+}): Promise<void> {
+  const docId = `${params.staffKey}_${params.date}`;
+  const path = `driver_unavailability/${docId}`;
+  try {
+    if (params.currentlyUnavailable) {
+      await deleteDoc(doc(db, 'driver_unavailability', docId));
+    } else {
+      await setDoc(doc(db, 'driver_unavailability', docId), {
+        staffKey: params.staffKey,
+        nickname: params.nickname.slice(0, 60),
+        date: params.date.slice(0, 10),
+        createdByPin: params.createdByPin,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- OT Logs & Holiday Redemptions ---
+export async function fetchOtLogs(maxRows = 150): Promise<OtLogRecord[]> {
+  const colName = 'ot_logs';
+  try {
+    const q = query(
+      collection(db, colName),
+      where('staffKey', 'in', ['kook', 'kik']),
+      limit(Math.max(maxRows, 300))
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as Omit<OtLogRecord, 'id'>) })
+    );
+    items.sort(
+      (a, b) =>
+        getCreatedAtSortScore(b.createdAt, b.startedAtMs || 0) -
+        getCreatedAtSortScore(a.createdAt, a.startedAtMs || 0)
+    );
+    return items.slice(0, maxRows);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+export async function fetchOtRedemptions(
+  maxRows = 60
+): Promise<OtRedemptionRecord[]> {
+  const colName = 'ot_redemptions';
+  try {
+    const q = query(
+      collection(db, colName),
+      where('staffKey', 'in', ['kook', 'kik']),
+      limit(Math.max(maxRows, 250))
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as Omit<OtRedemptionRecord, 'id'>) })
+    );
+    items.sort(
+      (a, b) =>
+        getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+    );
+    return items.slice(0, maxRows);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+function getTodayDateKeyLocal(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export async function startDriverSession(params: {
+  driverKey: 'kook' | 'kik';
+  mode: 'driving_kids' | 'driving_ot';
+  note: string;
+  pin: string;
+}): Promise<void> {
+  const nickname = params.driverKey === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก';
+  const now = new Date();
+  const nowMs = now.getTime();
+  const dateKey = getTodayDateKeyLocal(now);
+  const startedAtStr = `${now.toLocaleTimeString('th-TH', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })} น.`;
+  const cleanNote =
+    params.note.trim().slice(0, 200) ||
+    (params.mode === 'driving_kids'
+      ? 'ขับรถรับ-ส่งปกติ (แทนพี่แบงค์)'
+      : 'ขับรถนอกเวลา / วันหยุด (OT)');
+
+  try {
+    // Close any lingering active OT sessions for this driver before starting a new one
+    const existingOt = await fetchOtLogs(40);
+    const activeOnes = existingOt.filter(
+      (l) => l.staffKey === params.driverKey && l.status === 'active'
+    );
+    for (const active of activeOnes) {
+      const mins = Math.max(1, Math.round((nowMs - active.startedAtMs) / 60000));
+      await updateDoc(doc(db, 'ot_logs', active.id), {
+        endedAtMs: nowMs,
+        durationMinutes: Math.min(1440, mins),
+        status: 'completed',
+        updatedByPin: params.pin,
+      });
+    }
+
+    if (params.mode === 'driving_ot') {
+      await addDoc(collection(db, 'ot_logs'), {
+        staffKey: params.driverKey,
+        nickname,
+        dateKey,
+        startedAtMs: nowMs,
+        endedAtMs: 0,
+        durationMinutes: 0,
+        status: 'active',
+        note: cleanNote,
+        createdByPin: params.pin,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    const currentStatus = await fetchDriverStatus();
+    const nextConfig = {
+      kookStatus:
+        params.driverKey === 'kook' ? params.mode : currentStatus.kookStatus,
+      kookNote:
+        params.driverKey === 'kook' ? cleanNote : currentStatus.kookNote,
+      kookStartedAt:
+        params.driverKey === 'kook'
+          ? startedAtStr
+          : currentStatus.kookStartedAt || '',
+      kookStartedAtMs:
+        params.driverKey === 'kook' ? nowMs : currentStatus.kookStartedAtMs || 0,
+      kookDateKey:
+        params.driverKey === 'kook' ? dateKey : currentStatus.kookDateKey || '',
+      kikStatus:
+        params.driverKey === 'kik' ? params.mode : currentStatus.kikStatus,
+      kikNote:
+        params.driverKey === 'kik' ? cleanNote : currentStatus.kikNote,
+      kikStartedAt:
+        params.driverKey === 'kik'
+          ? startedAtStr
+          : currentStatus.kikStartedAt || '',
+      kikStartedAtMs:
+        params.driverKey === 'kik' ? nowMs : currentStatus.kikStartedAtMs || 0,
+      kikDateKey:
+        params.driverKey === 'kik' ? dateKey : currentStatus.kikDateKey || '',
+    };
+
+    await Promise.all([
+      saveDriverStatus(nextConfig, params.pin),
+      logDriverTrip({
+        staffKey: params.driverKey,
+        nickname,
+        status: params.mode,
+        note: cleanNote,
+        startedAt: startedAtStr,
+        updatedByPin: params.pin,
+      }),
+    ]);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'ot_logs');
+  }
+}
+
+export async function stopDriverSession(params: {
+  driverKey: 'kook' | 'kik';
+  note?: string;
+  pin: string;
+}): Promise<void> {
+  const nickname = params.driverKey === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก';
+  const now = new Date();
+  const nowMs = now.getTime();
+  const dateKey = getTodayDateKeyLocal(now);
+  const stoppedAtStr = `${now.toLocaleTimeString('th-TH', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })} น.`;
+  const cleanNote =
+    (params.note || '').trim().slice(0, 200) || 'ถึงที่ทำงาน / จอดรถแล้ว';
+
+  try {
+    const existingOt = await fetchOtLogs(40);
+    const activeOnes = existingOt.filter(
+      (l) => l.staffKey === params.driverKey && l.status === 'active'
+    );
+    for (const active of activeOnes) {
+      const mins = Math.max(1, Math.round((nowMs - active.startedAtMs) / 60000));
+      await updateDoc(doc(db, 'ot_logs', active.id), {
+        endedAtMs: nowMs,
+        durationMinutes: Math.min(1440, mins),
+        status: 'completed',
+        updatedByPin: params.pin,
+      });
+    }
+
+    const currentStatus = await fetchDriverStatus();
+    const nextConfig = {
+      kookStatus:
+        params.driverKey === 'kook' ? 'at_foundation' : currentStatus.kookStatus,
+      kookNote:
+        params.driverKey === 'kook' ? cleanNote : currentStatus.kookNote,
+      kookStartedAt:
+        params.driverKey === 'kook'
+          ? stoppedAtStr
+          : currentStatus.kookStartedAt || '',
+      kookStartedAtMs:
+        params.driverKey === 'kook' ? 0 : currentStatus.kookStartedAtMs || 0,
+      kookDateKey:
+        params.driverKey === 'kook' ? dateKey : currentStatus.kookDateKey || '',
+      kikStatus:
+        params.driverKey === 'kik' ? 'at_foundation' : currentStatus.kikStatus,
+      kikNote:
+        params.driverKey === 'kik' ? cleanNote : currentStatus.kikNote,
+      kikStartedAt:
+        params.driverKey === 'kik'
+          ? stoppedAtStr
+          : currentStatus.kikStartedAt || '',
+      kikStartedAtMs:
+        params.driverKey === 'kik' ? 0 : currentStatus.kikStartedAtMs || 0,
+      kikDateKey:
+        params.driverKey === 'kik' ? dateKey : currentStatus.kikDateKey || '',
+    };
+
+    await Promise.all([
+      saveDriverStatus(nextConfig, params.pin),
+      logDriverTrip({
+        staffKey: params.driverKey,
+        nickname,
+        status: 'at_foundation',
+        note: cleanNote,
+        startedAt: stoppedAtStr,
+        updatedByPin: params.pin,
+      }),
+    ]);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'ot_logs');
+  }
+}
+
+export async function resetStaleMidnightDriversIfNeeded(
+  currentStatus: DriverStatusConfig,
+  otLogs: OtLogRecord[],
+  fallbackPin: string
+): Promise<boolean> {
+  const todayKey = getTodayDateKeyLocal();
+  const kookNeedsReset =
+    (currentStatus.kookStatus === 'driving_kids' ||
+      currentStatus.kookStatus === 'driving' ||
+      currentStatus.kookStatus === 'driving_ot') &&
+    Boolean(currentStatus.kookDateKey) &&
+    currentStatus.kookDateKey !== todayKey;
+  const kikNeedsReset =
+    (currentStatus.kikStatus === 'driving_kids' ||
+      currentStatus.kikStatus === 'driving' ||
+      currentStatus.kikStatus === 'driving_ot') &&
+    Boolean(currentStatus.kikDateKey) &&
+    currentStatus.kikDateKey !== todayKey;
+
+  const staleActiveOts = otLogs.filter(
+    (l) => l.status === 'active' && l.dateKey < todayKey
+  );
+
+  if (!kookNeedsReset && !kikNeedsReset && staleActiveOts.length === 0) {
+    return false;
+  }
+
+  for (const ot of staleActiveOts) {
+    const [y, m, d] = ot.dateKey.split('-').map(Number);
+    const midnightEndMs = new Date(y, (m || 1) - 1, d || 1, 23, 59, 0).getTime();
+    const mins = Math.max(
+      1,
+      Math.min(720, Math.round((midnightEndMs - ot.startedAtMs) / 60000))
+    );
+    await updateDoc(doc(db, 'ot_logs', ot.id), {
+      endedAtMs: midnightEndMs,
+      durationMinutes: mins,
+      status: 'completed',
+      updatedByPin: fallbackPin,
+    });
+  }
+
+  if (kookNeedsReset || kikNeedsReset) {
+    await saveDriverStatus(
+      {
+        kookStatus: kookNeedsReset ? 'at_foundation' : currentStatus.kookStatus,
+        kookNote: kookNeedsReset
+          ? 'รีเซ็ตอัตโนมัติหลังเที่ยงคืน'
+          : currentStatus.kookNote,
+        kookStartedAt: kookNeedsReset ? '' : currentStatus.kookStartedAt || '',
+        kookStartedAtMs: kookNeedsReset ? 0 : currentStatus.kookStartedAtMs || 0,
+        kookDateKey: kookNeedsReset ? todayKey : currentStatus.kookDateKey || '',
+        kikStatus: kikNeedsReset ? 'at_foundation' : currentStatus.kikStatus,
+        kikNote: kikNeedsReset
+          ? 'รีเซ็ตอัตโนมัติหลังเที่ยงคืน'
+          : currentStatus.kikNote,
+        kikStartedAt: kikNeedsReset ? '' : currentStatus.kikStartedAt || '',
+        kikStartedAtMs: kikNeedsReset ? 0 : currentStatus.kikStartedAtMs || 0,
+        kikDateKey: kikNeedsReset ? todayKey : currentStatus.kikDateKey || '',
+      },
+      fallbackPin
+    );
+  }
+  return true;
+}
+
+export async function updateOtLogByAdmin(params: {
+  id: string;
+  durationMinutes: number;
+  note: string;
+  updatedByPin: string;
+}): Promise<void> {
+  const path = `ot_logs/${params.id}`;
+  try {
+    await updateDoc(doc(db, 'ot_logs', params.id), {
+      durationMinutes: Math.max(0, Math.min(1440, Math.round(params.durationMinutes))),
+      note: params.note.trim().slice(0, 200),
+      updatedByPin: params.updatedByPin,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteOtLogByAdmin(id: string): Promise<void> {
+  const path = `ot_logs/${id}`;
+  try {
+    await deleteDoc(doc(db, 'ot_logs', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function submitOtRedemption(params: {
+  staffKey: 'kook' | 'kik';
+  nickname: string;
+  targetDate: string;
+  note: string;
+  requestedByPin: string;
+}): Promise<void> {
+  const path = 'ot_redemptions';
+  try {
+    await addDoc(collection(db, path), {
+      staffKey: params.staffKey,
+      nickname: params.nickname.slice(0, 60),
+      hoursDeducted: 8,
+      targetDate: params.targetDate.slice(0, 10),
+      note:
+        params.note.trim().slice(0, 300) ||
+        'ขอแลกวันหยุด 1 วัน (จากเวลาสะสม OT 8 ชม.)',
+      status: 'pending',
+      requestedByPin: params.requestedByPin,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function reviewOtRedemption(params: {
+  redemption: OtRedemptionRecord;
+  status: 'approved' | 'rejected';
+  reviewedByPin: string;
+}): Promise<void> {
+  const path = `ot_redemptions/${params.redemption.id}`;
+  try {
+    await updateDoc(doc(db, 'ot_redemptions', params.redemption.id), {
+      status: params.status,
+      reviewedByPin: params.reviewedByPin,
+    });
+
+    if (params.status === 'approved') {
+      const matchedCore = CORE_STAFF_MEMBERS.find(
+        (m) => m.staffKey === params.redemption.staffKey
+      );
+      const staffPin =
+        params.redemption.requestedByPin || matchedCore?.defaultPin || '3693';
+      await addDoc(collection(db, 'staff_leaves'), {
+        userId: staffPin,
+        nickname: params.redemption.nickname.slice(0, 60),
+        staffKey: params.redemption.staffKey,
+        requestType: 'leave',
+        leaveType: 'ot_holiday',
+        leaveDate: params.redemption.targetDate.slice(0, 10),
+        endDate: params.redemption.targetDate.slice(0, 10),
+        selectedDates: [params.redemption.targetDate.slice(0, 10)],
+        swapWithStaffKey: '',
+        swapWithName: '',
+        attachmentImage: '',
+        reason: `วันหยุดชดเชย OT (แลก 8 ชม.) · ${params.redemption.note}`.slice(
+          0,
+          500
+        ),
+        status: 'approved',
+        reviewedByPin: params.reviewedByPin,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchDriverLogs(maxRows = 20): Promise<DriverLogRecord[]> {
+  const colName = 'driver_logs';
+  try {
+    const q = query(
+      collection(db, colName),
+      where('staffKey', 'in', ['kook', 'kik']),
+      limit(Math.max(maxRows, 250))
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as Omit<DriverLogRecord, 'id'>) })
+    );
+    items.sort(
+      (a, b) =>
+        getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+    );
+    return items.slice(0, maxRows);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+export async function fetchRecentDriverAttendance(
+  maxRows = 12
+): Promise<StaffAttendanceRecord[]> {
+  const colName = 'staff_attendance';
+  try {
+    const q = query(
+      collection(db, colName),
+      where('userId', '>=', '0000'),
+      where('userId', '<=', '9999'),
+      limit(Math.max(maxRows, 300))
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<StaffAttendanceRecord, 'id'>) }))
+      .filter((r) => r.userId !== '1942' && r.nickname !== 'ผู้ดูแลระบบ');
+    items.sort(
+      (a, b) =>
+        getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+    );
+    return items.slice(0, maxRows);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+// --- Morning Check-ins ---
+export async function submitMorningCheckin(params: {
+  user: BarnhemUser;
+  photoDataUrl: string;
+  deviceMode: DeviceMode;
+  checkedInDate: string;
+  note: string;
+}): Promise<void> {
+  const path = 'morning_checkins';
+  const displayNickname = formatKidDisplayName(params.user.nickname, params.user).slice(
+    0,
+    60
+  );
+  try {
+    await addDoc(collection(db, path), {
+      userId: params.user.userId,
+      nickname: displayNickname,
+      role: params.user.role,
+      photoDataUrl: params.photoDataUrl.slice(0, 450000),
+      deviceMode: params.deviceMode,
+      checkedInDate: params.checkedInDate.slice(0, 10),
+      note: params.note.trim().slice(0, 300),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// --- Supply Requests ---
+export async function submitSupplyRequest(params: {
+  user: BarnhemUser;
+  requesterNickname?: string;
+  category: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  estimatedPrice: number;
+  receiptImage: string;
+  note: string;
+}): Promise<void> {
+  const path = 'supply_requests';
+  const rawNickname = (params.requesterNickname || params.user.nickname).trim();
+  const displayNickname = formatKidDisplayName(rawNickname, params.user).slice(
+    0,
+    60
+  );
+  try {
+    await addDoc(collection(db, path), {
+      userId: params.user.userId,
+      nickname: displayNickname || params.user.nickname.slice(0, 60),
+      role: params.user.role,
+      category: params.category.trim().slice(0, 80) || 'ค่าของใช้ส่วนตัว',
+      itemName: params.itemName.trim().slice(0, 120),
+      quantity: Math.max(0.01, Math.min(10000, Number(params.quantity) || 1)),
+      unit: params.unit.trim().slice(0, 30) || 'รายการ',
+      estimatedPrice: Math.max(0, Math.min(1000000, Number(params.estimatedPrice) || 0)),
+      receiptImage: params.receiptImage.slice(0, 450000),
+      note: params.note.trim().slice(0, 500),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchUserSupplyRequests(
+  user: BarnhemUser
+): Promise<SupplyRequestRecord[]> {
+  const colName = 'supply_requests';
+  try {
+    const q = query(collection(db, colName), where('userId', '==', user.pin));
+    const snap = await getDocs(q);
+    const items = snap.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as Omit<SupplyRequestRecord, 'id'>) })
+    );
+
+    items.sort((a, b) => {
+      const aSec =
+        a.createdAt && typeof a.createdAt === 'object' && 'seconds' in a.createdAt
+          ? a.createdAt.seconds
+          : 0;
+      const bSec =
+        b.createdAt && typeof b.createdAt === 'object' && 'seconds' in b.createdAt
+          ? b.createdAt.seconds
+          : 0;
+      return bSec - aSec;
+    });
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+export async function updateSupplyRequestStatus(
+  requestId: string,
+  status: 'pending' | 'approved' | 'purchased'
+): Promise<void> {
+  const path = `supply_requests/${requestId}`;
+  try {
+    await updateDoc(doc(db, 'supply_requests', requestId), { status });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Health Logs ---
+export async function submitHealthLog(params: {
+  user: BarnhemUser;
+  weightKg: number;
+  heightCm: number;
+  shirtSize: string;
+  shoeSize: number;
+  conditions: string[];
+  photoDataUrl: string;
+  note: string;
+  monthKey: string;
+}): Promise<void> {
+  const path = 'health_logs';
+  const cleanConditions =
+    params.conditions.length > 0
+      ? params.conditions.slice(0, 10)
+      : ['😊 แข็งแรงดี ปกติ'];
+  const joinedCondition = cleanConditions.join(', ').slice(0, 300);
+
+  try {
+    await addDoc(collection(db, path), {
+      userId: params.user.userId,
+      nickname: formatKidDisplayName(params.user.nickname, params.user).slice(0, 60),
+      role: params.user.role,
+      weightKg: Math.max(0.1, Math.min(300, Number(params.weightKg))),
+      heightCm: Math.max(1, Math.min(250, Number(params.heightCm))),
+      shirtSize: params.shirtSize.trim().slice(0, 10),
+      shoeSize: Math.max(0, Math.min(50, Number(params.shoeSize) || 0)),
+      condition: joinedCondition,
+      conditions: cleanConditions,
+      photoDataUrl: params.photoDataUrl.slice(0, 450000),
+      note: params.note.trim().slice(0, 500),
+      monthKey: params.monthKey.slice(0, 7),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchUserHealthLogs(
+  pin: string
+): Promise<HealthLogRecord[]> {
+  const colName = 'health_logs';
+  try {
+    const q = query(collection(db, colName), where('userId', '==', pin));
+    const snap = await getDocs(q);
+    const items = snap.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as Omit<HealthLogRecord, 'id'>) })
+    );
+    items.sort((a, b) => {
+      const aSec =
+        a.createdAt && typeof a.createdAt === 'object' && 'seconds' in a.createdAt
+          ? a.createdAt.seconds
+          : 0;
+      const bSec =
+        b.createdAt && typeof b.createdAt === 'object' && 'seconds' in b.createdAt
+          ? b.createdAt.seconds
+          : 0;
+      return bSec - aSec;
+    });
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+// --- Staff Attendance ---
+export async function submitStaffAttendance(params: {
+  user: BarnhemUser;
+  staffKey?: CoreStaffKey | '';
+  actionType: StaffAttendanceRecord['actionType'];
+  shiftLabel?: string;
+  photoDataUrl: string;
+  deviceMode: DeviceMode;
+  note: string;
+}): Promise<void> {
+  const path = 'staff_attendance';
+  try {
+    await addDoc(collection(db, path), {
+      userId: params.user.userId,
+      nickname: params.user.nickname.slice(0, 60),
+      staffKey: params.staffKey || params.user.staffKey || '',
+      actionType: params.actionType,
+      shiftLabel: (params.shiftLabel || '').slice(0, 160),
+      photoDataUrl: params.photoDataUrl.slice(0, 450000),
+      deviceMode: params.deviceMode,
+      note: params.note.trim().slice(0, 300),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchStaffAttendanceHistory(
+  maxRows = 80
+): Promise<StaffAttendanceRecord[]> {
+  const colName = 'staff_attendance';
+  try {
+    const q = query(
+      collection(db, colName),
+      where('userId', '>=', '0000'),
+      where('userId', '<=', '9999'),
+      limit(Math.max(maxRows, 300))
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as Omit<StaffAttendanceRecord, 'id'>) })
+    );
+    items.sort(
+      (a, b) =>
+        getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+    );
+    return items.slice(0, maxRows);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+// --- Staff Leaves ---
+export async function submitStaffLeave(params: {
+  user: BarnhemUser;
+  staffKey?: CoreStaffKey | '';
+  requestType?: 'leave' | 'swap';
+  leaveType: StaffLeaveType;
+  leaveDate: string;
+  endDate: string;
+  selectedDates?: string[];
+  swapWithStaffKey?: CoreStaffKey | '';
+  swapWithName?: string;
+  attachmentImage?: string;
+  reason: string;
+}): Promise<void> {
+  const path = 'staff_leaves';
+  const sortedDates =
+    params.selectedDates && params.selectedDates.length > 0
+      ? [...params.selectedDates].sort()
+      : [params.leaveDate.slice(0, 10)];
+  try {
+    await addDoc(collection(db, path), {
+      userId: params.user.userId,
+      nickname: params.user.nickname.slice(0, 60),
+      staffKey: params.staffKey || params.user.staffKey || '',
+      requestType: params.requestType || 'leave',
+      leaveType: params.leaveType,
+      leaveDate: sortedDates[0].slice(0, 10),
+      endDate: (params.endDate || sortedDates[sortedDates.length - 1]).slice(
+        0,
+        10
+      ),
+      selectedDates: sortedDates.slice(0, 31),
+      swapWithStaffKey: params.swapWithStaffKey || '',
+      swapWithName: (params.swapWithName || '').slice(0, 60),
+      attachmentImage: (params.attachmentImage || '').slice(0, 450000),
+      reason: params.reason.trim().slice(0, 500),
+      status: 'submitted',
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function cancelOwnStaffLeaveDate(params: {
+  leave: StaffLeaveRecord;
+  targetDate?: string;
+}): Promise<void> {
+  const path = `staff_leaves/${params.leave.id}`;
+  try {
+    const dates =
+      params.leave.selectedDates && params.leave.selectedDates.length > 0
+        ? params.leave.selectedDates
+        : [params.leave.leaveDate];
+
+    if (params.targetDate && dates.length > 1) {
+      const remaining = dates.filter((d) => d !== params.targetDate).sort();
+      if (remaining.length > 0) {
+        await updateDoc(doc(db, 'staff_leaves', params.leave.id), {
+          selectedDates: remaining,
+          leaveDate: remaining[0],
+          endDate: remaining[remaining.length - 1],
+        });
+        return;
+      }
+    }
+    await deleteDoc(doc(db, 'staff_leaves', params.leave.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchAllStaffLeaves(
+  maxRows = 150
+): Promise<StaffLeaveRecord[]> {
+  const colName = 'staff_leaves';
+  try {
+    const q = query(
+      collection(db, colName),
+      where('userId', '>=', '0000'),
+      where('userId', '<=', '9999'),
+      limit(Math.max(maxRows, 300))
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<StaffLeaveRecord, 'id'>) }))
+      .filter((r) => r.userId !== '1942' && r.nickname !== 'ผู้ดูแลระบบ');
+    items.sort(
+      (a, b) =>
+        getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+    );
+    return items.slice(0, maxRows);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+export async function updateStaffLeaveStatus(
+  leaveId: string,
+  status: StaffLeaveRecord['status'],
+  reviewedByPin?: string
+): Promise<void> {
+  const path = `staff_leaves/${leaveId}`;
+  try {
+    const payload: Record<string, string> = { status };
+    if (reviewedByPin) {
+      payload.reviewedByPin = reviewedByPin;
+    }
+    await updateDoc(doc(db, 'staff_leaves', leaveId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Summary Reports Fetchers ---
+export async function fetchAllReports(maxRows = 100): Promise<{
+  wakeups: MorningCheckinRecord[];
+  supplies: SupplyRequestRecord[];
+  healths: HealthLogRecord[];
+  attendances: StaffAttendanceRecord[];
+  leaves: StaffLeaveRecord[];
+}> {
+  const safeLoad = async <
+    T extends { userId?: string; nickname?: string; createdAt?: unknown }
+  >(
+    colName: string
+  ): Promise<T[]> => {
+    try {
+      const q = query(
+        collection(db, colName),
+        where('userId', '>=', '0000'),
+        where('userId', '<=', '9999'),
+        limit(Math.max(maxRows, 300))
+      );
+      const snap = await getDocs(q);
+      const items = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as unknown as T)
+        .filter((row) => row.userId !== '1942' && row.nickname !== 'ผู้ดูแลระบบ');
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      return items.slice(0, maxRows);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colName);
+    }
+  };
+
+  const [wakeups, supplies, healths, attendances, leaves] = await Promise.all([
+    safeLoad<MorningCheckinRecord>('morning_checkins'),
+    safeLoad<SupplyRequestRecord>('supply_requests'),
+    safeLoad<HealthLogRecord>('health_logs'),
+    safeLoad<StaffAttendanceRecord>('staff_attendance'),
+    safeLoad<StaffLeaveRecord>('staff_leaves'),
+  ]);
+
+  return { wakeups, supplies, healths, attendances, leaves };
+}

@@ -1,0 +1,6 @@
+{
+  "name": "BARNHEM",
+  "description": "ระบบดูแลเด็กและพี่เลี้ยง BARNHEM รองรับ LINE Official Account พร้อมเช็กอินตื่นเช้า เบิกซื้อของใช้ อัปเดตสุขภาพ และบันทึกเวลาทำงาน",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

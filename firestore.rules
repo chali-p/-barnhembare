@@ -1,0 +1,254 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    function isPin(p) {
+      return p is string && p.size() == 4 && p.matches('^[0-9]{4}$');
+    }
+
+    function isStaff(p) {
+      return p is string && p.size() == 4 && (
+        p == '1942'
+        || p in ['9015', '4382', '9794', '2525', '3693', '1629']
+        || (exists(/databases/$(database)/documents/users/$(p))
+          && get(/databases/$(database)/documents/users/$(p)).data.role == 'staff')
+      );
+    }
+
+    match /users/{userId} {
+      allow get: if isPin(userId);
+      allow list: if false;
+      allow create: if isPin(userId)
+        && userId != '1942'
+        && !exists(/databases/$(database)/documents/users/$(userId))
+        && request.resource.data.keys().hasAll(['userId', 'nickname', 'role', 'pin', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'role', 'pin', 'staffKey', 'createdAt'])
+        && request.resource.data.userId == userId
+        && request.resource.data.pin == userId
+        && request.resource.data.nickname is string && request.resource.data.nickname.size() >= 1 && request.resource.data.nickname.size() <= 60
+        && request.resource.data.role in ['kid', 'staff']
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isPin(userId) && resource.data.role == 'staff';
+    }
+
+    match /staff_pins/{staffKey} {
+      allow get: if staffKey in ['kook', 'kik', 'ked', 'ake'];
+      allow list: if false;
+      allow create, update: if staffKey in ['kook', 'kik', 'ked', 'ake']
+        && request.resource.data.keys().hasAll(['staffKey', 'nickname', 'activePin', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['staffKey', 'nickname', 'activePin', 'updatedAt'])
+        && request.resource.data.staffKey == staffKey
+        && isPin(request.resource.data.activePin)
+        && request.resource.data.activePin != '1942'
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /morning_checkins/{checkinId} {
+      allow get: if checkinId.size() <= 128;
+      allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
+      allow create: if checkinId.size() <= 128
+        && request.resource.data.keys().hasAll(['userId', 'nickname', 'role', 'photoDataUrl', 'deviceMode', 'checkedInDate', 'note', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'role', 'photoDataUrl', 'deviceMode', 'checkedInDate', 'note', 'createdAt'])
+        && isPin(request.resource.data.userId)
+        && request.resource.data.userId != '0000'
+        && request.resource.data.role in ['kid', 'staff']
+        && request.resource.data.photoDataUrl is string && request.resource.data.photoDataUrl.size() >= 20 && request.resource.data.photoDataUrl.size() <= 450000
+        && request.resource.data.deviceMode in ['iphone', 'android']
+        && request.resource.data.checkedInDate is string && request.resource.data.checkedInDate.size() == 10
+        && request.resource.data.note is string && request.resource.data.note.size() <= 300
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /supply_requests/{requestId} {
+      allow get: if requestId.size() <= 128;
+      allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
+      allow create: if requestId.size() <= 128
+        && request.resource.data.keys().hasAll(['userId', 'nickname', 'role', 'itemName', 'quantity', 'unit', 'estimatedPrice', 'receiptImage', 'note', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'role', 'category', 'itemName', 'quantity', 'unit', 'estimatedPrice', 'receiptImage', 'note', 'status', 'createdAt'])
+        && isPin(request.resource.data.userId)
+        && request.resource.data.userId != '0000'
+        && !(request.resource.data.userId in ['9015', '4382', '9794', '2525', '3693', '1629'])
+        && (!exists(/databases/$(database)/documents/users/$(request.resource.data.userId))
+          || get(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.role == 'kid')
+        && request.resource.data.role in ['kid', 'staff']
+        && request.resource.data.itemName is string && request.resource.data.itemName.size() >= 1 && request.resource.data.itemName.size() <= 120
+        && request.resource.data.quantity is number && request.resource.data.quantity > 0 && request.resource.data.quantity <= 10000
+        && request.resource.data.estimatedPrice is number && request.resource.data.estimatedPrice >= 0 && request.resource.data.estimatedPrice <= 1000000
+        && request.resource.data.receiptImage is string && request.resource.data.receiptImage.size() <= 450000
+        && request.resource.data.note is string && request.resource.data.note.size() <= 500
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time;
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['pending', 'approved', 'purchased'];
+      allow delete: if false;
+    }
+
+    match /health_logs/{logId} {
+      allow get: if logId.size() <= 128;
+      allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
+      allow create: if logId.size() <= 128
+        && request.resource.data.keys().hasAll(['userId', 'nickname', 'role', 'weightKg', 'heightCm', 'condition', 'note', 'monthKey', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'role', 'weightKg', 'heightCm', 'shirtSize', 'shoeSize', 'condition', 'conditions', 'photoDataUrl', 'note', 'monthKey', 'createdAt'])
+        && isPin(request.resource.data.userId)
+        && request.resource.data.userId != '0000'
+        && request.resource.data.role in ['kid', 'staff']
+        && request.resource.data.weightKg is number && request.resource.data.weightKg > 0 && request.resource.data.weightKg <= 300
+        && request.resource.data.heightCm is number && request.resource.data.heightCm > 0 && request.resource.data.heightCm <= 250
+        && request.resource.data.condition is string && request.resource.data.condition.size() <= 300
+        && (!('photoDataUrl' in request.resource.data.keys()) || (request.resource.data.photoDataUrl is string && request.resource.data.photoDataUrl.size() <= 450000))
+        && request.resource.data.note is string && request.resource.data.note.size() <= 500
+        && request.resource.data.monthKey is string && request.resource.data.monthKey.size() == 7
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /staff_attendance/{attendanceId} {
+      allow get: if attendanceId.size() <= 128;
+      allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
+      allow create: if attendanceId.size() <= 128
+        && request.resource.data.keys().hasAll(['userId', 'nickname', 'actionType', 'photoDataUrl', 'deviceMode', 'note', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'staffKey', 'actionType', 'shiftLabel', 'photoDataUrl', 'deviceMode', 'note', 'createdAt'])
+        && isStaff(request.resource.data.userId)
+        && request.resource.data.actionType in ['clock_in', 'clock_out', 'night_watch', 'driving_ot', 'emergency_leave']
+        && request.resource.data.photoDataUrl is string && request.resource.data.photoDataUrl.size() >= 20 && request.resource.data.photoDataUrl.size() <= 450000
+        && request.resource.data.deviceMode in ['iphone', 'android']
+        && request.resource.data.note is string && request.resource.data.note.size() <= 300
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /staff_leaves/{leaveId} {
+      allow get: if leaveId.size() <= 128;
+      allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
+      allow create: if leaveId.size() <= 128
+        && request.resource.data.keys().hasAll(['userId', 'nickname', 'leaveType', 'leaveDate', 'endDate', 'reason', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'staffKey', 'requestType', 'leaveType', 'leaveDate', 'endDate', 'selectedDates', 'swapWithStaffKey', 'swapWithName', 'attachmentImage', 'reason', 'status', 'reviewedByPin', 'createdAt'])
+        && isPin(request.resource.data.userId)
+        && request.resource.data.leaveType in ['long_leave', 'personal', 'sick_cert', 'sick_nocert', 'sick', 'vacation', 'swap', 'ot_holiday']
+        && request.resource.data.leaveDate is string && request.resource.data.leaveDate.size() == 10
+        && (!('attachmentImage' in request.resource.data.keys()) || (request.resource.data.attachmentImage is string && request.resource.data.attachmentImage.size() <= 450000))
+        && request.resource.data.reason is string && request.resource.data.reason.size() >= 1 && request.resource.data.reason.size() <= 500
+        && request.resource.data.createdAt == request.time
+        && ((request.resource.data.status == 'submitted' && isStaff(request.resource.data.userId))
+          || (request.resource.data.leaveType == 'ot_holiday' && request.resource.data.status == 'approved' && request.resource.data.reviewedByPin == '1942'));
+      allow update: if (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedByPin'])
+          && request.resource.data.status in ['submitted', 'acknowledged', 'approved', 'rejected']
+        ) || (
+          resource.data.status == 'submitted'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['selectedDates', 'leaveDate', 'endDate'])
+        );
+      allow delete: if resource.data.status == 'submitted';
+    }
+
+    match /driver_logs/{logId} {
+      allow get: if logId.size() <= 128;
+      allow list: if resource.data.staffKey in ['kook', 'kik'];
+      allow create: if logId.size() <= 128
+        && request.resource.data.keys().hasAll(['staffKey', 'nickname', 'status', 'note', 'startedAt', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['staffKey', 'nickname', 'status', 'note', 'startedAt', 'updatedByPin', 'createdAt'])
+        && request.resource.data.staffKey in ['kook', 'kik']
+        && request.resource.data.status in ['at_foundation', 'driving_kids', 'driving_ot']
+        && request.resource.data.note is string && request.resource.data.note.size() <= 200
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /weather_pin/current {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if request.resource.data.keys().hasAll(['weather', 'tempC', 'source', 'pinnedByName', 'updatedByPin', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['weather', 'tempC', 'source', 'pinnedByName', 'updatedByPin', 'updatedAt'])
+        && request.resource.data.weather in ['rain', 'hot', 'clear', 'cold']
+        && request.resource.data.tempC is number && request.resource.data.tempC >= -20 && request.resource.data.tempC <= 60
+        && request.resource.data.source in ['auto', 'manual']
+        && isPin(request.resource.data.updatedByPin)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /driver_weather_assets/{slotId} {
+      allow get: if slotId.size() <= 128;
+      allow list: if resource.data.slotId in ['kook_rain', 'kook_hot', 'kook_clear', 'kook_cold', 'kik_rain', 'kik_hot', 'kik_clear', 'kik_cold'];
+      allow create, update: if slotId in ['kook_rain', 'kook_hot', 'kook_clear', 'kook_cold', 'kik_rain', 'kik_hot', 'kik_clear', 'kik_cold']
+        && request.resource.data.keys().hasAll(['slotId', 'imageDataUrl', 'updatedByPin', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['slotId', 'imageDataUrl', 'updatedByPin', 'updatedAt'])
+        && request.resource.data.slotId == slotId
+        && request.resource.data.imageDataUrl is string && request.resource.data.imageDataUrl.size() <= 450000
+        && isStaff(request.resource.data.updatedByPin)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /driver_unavailability/{docId} {
+      allow get: if docId.size() <= 128;
+      allow list: if resource.data.staffKey in ['kook', 'kik'];
+      allow create: if docId.size() <= 128
+        && request.resource.data.keys().hasAll(['staffKey', 'nickname', 'date', 'createdByPin', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['staffKey', 'nickname', 'date', 'createdByPin', 'createdAt'])
+        && request.resource.data.staffKey in ['kook', 'kik']
+        && request.resource.data.date is string && request.resource.data.date.size() == 10
+        && isPin(request.resource.data.createdByPin)
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if resource.data.staffKey in ['kook', 'kik'];
+    }
+
+    match /ot_logs/{logId} {
+      allow get: if logId.size() <= 128;
+      allow list: if resource.data.staffKey in ['kook', 'kik'];
+      allow create: if logId.size() <= 128
+        && request.resource.data.keys().hasAll(['staffKey', 'nickname', 'dateKey', 'startedAtMs', 'endedAtMs', 'durationMinutes', 'status', 'note', 'createdByPin', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['staffKey', 'nickname', 'dateKey', 'startedAtMs', 'endedAtMs', 'durationMinutes', 'status', 'note', 'createdByPin', 'updatedByPin', 'createdAt'])
+        && request.resource.data.staffKey in ['kook', 'kik']
+        && request.resource.data.durationMinutes is number && request.resource.data.durationMinutes >= 0 && request.resource.data.durationMinutes <= 1440
+        && request.resource.data.status in ['active', 'completed']
+        && isPin(request.resource.data.createdByPin)
+        && request.resource.data.createdAt == request.time;
+      allow update: if request.resource.data.staffKey == resource.data.staffKey
+        && request.resource.data.status in ['active', 'completed']
+        && request.resource.data.durationMinutes is number && request.resource.data.durationMinutes >= 0 && request.resource.data.durationMinutes <= 1440
+        && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['endedAtMs', 'durationMinutes', 'status', 'note', 'updatedByPin'])
+          || request.resource.data.updatedByPin == '1942');
+      allow delete: if resource.data.staffKey in ['kook', 'kik'];
+    }
+
+    match /ot_redemptions/{redemptionId} {
+      allow get: if redemptionId.size() <= 128;
+      allow list: if resource.data.staffKey in ['kook', 'kik'];
+      allow create: if redemptionId.size() <= 128
+        && request.resource.data.keys().hasAll(['staffKey', 'nickname', 'hoursDeducted', 'targetDate', 'note', 'status', 'requestedByPin', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['staffKey', 'nickname', 'hoursDeducted', 'targetDate', 'note', 'status', 'requestedByPin', 'reviewedByPin', 'createdAt'])
+        && request.resource.data.staffKey in ['kook', 'kik']
+        && request.resource.data.hoursDeducted == 8
+        && request.resource.data.status == 'pending'
+        && isPin(request.resource.data.requestedByPin)
+        && request.resource.data.createdAt == request.time;
+      allow update: if resource.data.status == 'pending'
+        && request.resource.data.reviewedByPin == '1942'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedByPin'])
+        && request.resource.data.status in ['pending', 'approved', 'rejected'];
+      allow delete: if false;
+    }
+
+    match /system_settings/{settingId} {
+      allow get: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode'];
+      allow list: if false;
+      allow create, update: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode']
+        && isStaff(request.resource.data.updatedByPin)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

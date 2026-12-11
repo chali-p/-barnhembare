@@ -1,0 +1,574 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Registered BARNHEM kid or staff member authenticated by unique 4-digit PIN",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4,
+          "description": "4-digit PIN identifier"
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display nickname"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["kid", "staff"],
+          "description": "User role: kid or staff"
+        },
+        "pin": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4,
+          "description": "Unique 4-digit numeric PIN"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of registration"
+        }
+      },
+      "required": ["userId", "nickname", "role", "pin", "createdAt"]
+    },
+    "MorningCheckin": {
+      "title": "MorningCheckin",
+      "description": "Morning wake-up check-in with camera verification",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["kid", "staff"]
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 450000
+        },
+        "deviceMode": {
+          "type": "string",
+          "enum": ["iphone", "android"]
+        },
+        "checkedInDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "nickname",
+        "role",
+        "photoDataUrl",
+        "deviceMode",
+        "checkedInDate",
+        "note",
+        "createdAt"
+      ]
+    },
+    "SupplyRequest": {
+      "title": "SupplyRequest",
+      "description": "Supply and shopping reimbursement/purchase request",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["kid", "staff"]
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "itemName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "estimatedPrice": {
+          "type": "number"
+        },
+        "receiptImage": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "purchased"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "nickname",
+        "role",
+        "itemName",
+        "quantity",
+        "unit",
+        "estimatedPrice",
+        "receiptImage",
+        "note",
+        "status",
+        "createdAt"
+      ]
+    },
+    "HealthLog": {
+      "title": "HealthLog",
+      "description": "Monthly health update log",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["kid", "staff"]
+        },
+        "weightKg": {
+          "type": "number"
+        },
+        "heightCm": {
+          "type": "number"
+        },
+        "shirtSize": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "shoeSize": {
+          "type": "number"
+        },
+        "condition": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "conditions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "monthKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}$",
+          "minLength": 7,
+          "maxLength": 7
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "nickname",
+        "role",
+        "weightKg",
+        "heightCm",
+        "condition",
+        "note",
+        "monthKey",
+        "createdAt"
+      ]
+    },
+    "StaffAttendance": {
+      "title": "StaffAttendance",
+      "description": "Staff clock-in, clock-out, night watch, emergency leave, and off-hours driving log with photo",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "actionType": {
+          "type": "string",
+          "enum": ["clock_in", "clock_out", "night_watch", "driving_ot", "emergency_leave"]
+        },
+        "staffKey": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "shiftLabel": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 450000
+        },
+        "deviceMode": {
+          "type": "string",
+          "enum": ["iphone", "android"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "nickname",
+        "actionType",
+        "photoDataUrl",
+        "deviceMode",
+        "note",
+        "createdAt"
+      ]
+    },
+    "StaffLeave": {
+      "title": "StaffLeave",
+      "description": "Staff leave request record supporting calendar multi-dates, medical certificates, OT holidays, and manager approval",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "staffKey": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "requestType": {
+          "type": "string",
+          "enum": ["leave", "swap"]
+        },
+        "leaveType": {
+          "type": "string",
+          "enum": ["long_leave", "personal", "sick_cert", "sick_nocert", "sick", "vacation", "swap", "ot_holiday"]
+        },
+        "leaveDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "selectedDates": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "attachmentImage": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["submitted", "acknowledged", "approved", "rejected"]
+        },
+        "reviewedByPin": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "nickname",
+        "leaveType",
+        "leaveDate",
+        "endDate",
+        "reason",
+        "status",
+        "createdAt"
+      ]
+    },
+    "SystemSettingsConfig": {
+      "title": "SystemSettingsConfig",
+      "description": "Feature toggles for kid buttons and wakeup schedule",
+      "type": "object",
+      "properties": {
+        "allowWakeupDaily": { "type": "boolean" },
+        "enableShopping": { "type": "boolean" },
+        "enableHealth": { "type": "boolean" },
+        "updatedByPin": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "allowWakeupDaily",
+        "enableShopping",
+        "enableHealth",
+        "updatedByPin",
+        "updatedAt"
+      ]
+    },
+    "SystemDriverStatus": {
+      "title": "SystemDriverStatus",
+      "description": "Live driver availability and route notes for KOOK and KIK",
+      "type": "object",
+      "properties": {
+        "kookStatus": {
+          "type": "string",
+          "enum": ["at_foundation", "driving_kids", "driving_ot", "standby", "driving", "off_duty"]
+        },
+        "kookNote": { "type": "string", "maxLength": 200 },
+        "kookStartedAt": { "type": "string", "maxLength": 40 },
+        "kookStartedAtMs": { "type": "number" },
+        "kookDateKey": { "type": "string", "maxLength": 10 },
+        "kikStatus": {
+          "type": "string",
+          "enum": ["at_foundation", "driving_kids", "driving_ot", "standby", "driving", "off_duty"]
+        },
+        "kikNote": { "type": "string", "maxLength": 200 },
+        "kikStartedAt": { "type": "string", "maxLength": 40 },
+        "kikStartedAtMs": { "type": "number" },
+        "kikDateKey": { "type": "string", "maxLength": 10 },
+        "updatedByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "kookStatus",
+        "kookNote",
+        "kikStatus",
+        "kikNote",
+        "updatedByPin",
+        "updatedAt"
+      ]
+    },
+    "WeatherPin": {
+      "title": "WeatherPin",
+      "description": "Pinned Thalang Phuket weather condition for driver cartoon illustration",
+      "type": "object",
+      "properties": {
+        "weather": { "type": "string", "enum": ["rain", "hot", "clear", "cold"] },
+        "tempC": { "type": "number" },
+        "source": { "type": "string", "enum": ["auto", "manual"] },
+        "pinnedByName": { "type": "string", "maxLength": 60 },
+        "updatedByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weather", "tempC", "source", "pinnedByName", "updatedByPin", "updatedAt"]
+    },
+    "DriverWeatherAsset": {
+      "title": "DriverWeatherAsset",
+      "description": "Custom 4-season avatar image for KOOK or KIK",
+      "type": "object",
+      "properties": {
+        "slotId": {
+          "type": "string",
+          "enum": ["kook_rain", "kook_hot", "kook_clear", "kook_cold", "kik_rain", "kik_hot", "kik_clear", "kik_cold"]
+        },
+        "imageDataUrl": { "type": "string", "maxLength": 450000 },
+        "updatedByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slotId", "imageDataUrl", "updatedByPin", "updatedAt"]
+    },
+    "DriverUnavailability": {
+      "title": "DriverUnavailability",
+      "description": "Driver calendar date unavailability marker",
+      "type": "object",
+      "properties": {
+        "staffKey": { "type": "string", "enum": ["kook", "kik"] },
+        "nickname": { "type": "string", "maxLength": 60 },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "minLength": 10, "maxLength": 10 },
+        "createdByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffKey", "nickname", "date", "createdByPin", "createdAt"]
+    },
+    "OtLog": {
+      "title": "OtLog",
+      "description": "Individual OT driving session for star jar accumulation",
+      "type": "object",
+      "properties": {
+        "staffKey": { "type": "string", "enum": ["kook", "kik"] },
+        "nickname": { "type": "string", "maxLength": 60 },
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "minLength": 10, "maxLength": 10 },
+        "startedAtMs": { "type": "number" },
+        "endedAtMs": { "type": "number" },
+        "durationMinutes": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "completed"] },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffKey", "nickname", "dateKey", "startedAtMs", "endedAtMs", "durationMinutes", "status", "note", "createdByPin", "createdAt"]
+    },
+    "OtRedemption": {
+      "title": "OtRedemption",
+      "description": "Request to exchange 8 OT hours for 1 holiday day off (manager approval required)",
+      "type": "object",
+      "properties": {
+        "staffKey": { "type": "string", "enum": ["kook", "kik"] },
+        "nickname": { "type": "string", "maxLength": 60 },
+        "hoursDeducted": { "type": "number" },
+        "targetDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "minLength": 10, "maxLength": 10 },
+        "note": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "requestedByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "reviewedByPin": { "type": "string", "maxLength": 4 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffKey", "nickname", "hoursDeducted", "targetDate", "note", "status", "requestedByPin", "createdAt"]
+    },
+    "DriverLog": {
+      "title": "DriverLog",
+      "description": "Trip history records for KOOK and KIK",
+      "type": "object",
+      "properties": {
+        "staffKey": { "type": "string", "enum": ["kook", "kik"] },
+        "nickname": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["at_foundation", "driving_kids", "driving_ot"] },
+        "note": { "type": "string", "maxLength": 200 },
+        "startedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffKey", "nickname", "status", "note", "startedAt", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Registered users indexed by 4-digit PIN"
+    },
+    "/morning_checkins/{checkinId}": {
+      "schema": { "$ref": "#/entities/MorningCheckin" },
+      "description": "Morning wake-up check-in records"
+    },
+    "/supply_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/SupplyRequest" },
+      "description": "Supply purchase requests"
+    },
+    "/health_logs/{logId}": {
+      "schema": { "$ref": "#/entities/HealthLog" },
+      "description": "Monthly health update logs"
+    },
+    "/staff_attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/StaffAttendance" },
+      "description": "Staff clock-in/out, night watch, emergency leave, and off-hours driving records"
+    },
+    "/staff_leaves/{leaveId}": {
+      "schema": { "$ref": "#/entities/StaffLeave" },
+      "description": "Staff leave calendar and OT holiday requests"
+    },
+    "/driver_logs/{logId}": {
+      "schema": { "$ref": "#/entities/DriverLog" },
+      "description": "Driver trip logs for KOOK and KIK"
+    },
+    "/weather_pin/{pinDocId}": {
+      "schema": { "$ref": "#/entities/WeatherPin" },
+      "description": "Pinned Thalang Phuket weather status"
+    },
+    "/driver_weather_assets/{slotId}": {
+      "schema": { "$ref": "#/entities/DriverWeatherAsset" },
+      "description": "8 seasonal driver cartoon images (4 per driver)"
+    },
+    "/driver_unavailability/{docId}": {
+      "schema": { "$ref": "#/entities/DriverUnavailability" },
+      "description": "Driver date unavailability entries"
+    },
+    "/ot_logs/{logId}": {
+      "schema": { "$ref": "#/entities/OtLog" },
+      "description": "Real-time OT driving sessions"
+    },
+    "/ot_redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/OtRedemption" },
+      "description": "8-hour OT holiday redemption requests"
+    },
+    "/system_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSettingsConfig" },
+      "description": "System settings, roster mode, driver status, and theme assets"
+    }
+  }
+}

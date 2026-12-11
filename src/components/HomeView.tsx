@@ -1,0 +1,235 @@
+import { useState } from 'react';
+import { Lock } from 'lucide-react';
+import {
+  AppPage,
+  DEFAULT_MENU_GRID_IMAGE,
+  DEFAULT_REGISTER_BANNER_IMAGE,
+  SystemConfig,
+  SystemThemeAssets,
+} from '../types';
+import { isSundayWakeupWindowOpen } from '../utils/imageCompress';
+import { BearAvatar, BearPawIcon } from './BearIcons';
+
+interface HomeViewProps {
+  systemConfig: SystemConfig;
+  themeAssets: SystemThemeAssets;
+  onSelectMenu: (page: Exclude<AppPage, 'home' | 'register'>) => void;
+  onSelectRegister: () => void;
+}
+
+interface GridHotspot {
+  id: Exclude<AppPage, 'home' | 'register'>;
+  label: string;
+  row: 'kid' | 'staff';
+  ringClass: string;
+}
+
+const KID_HOTSPOTS: GridHotspot[] = [
+  {
+    id: 'wakeup',
+    label: 'เช็กอินตื่นเช้า',
+    row: 'kid',
+    ringClass: 'hover:ring-[#D65A69]/60 focus-visible:ring-[#D65A69]',
+  },
+  {
+    id: 'shopping',
+    label: 'เบิกรายการซื้อของใช้',
+    row: 'kid',
+    ringClass: 'hover:ring-[#D65A69]/60 focus-visible:ring-[#D65A69]',
+  },
+  {
+    id: 'health',
+    label: 'อัปเดตข้อมูลสุขภาพประจำเดือน',
+    row: 'kid',
+    ringClass: 'hover:ring-[#D65A69]/60 focus-visible:ring-[#D65A69]',
+  },
+];
+
+const STAFF_HOTSPOTS: GridHotspot[] = [
+  {
+    id: 'attendance',
+    label: 'เข้า-ออกงาน',
+    row: 'staff',
+    ringClass: 'hover:ring-[#388575]/60 focus-visible:ring-[#388575]',
+  },
+  {
+    id: 'leave',
+    label: 'แจ้งลางาน',
+    row: 'staff',
+    ringClass: 'hover:ring-[#388575]/60 focus-visible:ring-[#388575]',
+  },
+  {
+    id: 'driver',
+    label: 'เช็คสถานะคนขับรถ',
+    row: 'staff',
+    ringClass: 'hover:ring-[#388575]/60 focus-visible:ring-[#388575]',
+  },
+];
+
+export function HomeView({
+  systemConfig,
+  themeAssets,
+  onSelectMenu,
+  onSelectRegister,
+}: HomeViewProps) {
+  const [menuImgError, setMenuImgError] = useState(false);
+  const [bannerImgError, setBannerImgError] = useState(false);
+
+  const menuSrc =
+    !menuImgError && themeAssets.menuGridImage
+      ? themeAssets.menuGridImage
+      : DEFAULT_MENU_GRID_IMAGE;
+  const bannerSrc =
+    !bannerImgError && themeAssets.registerBannerImage
+      ? themeAssets.registerBannerImage
+      : DEFAULT_REGISTER_BANNER_IMAGE;
+
+  const isWakeupLocked =
+    !systemConfig.allowWakeupDaily && !isSundayWakeupWindowOpen();
+  const isShoppingDisabled = !systemConfig.enableShopping;
+  const isHealthDisabled = !systemConfig.enableHealth;
+
+  const getLockedState = (id: GridHotspot['id']) => {
+    if (id === 'wakeup' && isWakeupLocked) return 'อาทิตย์ 08:00-08:20';
+    if (id === 'shopping' && isShoppingDisabled) return 'ปิดใช้งานชั่วคราว';
+    if (id === 'health' && isHealthDisabled) return 'ปิดใช้งานชั่วคราว';
+    return null;
+  };
+
+  return (
+    <main className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-8 pb-safe">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-7 items-center">
+        {/* Image 1: 6-Cell Interactive Menu Grid (Kids & Adults/Staff) */}
+        <section className="lg:col-span-7" aria-label="เมนูหลัก BARNHEM 6 ช่อง">
+          <div className="relative w-full overflow-hidden rounded-3xl border-2 border-[#EDD8C7] bg-[#FFFDF9] shadow-sm">
+            {!menuImgError ? (
+              <img
+                src={menuSrc}
+                alt="เมนูสำหรับเด็กและผู้ใหญ่ BARNHEM 6 ช่อง"
+                referrerPolicy="no-referrer"
+                onError={() => setMenuImgError(true)}
+                className="w-full h-auto block select-none"
+              />
+            ) : (
+              <div className="aspect-[2500/1686] w-full bg-[#FFFDF9] p-4 flex flex-col justify-between">
+                <div className="text-center font-display font-bold text-[#4A2E20]">
+                  สำหรับเด็ก (Kids)
+                </div>
+                <div className="grid grid-cols-3 gap-3 flex-1 my-2">
+                  {KID_HOTSPOTS.map((spot) => (
+                    <div
+                      key={spot.id}
+                      className="rounded-2xl bg-[#FCE8EB] border border-[#EFAFB7] flex items-center justify-center p-2 text-center text-xs sm:text-sm font-semibold text-[#4A2E20]"
+                    >
+                      {spot.label}
+                    </div>
+                  ))}
+                </div>
+                <div className="text-center font-display font-bold text-[#4A2E20]">
+                  สำหรับผู้ใหญ่ (Adults/Staff)
+                </div>
+                <div className="grid grid-cols-3 gap-3 flex-1 mt-2">
+                  {STAFF_HOTSPOTS.map((spot) => (
+                    <div
+                      key={spot.id}
+                      className="rounded-2xl bg-[#E3F3EE] border border-[#A7DACD] flex items-center justify-center p-2 text-center text-xs sm:text-sm font-semibold text-[#4A2E20]"
+                    >
+                      {spot.label}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Transparent Interactive Overlay: Top Row (Kids) */}
+            <div className="absolute left-[1.6%] right-[1.6%] top-[9.4%] h-[42.4%] grid grid-cols-3 gap-[1.8%]">
+              {KID_HOTSPOTS.map((spot) => {
+                const lockedText = getLockedState(spot.id);
+                return (
+                  <button
+                    key={spot.id}
+                    type="button"
+                    onClick={() => onSelectMenu(spot.id)}
+                    aria-label={spot.label}
+                    title={spot.label}
+                    className={`group relative w-full h-full rounded-2xl sm:rounded-3xl bg-transparent transition-all duration-150 hover:scale-[1.015] active:scale-[0.97] hover:bg-white/15 hover:ring-4 ${spot.ringClass} focus-visible:outline-none focus-visible:ring-4 cursor-pointer`}
+                  >
+                    {lockedText && (
+                      <span className="absolute top-1.5 right-1.5 sm:top-2.5 sm:right-2.5 inline-flex items-center gap-1 rounded-lg bg-[#4A2E20]/80 text-white px-1.5 py-0.5 text-[10px] sm:text-xs font-medium shadow-xs">
+                        <Lock className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                        <span className="hidden sm:inline">{lockedText}</span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Transparent Interactive Overlay: Bottom Row (Adults/Staff) */}
+            <div className="absolute left-[1.6%] right-[1.6%] top-[57.6%] h-[40.4%] grid grid-cols-3 gap-[1.8%]">
+              {STAFF_HOTSPOTS.map((spot) => (
+                <button
+                  key={spot.id}
+                  type="button"
+                  onClick={() => onSelectMenu(spot.id)}
+                  aria-label={spot.label}
+                  title={spot.label}
+                  className={`group relative w-full h-full rounded-2xl sm:rounded-3xl bg-transparent transition-all duration-150 hover:scale-[1.015] active:scale-[0.97] hover:bg-white/15 hover:ring-4 ${spot.ringClass} focus-visible:outline-none focus-visible:ring-4 cursor-pointer`}
+                />
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Image 2: BARNHEM Register New User Banner */}
+        <section className="lg:col-span-5" aria-label="ลงทะเบียนผู้ใช้ใหม่">
+          <button
+            type="button"
+            onClick={onSelectRegister}
+            aria-label="กดที่นี่เพื่อลงทะเบียนผู้ใช้ใหม่และตั้งรหัส PIN 4 หลัก"
+            className="group relative w-full overflow-hidden rounded-3xl border-2 border-[#EDD8C7] bg-[#FFFDF9] shadow-sm transition-all duration-150 hover:scale-[1.015] active:scale-[0.98] hover:ring-4 hover:ring-[#D98A36]/45 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#D98A36] cursor-pointer block"
+          >
+            {!bannerImgError ? (
+              <img
+                src={bannerSrc}
+                alt="BARNHEM ลงทะเบียนผู้ใช้ใหม่ สำหรับเด็กและผู้ใหญ่ที่ยังไม่มีรหัส 4 หลัก"
+                referrerPolicy="no-referrer"
+                onError={() => setBannerImgError(true)}
+                className="w-full h-auto block select-none"
+              />
+            ) : (
+              <div className="aspect-square w-full bg-[#FCE8EB] p-8 flex flex-col items-center justify-center text-center">
+                <BearAvatar className="w-28 h-28 mb-4" />
+                <div className="text-2xl font-bold text-[#4A2E20] font-display">
+                  BARNHEM
+                </div>
+                <div className="mt-2 text-lg font-bold text-[#4A2E20]">
+                  ลงทะเบียนผู้ใช้ใหม่
+                </div>
+                <div className="mt-1 text-sm text-[#7C5C4C]">
+                  กดที่นี่เพื่อลงทะเบียนและตั้งรหัส PIN 4 หลัก
+                </div>
+              </div>
+            )}
+          </button>
+        </section>
+      </div>
+
+      {/* Subtle footer helper + Staff Settings entry */}
+      <footer className="mt-6 flex flex-wrap items-center justify-center gap-2 text-xs text-[#7C5C4C]">
+        <BearPawIcon className="w-3.5 h-3.5 text-[#A6744E]" />
+        <span>แตะเมนูบนภาพเพื่อกรอกรหัส PIN 4 หลัก</span>
+        <span aria-hidden="true">·</span>
+        <span>ธีมปัจจุบัน: {themeAssets.themeLabel || 'ค่าเริ่มต้น'}</span>
+        <span aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={() => onSelectMenu('settings')}
+          className="font-semibold text-[#4A2E20] underline decoration-[#D98A36]/60 underline-offset-2 hover:text-[#D65A69] transition-colors cursor-pointer"
+        >
+          ตั้งค่าปุ่มคำสั่งเด็ก &amp; รายงาน
+        </button>
+      </footer>
+    </main>
+  );
+}

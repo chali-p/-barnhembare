@@ -1,0 +1,577 @@
+export type AppPage =
+  | 'home'
+  | 'register'
+  | 'wakeup'
+  | 'shopping'
+  | 'health'
+  | 'attendance'
+  | 'leave'
+  | 'driver'
+  | 'settings';
+
+export type UserRole = 'kid' | 'staff';
+
+export type DeviceMode = 'iphone' | 'android';
+
+export type CoreStaffKey = 'kook' | 'kik' | 'ked' | 'ake';
+
+export type UserPosition =
+  | 'ผู้จัดการ'
+  | 'พี่เลี้ยง'
+  | 'พี่ใหญ่'
+  | 'พี่โต'
+  | 'น้องเล็ก';
+
+export interface BarnhemUser {
+  userId: string;
+  nickname: string;
+  role: UserRole;
+  pin: string;
+  position?: UserPosition;
+  hasMobile?: boolean;
+  staffKey?: CoreStaffKey | '';
+  isMasterAdmin?: boolean;
+  createdAt?: unknown;
+}
+
+export interface BarnhemDirectoryUser {
+  pin: string;
+  nickname: string;
+  role: UserRole;
+  position: UserPosition;
+  hasMobile: boolean;
+  staffKey?: CoreStaffKey | '';
+}
+
+export const CORE_STAFF_MEMBERS: {
+  staffKey: CoreStaffKey;
+  nickname: string;
+  defaultPin: string;
+}[] = [
+  { staffKey: 'kook', nickname: 'พี่กุ๊ก', defaultPin: '3693' },
+  { staffKey: 'kik', nickname: 'พี่กิ๊ก', defaultPin: '1629' },
+  { staffKey: 'ked', nickname: 'พี่เกด', defaultPin: '2525' },
+  { staffKey: 'ake', nickname: 'พี่เอก', defaultPin: '9794' },
+];
+
+export const BUILT_IN_USERS: BarnhemDirectoryUser[] = [
+  // กลุ่มผู้จัดการ / หัวหน้างาน
+  {
+    pin: '9015',
+    nickname: 'SuSan',
+    role: 'staff',
+    position: 'ผู้จัดการ',
+    hasMobile: true,
+    staffKey: '',
+  },
+  {
+    pin: '4382',
+    nickname: 'พี่เหว่า',
+    role: 'staff',
+    position: 'ผู้จัดการ',
+    hasMobile: true,
+    staffKey: '',
+  },
+
+  // กลุ่มพี่เลี้ยง (Staff/Nanny)
+  {
+    pin: '9794',
+    nickname: 'พี่เอก',
+    role: 'staff',
+    position: 'พี่เลี้ยง',
+    hasMobile: true,
+    staffKey: 'ake',
+  },
+  {
+    pin: '2525',
+    nickname: 'พี่เกด',
+    role: 'staff',
+    position: 'พี่เลี้ยง',
+    hasMobile: true,
+    staffKey: 'ked',
+  },
+  {
+    pin: '3693',
+    nickname: 'พี่กุ๊ก',
+    role: 'staff',
+    position: 'พี่เลี้ยง',
+    hasMobile: true,
+    staffKey: 'kook',
+  },
+  {
+    pin: '1629',
+    nickname: 'พี่กิ๊ก',
+    role: 'staff',
+    position: 'พี่เลี้ยง',
+    hasMobile: true,
+    staffKey: 'kik',
+  },
+
+  // กลุ่มพี่ใหญ่ — ทุกคนมีมือถือ (hasMobile: true)
+  {
+    pin: '1012',
+    nickname: 'เสือ',
+    role: 'kid',
+    position: 'พี่ใหญ่',
+    hasMobile: true,
+  },
+  {
+    pin: '9090',
+    nickname: 'โบว์',
+    role: 'kid',
+    position: 'พี่ใหญ่',
+    hasMobile: true,
+  },
+
+  // กลุ่มพี่โต — 6 คนแรกมีมือถือ, แน็ก และ ฟา ('0311') ไม่มีมือถือ
+  {
+    pin: '3674',
+    nickname: 'กวาง',
+    role: 'kid',
+    position: 'พี่โต',
+    hasMobile: true,
+  },
+  {
+    pin: '8042',
+    nickname: 'แบงค์',
+    role: 'kid',
+    position: 'พี่โต',
+    hasMobile: true,
+  },
+  {
+    pin: '2111',
+    nickname: 'ใบเตย',
+    role: 'kid',
+    position: 'พี่โต',
+    hasMobile: true,
+  },
+  {
+    pin: '2424',
+    nickname: 'ยิ้ม',
+    role: 'kid',
+    position: 'พี่โต',
+    hasMobile: true,
+  },
+  {
+    pin: '2279',
+    nickname: 'ฟ้า',
+    role: 'kid',
+    position: 'พี่โต',
+    hasMobile: true,
+  },
+  {
+    pin: '2703',
+    nickname: 'แตงโม',
+    role: 'kid',
+    position: 'พี่โต',
+    hasMobile: true,
+  },
+  {
+    pin: '2855',
+    nickname: 'แน็ก',
+    role: 'kid',
+    position: 'พี่โต',
+    hasMobile: false,
+  },
+  {
+    pin: '0311',
+    nickname: 'ฟา',
+    role: 'kid',
+    position: 'พี่โต',
+    hasMobile: false,
+  },
+
+  // กลุ่มน้องเล็ก — ไม่มีมือถือ
+  {
+    pin: '1000',
+    nickname: 'เก้า',
+    role: 'kid',
+    position: 'น้องเล็ก',
+    hasMobile: false,
+  },
+  {
+    pin: '2000',
+    nickname: 'บาส',
+    role: 'kid',
+    position: 'น้องเล็ก',
+    hasMobile: false,
+  },
+  {
+    pin: '3000',
+    nickname: 'ลีโอ',
+    role: 'kid',
+    position: 'น้องเล็ก',
+    hasMobile: false,
+  },
+  {
+    pin: '4000',
+    nickname: 'เพชร',
+    role: 'kid',
+    position: 'น้องเล็ก',
+    hasMobile: false,
+  },
+  {
+    pin: '5000',
+    nickname: 'หยก',
+    role: 'kid',
+    position: 'น้องเล็ก',
+    hasMobile: false,
+  },
+];
+
+export const BUILT_IN_KIDS: BarnhemDirectoryUser[] = BUILT_IN_USERS.filter(
+  (u) => u.role === 'kid'
+);
+
+export const MOBILE_KID_NAMES = new Set<string>(
+  BUILT_IN_KIDS.filter((u) => u.hasMobile).map((u) => u.nickname)
+);
+
+export const MOBILE_KID_PINS = new Set<string>(
+  BUILT_IN_KIDS.filter((u) => u.hasMobile).map((u) => u.pin)
+);
+
+export function hasMobilePhone(
+  user?: {
+    pin?: string;
+    userId?: string;
+    nickname?: string;
+    hasMobile?: boolean;
+    role?: UserRole;
+  } | null
+): boolean {
+  if (!user) return false;
+  if (user.role === 'staff') return Boolean(user.hasMobile);
+  if (typeof user.hasMobile === 'boolean') return user.hasMobile;
+  const cleanPin = String(user.pin || user.userId || '').trim();
+  if (MOBILE_KID_PINS.has(cleanPin)) return true;
+  const cleanName = (user.nickname || '').replace(/\s*📱/g, '').trim();
+  return MOBILE_KID_NAMES.has(cleanName);
+}
+
+export function formatKidDisplayName(
+  nickname: string,
+  userOrPin?:
+    | {
+        pin?: string;
+        userId?: string;
+        nickname?: string;
+        hasMobile?: boolean;
+        role?: UserRole;
+      }
+    | string
+    | null
+): string {
+  const cleanBase = (nickname || '').replace(/\s*📱/g, '').trim();
+  if (!cleanBase) return '';
+  let isMobileKid = false;
+  if (typeof userOrPin === 'string') {
+    isMobileKid =
+      MOBILE_KID_PINS.has(userOrPin) || MOBILE_KID_NAMES.has(cleanBase);
+  } else if (userOrPin) {
+    isMobileKid =
+      userOrPin.role === 'kid'
+        ? hasMobilePhone({ ...userOrPin, nickname: cleanBase })
+        : false;
+  } else {
+    isMobileKid = MOBILE_KID_NAMES.has(cleanBase);
+  }
+  return isMobileKid ? `${cleanBase} 📱` : cleanBase;
+}
+
+export type SchoolMode = 'normal' | 'school_holiday';
+
+export interface RosterModeConfig {
+  schoolMode: SchoolMode;
+  weekendSchool: boolean;
+  updatedByPin?: string;
+  updatedAt?: unknown;
+}
+
+export interface SystemConfig {
+  allowWakeupDaily: boolean;
+  enableShopping: boolean;
+  enableHealth: boolean;
+  updatedByPin?: string;
+  updatedAt?: unknown;
+}
+
+export interface SystemThemeAssets {
+  menuGridImage: string;
+  registerBannerImage: string;
+  themeLabel: string;
+  updatedByPin?: string;
+  updatedAt?: unknown;
+}
+
+export type WeatherMood = 'rain' | 'hot' | 'clear' | 'cold';
+
+export interface WeatherPinConfig {
+  weather: WeatherMood;
+  tempC: number;
+  source: 'auto' | 'manual';
+  pinnedByName: string;
+  updatedByPin?: string;
+  updatedAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export type DriverWeatherSlotId =
+  | 'kook_rain'
+  | 'kook_hot'
+  | 'kook_clear'
+  | 'kook_cold'
+  | 'kik_rain'
+  | 'kik_hot'
+  | 'kik_clear'
+  | 'kik_cold';
+
+export type DriverWeatherAssetsMap = Partial<Record<DriverWeatherSlotId, string>>;
+
+export type DriverStatusValue =
+  | 'at_foundation'
+  | 'driving_kids'
+  | 'driving_ot'
+  | 'standby'
+  | 'driving'
+  | 'off_duty';
+
+export interface DriverStatusConfig {
+  kookStatus: DriverStatusValue;
+  kookNote: string;
+  kookStartedAt?: string;
+  kookStartedAtMs?: number;
+  kookDateKey?: string;
+  kikStatus: DriverStatusValue;
+  kikNote: string;
+  kikStartedAt?: string;
+  kikStartedAtMs?: number;
+  kikDateKey?: string;
+  updatedByPin?: string;
+  updatedAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export interface DriverLogRecord {
+  id: string;
+  staffKey: 'kook' | 'kik';
+  nickname: string;
+  status: 'at_foundation' | 'driving_kids' | 'driving_ot';
+  note: string;
+  startedAt: string;
+  updatedByPin?: string;
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export interface DriverUnavailabilityRecord {
+  id: string;
+  staffKey: 'kook' | 'kik';
+  nickname: string;
+  date: string;
+  createdByPin: string;
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export interface OtLogRecord {
+  id: string;
+  staffKey: 'kook' | 'kik';
+  nickname: string;
+  dateKey: string;
+  startedAtMs: number;
+  endedAtMs: number;
+  durationMinutes: number;
+  status: 'active' | 'completed';
+  note: string;
+  createdByPin: string;
+  updatedByPin?: string;
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export interface OtRedemptionRecord {
+  id: string;
+  staffKey: 'kook' | 'kik';
+  nickname: string;
+  hoursDeducted: number;
+  targetDate: string;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  requestedByPin: string;
+  reviewedByPin?: string;
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export interface MorningCheckinRecord {
+  id: string;
+  userId: string;
+  nickname: string;
+  role: UserRole;
+  photoDataUrl: string;
+  deviceMode: DeviceMode;
+  checkedInDate: string;
+  note: string;
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export interface SupplyRequestRecord {
+  id: string;
+  userId: string;
+  nickname: string;
+  role: UserRole;
+  category?: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  estimatedPrice: number;
+  receiptImage: string;
+  note: string;
+  status: 'pending' | 'approved' | 'purchased';
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export interface HealthLogRecord {
+  id: string;
+  userId: string;
+  nickname: string;
+  role: UserRole;
+  weightKg: number;
+  heightCm: number;
+  shirtSize?: string;
+  shoeSize?: number;
+  condition: string;
+  conditions?: string[];
+  photoDataUrl?: string;
+  note: string;
+  monthKey: string;
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export interface StaffAttendanceRecord {
+  id: string;
+  userId: string;
+  nickname: string;
+  staffKey?: CoreStaffKey | '';
+  actionType:
+    | 'clock_in'
+    | 'clock_out'
+    | 'night_watch'
+    | 'driving_ot'
+    | 'emergency_leave';
+  shiftLabel?: string;
+  photoDataUrl: string;
+  deviceMode: DeviceMode;
+  note: string;
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export type StaffLeaveType =
+  | 'long_leave'
+  | 'personal'
+  | 'sick_cert'
+  | 'sick_nocert'
+  | 'sick'
+  | 'vacation'
+  | 'swap'
+  | 'ot_holiday';
+
+export interface StaffLeaveRecord {
+  id: string;
+  userId: string;
+  nickname: string;
+  staffKey?: CoreStaffKey | '';
+  requestType?: 'leave' | 'swap';
+  leaveType: StaffLeaveType;
+  leaveDate: string;
+  endDate: string;
+  selectedDates?: string[];
+  swapWithStaffKey?: CoreStaffKey | '';
+  swapWithName?: string;
+  attachmentImage?: string;
+  reason: string;
+  status: 'submitted' | 'acknowledged' | 'approved' | 'rejected';
+  reviewedByPin?: string;
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export const STAFF_ONLY_PAGES: AppPage[] = [
+  'attendance',
+  'leave',
+  'driver',
+  'settings',
+];
+
+export const KID_ONLY_PAGES: AppPage[] = ['shopping'];
+
+export const MENU_METADATA: Record<
+  Exclude<AppPage, 'home' | 'register'>,
+  { title: string; subtitle: string; audience: 'kid' | 'kid_only' | 'staff' }
+> = {
+  wakeup: {
+    title: 'เช็กอินตื่นเช้า',
+    subtitle: 'ถ่ายรูปยืนยันตัวตนตอนเช้า',
+    audience: 'kid',
+  },
+  shopping: {
+    title: 'เบิกรายการซื้อของใช้',
+    subtitle: 'สำหรับน้องๆ เท่านั้น (แจ้งรายการเบิกซื้อของใช้)',
+    audience: 'kid_only',
+  },
+  health: {
+    title: 'อัปเดตข้อมูลสุขภาพประจำเดือน',
+    subtitle: 'บันทึกน้ำหนัก ส่วนสูง และอาการทั่วไป',
+    audience: 'kid',
+  },
+  attendance: {
+    title: 'เข้า-ออกงาน',
+    subtitle: 'บันทึกเวลาเข้างาน ออกงาน ไนท์วอช หรือขับรถ OT',
+    audience: 'staff',
+  },
+  leave: {
+    title: 'แจ้งลางานล่วงหน้า',
+    subtitle: 'ปฏิทินวันลาของทีม คำนวณแทนกะอัตโนมัติ (โควตา 30 วัน/ปี)',
+    audience: 'staff',
+  },
+  driver: {
+    title: 'เช็คสถานะคนขับรถ',
+    subtitle: 'สถานะสด KOOK & KIK · สภาพอากาศถลาง · ปฏิทิน · กระปุกดาว OT',
+    audience: 'staff',
+  },
+  settings: {
+    title: 'ตั้งค่าปุ่มคำสั่งเด็ก',
+    subtitle: 'จัดการสิทธิ์ปุ่มเด็ก รูปธีม รูปคนขับ 4 ฤดู และรายงานสรุปทั้งหมด',
+    audience: 'staff',
+  },
+};
+
+export const SUPPLY_CATEGORIES = [
+  'ค่าอุปกรณ์การเรียน',
+  'ค่ากิจกรรมโรงเรียน',
+  'ค่ายา / หาหมอ',
+  'ค่าของใช้ส่วนตัว',
+  'ค่าของใช้ส่วนกลางบ้าน',
+] as const;
+
+export const SHIRT_SIZES = ['SS', 'S', 'M', 'L', 'XL', '2XL', '3XL'] as const;
+
+export const SHOE_SIZES = Array.from({ length: 16 }, (_, idx) => 30 + idx);
+
+export const HEALTH_CONDITION_OPTIONS = [
+  '😊 แข็งแรงดี ปกติ',
+  '🤧 เป็นหวัด/ไอ',
+  '🤒 ตัวร้อน/ปวดหัว',
+  '🦷 ปวดฟัน/หาหมอฟัน',
+  '🩹 มีแผล/ผื่นแพ้',
+  '🩸 รอบเดือนมาปกติ',
+] as const;
+
+export const DEFAULT_MENU_GRID_IMAGE =
+  '/assets/aistudio/Gemini_Generated_Image_nqymlqnqymlqnqym_334d87a6.jpeg';
+export const DEFAULT_REGISTER_BANNER_IMAGE = '/images/register-banner.jpg';
+
+export const DEFAULT_DRIVER_WEATHER_IMAGES: Record<DriverWeatherSlotId, string> = {
+  kook_rain: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm_526af24e.jpeg',
+  kook_hot: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm__1__20479a9f.jpeg',
+  kook_clear: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm__2__61021907.jpeg',
+  kook_cold: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm__3__82f99add.jpeg',
+  kik_rain: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm__4__63a4268b.jpeg',
+  kik_hot: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm__5__ec068b03.jpeg',
+  kik_clear: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm__6__8af2bb72.jpeg',
+  kik_cold: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm__7__6bda1b89.jpeg',
+};
