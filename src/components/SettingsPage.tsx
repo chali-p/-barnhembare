@@ -1561,60 +1561,9 @@ export function SettingsPage({
       {/* TAB 2: All Reports Summary & CSV Export */}
       {(isManager || activeTab === 'reports') && (
         <section className="rounded-3xl bg-white border-2 border-[#EDD8C7] p-4 sm:p-6 shadow-sm space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  { id: 'wakeup', label: `เช็กอินตื่นเช้า (${wakeups.length})` },
-                  { id: 'shopping', label: `เบิกของใช้ (${supplies.length})` },
-                  { id: 'health', label: `สุขภาพ (${healths.length})` },
-                  { id: 'attendance', label: `เข้า-ออกงาน (${attendances.length})` },
-                  { id: 'leave', label: `แจ้งลางาน (${leaves.length})` },
-                  { id: 'directory', label: `รายชื่อ & มือถือ (${BUILT_IN_USERS.length})` },
-                ] as const
-              ).map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setReportCategory(cat.id)}
-                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
-                    reportCategory === cat.id
-                      ? 'bg-[#4A2E20] text-white'
-                      : 'bg-[#FFF3E8] text-[#7C5C4C] hover:text-[#4A2E20]'
-                  }`}
-                >
-                  {cat.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {isMasterAdmin && reportCategory === 'directory' && (
-                <button
-                  type="button"
-                  onClick={() => void handleSyncBuiltInUsers()}
-                  disabled={syncingUsers}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#287863] flex items-center gap-1.5 hover:bg-[#D8F2E8] disabled:opacity-60"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${syncingUsers ? 'animate-spin' : ''}`}
-                  />
-                  <span>
-                    {syncingUsers ? 'กำลังซิงค์รายชื่อ...' : 'ซิงค์รายชื่อเข้า Firestore'}
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void loadReports()}
-                disabled={loadingReports}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-xs font-bold text-[#4A2E20] flex items-center gap-1.5 hover:bg-[#FFE8D6]"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${loadingReports ? 'animate-spin' : ''}`}
-                />
-                <span>รีเฟรช</span>
-              </button>
+          <div className="flex flex-col gap-3">
+            {/* แถวแรก: ปุ่มจัดการหลักและพื้นที่สำหรับปุ่มเพิ่มเติมในอนาคต */}
+            <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-[#F2E4D8]">
               <button
                 type="button"
                 onClick={handleExportCsv}
@@ -1641,6 +1590,64 @@ export function SettingsPage({
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>รีเซ็ตข้อมูลทุกหมวด</span>
               </button>
+            </div>
+
+            {/* แถวที่ 2: หมวดหมู่รายงานและปุ่มรีเฟรช */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'wakeup', label: `เช็กอินตื่นเช้า (${wakeups.length})` },
+                    { id: 'shopping', label: `เบิกของใช้ (${supplies.length})` },
+                    { id: 'health', label: `สุขภาพ (${healths.length})` },
+                    { id: 'attendance', label: `เข้า-ออกงาน (${attendances.length})` },
+                    { id: 'leave', label: `แจ้งลางาน (${leaves.length})` },
+                    { id: 'directory', label: `รายชื่อ & มือถือ (${BUILT_IN_USERS.length})` },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setReportCategory(cat.id)}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
+                      reportCategory === cat.id
+                        ? 'bg-[#4A2E20] text-white'
+                        : 'bg-[#FFF3E8] text-[#7C5C4C] hover:text-[#4A2E20]'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {isMasterAdmin && reportCategory === 'directory' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncBuiltInUsers()}
+                    disabled={syncingUsers}
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#287863] flex items-center gap-1.5 hover:bg-[#D8F2E8] disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${syncingUsers ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {syncingUsers ? 'กำลังซิงค์รายชื่อ...' : 'ซิงค์รายชื่อเข้า Firestore'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void loadReports()}
+                  disabled={loadingReports}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-xs font-bold text-[#4A2E20] flex items-center gap-1.5 hover:bg-[#FFE8D6]"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${loadingReports ? 'animate-spin' : ''}`}
+                  />
+                  <span>รีเฟรช</span>
+                </button>
+              </div>
             </div>
           </div>
 

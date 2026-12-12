@@ -169,7 +169,18 @@ export default function App() {
       return <RegisterPage onBackHome={() => navigateTo('home', false)} />;
     }
 
-    // All 6 functional menus require 4-digit PIN verification first
+    if (currentPage === 'driver') {
+      return (
+        <DriverStatusPage
+          user={verifiedUser}
+          onOpenSettings={() => setCurrentPage('settings')}
+          onUserUpdated={(updated) => setVerifiedUser(updated)}
+          onLogoutDriver={() => setVerifiedUser(null)}
+        />
+      );
+    }
+
+    // All other functional menus require 4-digit PIN verification first
     if (!verifiedUser) {
       return (
         <PinPadScreen
@@ -223,14 +234,6 @@ export default function App() {
             onUserUpdated={(updated) => setVerifiedUser(updated)}
           />
         );
-      case 'driver':
-        return (
-          <DriverStatusPage
-            user={verifiedUser}
-            onOpenSettings={() => setCurrentPage('settings')}
-            onUserUpdated={(updated) => setVerifiedUser(updated)}
-          />
-        );
       case 'settings':
         return (
           <SettingsPage
@@ -250,14 +253,14 @@ export default function App() {
   const activePageBg =
     currentPage === 'home'
       ? 'bg-[#FFF9F2]'
+      : currentPage === 'driver'
+      ? 'bg-[#EEF9F4]'
       : !verifiedUser ||
         currentPage === 'register' ||
         currentPage === 'shopping' ||
         currentPage === 'health'
       ? PAGE_PASTEL_THEMES[currentPage].pageBg
-      : currentPage === 'attendance' ||
-        currentPage === 'leave' ||
-        currentPage === 'driver'
+      : currentPage === 'attendance' || currentPage === 'leave'
       ? 'bg-[#EEF9F4]'
       : 'bg-[#FFF9F2]';
 

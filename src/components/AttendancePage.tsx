@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   CalendarClock,
   Car,
+  CheckCircle2,
   Clock,
+  Edit3,
   Lock,
   LogIn,
   LogOut,
@@ -13,15 +15,21 @@ import {
   Sparkles,
   Trash2,
   Unlock,
+  XCircle,
   Zap,
 } from 'lucide-react';
 import {
   DEFAULT_DRIVER_STATUS,
   DEFAULT_ROSTER_MODE,
+  clearAllOtLogs,
+  clearAllOtRedemptions,
   clearAllStaffAttendance,
+  deleteOtLogByAdmin,
+  deleteOtRedemption,
   deleteStaffAttendance,
   deleteStaffLeaveRecord,
   recordAutoLateLeaveDeduction,
+  reviewOtRedemption,
   saveRosterMode,
   startDriverSession,
   stopDriverSession,
@@ -29,14 +37,17 @@ import {
   subscribeAllStaffLeaves,
   subscribeDriverStatus,
   subscribeOtLogs,
+  subscribeOtRedemptions,
   subscribeRosterMode,
   subscribeStaffAttendanceHistory,
+  updateOtLogByAdmin,
 } from '../firebase';
 import {
   BarnhemUser,
   DeviceMode,
   DriverStatusConfig,
   OtLogRecord,
+  OtRedemptionRecord,
   RosterModeConfig,
   StaffAttendanceRecord,
   StaffLeaveRecord,
@@ -103,6 +114,58 @@ function formatCountdown(remainingMs: number): string {
   )}:${String(secs).padStart(2, '0')}`;
 }
 
+function formatHoursAndMinutes(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  return `${hrs} ชม. ${mins} นาที`;
+}
+
+function formatHHmm(d: Date): string {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(
+    d.getMinutes()
+  ).padStart(2, '0')}`;
+}
+
+function formatDDMMYYYY(d: Date): string {
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}/${d.getFullYear()}`;
+}
+
+function buildAttendanceWatermarkLabel(
+  now: Date,
+  actionType: AttendanceAction,
+  activeClockInMs: number | null
+): string {
+  const dateStr = formatDDMMYYYY(now);
+  const nowHHmm = formatHHmm(now);
+
+  if (actionType === 'clock_in') {
+    const outDate = new Date(now.getTime() + 8 * 3600 * 1000);
+    const sameDay =
+      outDate.getFullYear() === now.getFullYear() &&
+      outDate.getMonth() === now.getMonth() &&
+      outDate.getDate() === now.getDate();
+    const outText = sameDay
+      ? formatHHmm(outDate)
+      : `${String(outDate.getDate()).padStart(2, '0')}/${String(
+          outDate.getMonth() + 1
+        ).padStart(2, '0')} ${formatHHmm(outDate)}`;
+    return `BARNHEM • ${dateStr}\nเข้างาน ${nowHHmm} น.\nออกงาน ${outText} น.`;
+  }
+
+  if (actionType === 'clock_out') {
+    if (activeClockInMs) {
+      const inDate = new Date(activeClockInMs);
+      return `BARNHEM • ${dateStr}\nเข้างาน ${formatHHmm(inDate)} น.\nออกงาน ${nowHHmm} น.`;
+    }
+    return `BARNHEM • ${dateStr}\nออกงาน ${nowHHmm} น.`;
+  }
+
+  return `BARNHEM • ${dateStr}\n${nowHHmm} น.`;
+}
+
 export function AttendancePage({
   user,
   deviceMode,
@@ -117,6 +180,7 @@ export function AttendancePage({
   const isKedOrAke = staffKey === 'ked' || staffKey === 'ake';
 
   const [actionType, setActionType] = useState<AttendanceAction>('clock_in');
+  const [rawPhotoDataUrl, setRawPhotoDataUrl] = useState('');
   const [photoDataUrl, setPhotoDataUrl] = useState('');
   const [stampingPhoto, setStampingPhoto] = useState(false);
   const [note, setNote] = useState('');
@@ -134,11 +198,22 @@ export function AttendancePage({
   const [driverStatus, setDriverStatus] = useState<DriverStatusConfig>(
     DEFAULT_DRIVER_STATUS
   );
+  const [driverPanelMsg, setDriverPanelMsg] = useState('');
+  const [driverPanelErr, setDriverPanelErr] = useState('');
   const [otLogs, setOtLogs] = useState<OtLogRecord[]>([]);
+  const [otRedemptions, setOtRedemptions] = useState<OtRedemptionRecord[]>([]);
   const [otDriverTarget, setOtDriverTarget] = useState<'kook' | 'kik'>(
     staffKey === 'kik' ? 'kik' : 'kook'
   );
   const [otStepMode, setOtStepMode] = useState<'start' | 'stop'>('start');
+
+  // Manager OT Redemption Approval & OT Edit state
+  const [reviewingRedeemId, setReviewingRedeemId] = useState('');
+  const [showOtManager, setShowOtManager] = useState(false);
+  const [editingOtId, setEditingOtId] = useState('');
+  const [editOtMinutes, setEditOtMinutes] = useState('0');
+  const [editOtNote, setEditOtNote] = useState('');
+  const [savingOtEdit, setSavingOtEdit] = useState(false);
 
   const [loadingRoster, setLoadingRoster] = useState(true);
   const [subscriptionsReady, setSubscriptionsReady] = useState(false);
@@ -200,17 +275,22 @@ export function AttendancePage({
       handleSubErr
     );
     const unsubOt = subscribeOtLogs(
-      40,
+      150,
       (ots) => setOtLogs(ots),
       handleSubErr
     );
-
+    const unsubRedeem = subscribeOtRedemptions(
+      60,
+      (items) => setOtRedemptions(items),
+      handleSubErr
+    );
     return () => {
       unsubMode();
       unsubLeaves();
       unsubAtt();
       unsubDriver();
       unsubOt();
+      unsubRedeem();
     };
   }, []);
 
@@ -281,13 +361,19 @@ export function AttendancePage({
     return null;
   }, [myRecords, todayStr, nowMs]);
 
-  const hasClockedInAnyToday = useMemo(() => {
+  const hasClockedInToday = useMemo(() => {
     return myRecords.some((r) => {
-      if (
-        r.actionType !== 'clock_in' &&
-        r.actionType !== 'clock_out' &&
-        r.actionType !== 'emergency_leave'
-      ) {
+      if (r.actionType !== 'clock_in') return false;
+      const ms =
+        r.createdAt === null ? nowMs : getRecordTimestampMs(r.createdAt);
+      if (!ms) return false;
+      return getLocalDateKey(ms) === todayStr;
+    });
+  }, [myRecords, todayStr, nowMs]);
+
+  const hasClockedOutToday = useMemo(() => {
+    return myRecords.some((r) => {
+      if (r.actionType !== 'clock_out' && r.actionType !== 'emergency_leave') {
         return false;
       }
       const ms =
@@ -296,6 +382,8 @@ export function AttendancePage({
       return getLocalDateKey(ms) === todayStr;
     });
   }, [myRecords, todayStr, nowMs]);
+
+  const hasClockedInAnyToday = hasClockedInToday || hasClockedOutToday;
 
   const lateCheckBucket = Math.floor(nowMs / 15000);
 
@@ -438,6 +526,34 @@ export function AttendancePage({
     adminTestUnlock || (inNightWatchWindow && !hasNightWatchTonight);
 
   const showDrivingOtButton = isKookOrKik || isMasterAdmin;
+  const isClockInLockedToday = hasClockedInToday && !adminTestUnlock;
+  const isClockOutLockedToday = hasClockedOutToday && !adminTestUnlock;
+  const isClockOutDisabled = isClockOutLockedToday || isClockOutLockedBy8Hrs;
+
+  useEffect(() => {
+    if (!subscriptionsReady || adminTestUnlock) return;
+    if (actionType === 'clock_in' && isClockInLockedToday) {
+      if (!isClockOutDisabled) {
+        setActionType('clock_out');
+      } else if (showDrivingOtButton) {
+        setActionType('driving_ot');
+      }
+    } else if (actionType === 'clock_out' && isClockOutLockedToday) {
+      if (!isClockInLockedToday) {
+        setActionType('clock_in');
+      } else if (showDrivingOtButton) {
+        setActionType('driving_ot');
+      }
+    }
+  }, [
+    subscriptionsReady,
+    adminTestUnlock,
+    actionType,
+    isClockInLockedToday,
+    isClockOutLockedToday,
+    isClockOutDisabled,
+    showDrivingOtButton,
+  ]);
 
   const activeOtForTarget = useMemo(() => {
     return otLogs.find(
@@ -455,6 +571,115 @@ export function AttendancePage({
     setOtStepMode(isTargetDrivingOt ? 'stop' : 'start');
   }, [isTargetDrivingOt, otDriverTarget]);
 
+  // --- Manager OT Redemption Approval & OT Log Management ---
+
+  const handleReviewRedemption = async (
+    redemption: OtRedemptionRecord,
+    status: 'approved' | 'rejected'
+  ) => {
+    if (!canManage) return;
+    setReviewingRedeemId(redemption.id);
+    setDriverPanelErr('');
+    setDriverPanelMsg('');
+    try {
+      await reviewOtRedemption({
+        redemption,
+        status,
+        reviewedByPin: user.pin,
+      });
+      setDriverPanelMsg(
+        status === 'approved'
+          ? `อนุมัติแลกวันหยุด OT วันที่ ${redemption.targetDate} ของ ${redemption.nickname} และหักเวลา 8 ชม. แล้ว`
+          : `ปฏิเสธคำขอแลกวันหยุด OT ของ ${redemption.nickname} แล้ว`
+      );
+    } catch (err) {
+      setDriverPanelErr(
+        err instanceof Error ? err.message : 'ไม่สามารถอัปเดตสถานะคำขอแลก OT ได้'
+      );
+    } finally {
+      setReviewingRedeemId('');
+    }
+  };
+
+  const handleSaveOtEdit = async (id: string) => {
+    if (!canManage) return;
+    const mins = Math.max(0, Math.round(Number(editOtMinutes) || 0));
+    setSavingOtEdit(true);
+    setDriverPanelErr('');
+    setDriverPanelMsg('');
+    try {
+      await updateOtLogByAdmin({
+        id,
+        durationMinutes: mins,
+        note: editOtNote,
+        updatedByPin: user.pin,
+      });
+      setEditingOtId('');
+      setDriverPanelMsg('บันทึกการแก้ไขเวลา OT เรียบร้อยแล้ว');
+    } catch (err) {
+      setDriverPanelErr(
+        err instanceof Error ? err.message : 'ไม่สามารถแก้ไขเวลา OT ได้'
+      );
+    } finally {
+      setSavingOtEdit(false);
+    }
+  };
+
+  const handleDeleteOtLog = (log: OtLogRecord) => {
+    if (!canManage) return;
+    setConfirmAction({
+      title: 'ยืนยันลบรอบขับรถ OT',
+      description: `ต้องการลบรอบ OT ของ ${log.nickname} (${formatHoursAndMinutes(
+        log.durationMinutes
+      )}) ออกจากกระปุกดาว OT ใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบรอบ OT',
+      onConfirm: async () => {
+        await deleteOtLogByAdmin(log.id);
+        setOtLogs((prev) => prev.filter((item) => item.id !== log.id));
+        setDriverPanelMsg(`ลบรอบ OT ของ ${log.nickname} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestClearAllOtLogs = () => {
+    setConfirmAction({
+      title: 'ยืนยันรีเซ็ตกระปุกสะสมดาว OT ทั้งหมด',
+      description: `ต้องการลบบันทึกรอบขับรถ OT ทั้งหมด (${otLogs.length} รายการ) เพื่อรีเซ็ตกระปุกดาว OT ใหม่ใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันรีเซ็ตกระปุกดาว OT',
+      onConfirm: async () => {
+        const count = await clearAllOtLogs();
+        setOtLogs([]);
+        setDriverPanelMsg(`รีเซ็ตกระปุกดาว OT แล้ว (${count} รายการ)`);
+      },
+    });
+  };
+
+  const requestDeleteRedemption = (req: OtRedemptionRecord) => {
+    setConfirmAction({
+      title: 'ยืนยันลบคำขอแลกวันหยุด OT',
+      description: `ต้องการลบรายการขอแลกวันหยุด OT ของ ${req.nickname} (วันที่ ${req.targetDate}) ออกจากระบบใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบคำขอ OT',
+      onConfirm: async () => {
+        await deleteOtRedemption(req.id);
+        setOtRedemptions((prev) => prev.filter((item) => item.id !== req.id));
+        setDriverPanelMsg(`ลบคำขอแลกวันหยุด OT ของ ${req.nickname} แล้ว`);
+      },
+    });
+  };
+
+  const requestClearAllRedemptions = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างประวัติขอแลกวันหยุด OT ทั้งหมด',
+      description: `ต้องการลบคำขอแลกวันหยุด OT ทั้งหมด (${otRedemptions.length} รายการ) เพื่อรีเซ็ตใหม่ใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างคำขอแลกวันหยุด OT',
+      onConfirm: async () => {
+        const count = await clearAllOtRedemptions();
+        setOtRedemptions([]);
+        setDriverPanelMsg(`ล้างประวัติขอแลกวันหยุด OT แล้ว ${count} รายการ`);
+      },
+    });
+  };
+
   const handleToggleSchoolMode = async (next: RosterModeConfig) => {
     setRosterMode(next);
     setSavingMode(true);
@@ -470,17 +695,66 @@ export function AttendancePage({
     }
   };
 
+  const lastStampedKeyRef = useRef<string>('');
+  const activeClockInMinute = activeClockInMs
+    ? Math.floor(activeClockInMs / 60000)
+    : 0;
+
+  useEffect(() => {
+    if (!rawPhotoDataUrl) {
+      lastStampedKeyRef.current = '';
+      return;
+    }
+    const stampKey = `${actionType}_${activeClockInMinute}`;
+    if (lastStampedKeyRef.current === stampKey) return;
+    lastStampedKeyRef.current = stampKey;
+
+    let cancelled = false;
+    const now = new Date();
+    const customLabel = buildAttendanceWatermarkLabel(
+      now,
+      actionType,
+      activeClockInMs
+    );
+    void stampDiagonalWatermark(rawPhotoDataUrl, now, {
+      maxDimension: 800,
+      quality: 0.75,
+      customLabel,
+    })
+      .then((watermarked) => {
+        if (!cancelled) {
+          setPhotoDataUrl(watermarked);
+        }
+      })
+      .catch(() => {
+        // Keep existing preview if re-stamp fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [actionType, activeClockInMinute, activeClockInMs, rawPhotoDataUrl]);
+
   const handleCapturePhoto = async (rawDataUrl: string) => {
     setErrorMsg('');
     if (!rawDataUrl) {
+      lastStampedKeyRef.current = '';
+      setRawPhotoDataUrl('');
       setPhotoDataUrl('');
       return;
     }
+    lastStampedKeyRef.current = `${actionType}_${activeClockInMinute}`;
+    setRawPhotoDataUrl(rawDataUrl);
     setStampingPhoto(true);
     try {
-      const watermarked = await stampDiagonalWatermark(rawDataUrl, new Date(), {
+      const now = new Date();
+      const watermarked = await stampDiagonalWatermark(rawDataUrl, now, {
         maxDimension: 800,
         quality: 0.75,
+        customLabel: buildAttendanceWatermarkLabel(
+          now,
+          actionType,
+          activeClockInMs
+        ),
       });
       setPhotoDataUrl(watermarked);
     } catch (err) {
@@ -497,6 +771,20 @@ export function AttendancePage({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+
+    if (actionType === 'clock_in' && isClockInLockedToday) {
+      setErrorMsg(
+        'คุณได้ลงเวลาเข้างานวันนี้แล้ว (เข้า-ออกงานลงได้ 1 ครั้งต่อวันตารางงาน)'
+      );
+      return;
+    }
+
+    if (actionType === 'clock_out' && isClockOutLockedToday) {
+      setErrorMsg(
+        'คุณได้ลงเวลาออกงานวันนี้แล้ว (เข้า-ออกงานลงได้ 1 ครั้งต่อวันตารางงาน)'
+      );
+      return;
+    }
 
     if (actionType === 'clock_out' && isClockOutLockedBy8Hrs) {
       setErrorMsg(
@@ -535,17 +823,26 @@ export function AttendancePage({
       }
     }
 
-    if (!photoDataUrl) {
+    if (!rawPhotoDataUrl && !photoDataUrl) {
       setErrorMsg('กรุณาถ่ายรูปยืนยันตัวตนก่อนบันทึกเวลา');
       return;
     }
 
     setSubmitting(true);
     try {
+      const submitNow = new Date();
       const freshWatermarked = await stampDiagonalWatermark(
-        photoDataUrl,
-        new Date(),
-        { maxDimension: 800, quality: 0.75 }
+        rawPhotoDataUrl || photoDataUrl,
+        submitNow,
+        {
+          maxDimension: 800,
+          quality: 0.75,
+          customLabel: buildAttendanceWatermarkLabel(
+            submitNow,
+            actionType,
+            activeClockInMs
+          ),
+        }
       );
 
       const finalNote =
@@ -682,18 +979,27 @@ export function AttendancePage({
   }[] = [
     {
       id: 'clock_in',
-      label: '🟢 เข้างาน',
-      sublabel: 'Check-in เริ่มกะ',
-      Icon: LogIn,
+      label: isClockInLockedToday ? '✅ เข้างานแล้ว' : '🟢 เข้างาน',
+      sublabel: isClockInLockedToday
+        ? 'ลงแล้ววันนี้ (1 ครั้ง/วัน)'
+        : 'Check-in เริ่มกะ (1 ครั้ง/วัน)',
+      Icon: isClockInLockedToday ? Lock : LogIn,
+      disabled: isClockInLockedToday,
     },
     {
       id: 'clock_out',
-      label: isClockOutLockedBy8Hrs
+      label: isClockOutLockedToday
+        ? '✅ ออกงานแล้ว'
+        : isClockOutLockedBy8Hrs
         ? `🔒 ออกงาน (${formatCountdown(remaining8HrMs)})`
         : '🔴 ออกงาน',
-      sublabel: isKedOrAke ? 'ล็อกครบ 8 ชม.' : 'Check-out ออกกะ',
-      Icon: isClockOutLockedBy8Hrs ? Lock : LogOut,
-      disabled: isClockOutLockedBy8Hrs,
+      sublabel: isClockOutLockedToday
+        ? 'ลงแล้ววันนี้ (1 ครั้ง/วัน)'
+        : isKedOrAke
+        ? 'ล็อกครบ 8 ชม. (1 ครั้ง/วัน)'
+        : 'Check-out ออกกะ (1 ครั้ง/วัน)',
+      Icon: isClockOutDisabled ? Lock : LogOut,
+      disabled: isClockOutDisabled,
     },
     {
       id: 'night_watch',
@@ -711,7 +1017,7 @@ export function AttendancePage({
           {
             id: 'driving_ot' as const,
             label: '🚗 ขับรถ OT',
-            sublabel: 'นอกเวลา/วันหยุด ไม่จำกัดรอบ',
+            sublabel: 'นอกเวลา/วันหยุด (เริ่ม-หยุดจอดได้ไม่จำกัด)',
             Icon: Car,
           },
         ]
@@ -1063,6 +1369,16 @@ export function AttendancePage({
             </BearAlertBox>
           )}
 
+          {isClockInLockedToday && isClockOutLockedToday && (
+            <div className="rounded-2xl bg-[#EEF9F4] border border-[#8FD0B9] px-3.5 py-2.5 text-xs font-semibold text-[#287863]">
+              ✅ คุณลงเวลาเข้า-ออกงานครบ 1 ครั้งสำหรับวันตารางงานนี้แล้ว (ไม่สามารถกดซ้ำได้
+              {showDrivingOtButton
+                ? ' ยกเว้นการขับรถนอกเวลา OT สามารถเลือก "ขับรถ OT" หรือไปกดอัปเดตและดูดาว OT ได้ที่หน้า เช็คสถานะคนขับรถ'
+                : ''}
+              )
+            </div>
+          )}
+
           <div>
             <span className="block text-sm font-bold text-[#5C3A21] mb-2">
               เลือกประเภทการลงเวลา
@@ -1229,7 +1545,12 @@ export function AttendancePage({
 
           <button
             type="submit"
-            disabled={submitting || stampingPhoto || !photoDataUrl}
+            disabled={
+              submitting ||
+              stampingPhoto ||
+              !photoDataUrl ||
+              Boolean(availableActions.find((a) => a.id === actionType)?.disabled)
+            }
             className="w-full min-h-[54px] rounded-2xl bg-[#3B947C] text-white font-bold text-base px-6 py-3.5 flex items-center justify-center gap-2 shadow-sm hover:bg-[#2F7D68] active:scale-[0.98] transition-all disabled:opacity-50"
           >
             <BearPawIcon className="w-5 h-5" />
@@ -1388,6 +1709,220 @@ export function AttendancePage({
                 ))}
               </div>
             )}
+
+            {/* Manager-only OT Holiday Redemption Approval & OT Log Editor */}
+            <div className="pt-4 border-t border-[#D5EFE5] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs sm:text-sm font-bold text-[#5C3A21]">
+                    🎁 อนุมัติคำขอแลกวันหยุด OT &amp; จัดการรอบ OT (สำหรับผู้จัดการ)
+                  </h3>
+                  <p className="text-[11px] text-[#7C5C4C]">
+                    ตรวจสอบคำขอแลกวันหยุดจากกระปุกดาว OT และแก้ไข/ลบบันทึกรอบ OT ได้ที่นี่
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowOtManager((v) => !v)}
+                  className="min-h-[34px] px-3 py-1 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-[11px] font-bold text-[#287863] inline-flex items-center gap-1.5 hover:bg-[#D8F2E8]"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>จัดการ/แก้/ลบรอบ OT ({otLogs.length})</span>
+                </button>
+              </div>
+
+              {driverPanelMsg && (
+                <BearAlertBox variant="success">
+                  <p className="text-xs font-semibold">{driverPanelMsg}</p>
+                </BearAlertBox>
+              )}
+              {driverPanelErr && (
+                <BearAlertBox variant="error">
+                  <p className="text-xs font-semibold">{driverPanelErr}</p>
+                </BearAlertBox>
+              )}
+
+              {otRedemptions.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#5C3A21]">
+                      คำขอแลกวันหยุด OT จากกระปุกดาว ({otRedemptions.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={requestClearAllRedemptions}
+                      className="min-h-[30px] px-2.5 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>ล้างประวัติแลกวันหยุด OT</span>
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {otRedemptions.slice(0, 8).map((req) => (
+                      <div
+                        key={req.id}
+                        className="rounded-2xl bg-[#EEF9F4] border border-[#C1E8DA] p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-bold text-[#5C3A21]">
+                            {req.nickname} · ขอหยุดวันที่ {req.targetDate}
+                          </span>
+                          <span className="ml-2 text-[11px] font-semibold text-[#7C5C4C]">
+                            (หัก {req.hoursDeducted} ชม.)
+                          </span>
+                          <p className="text-[11px] text-[#7C5C4C] mt-0.5">{req.note}</p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {req.status === 'pending' ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={reviewingRedeemId === req.id}
+                                onClick={() => void handleReviewRedemption(req, 'approved')}
+                                className="min-h-[34px] px-3 py-1 rounded-xl bg-[#3B947C] text-white font-bold inline-flex items-center gap-1 hover:bg-[#2F7D68]"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>อนุมัติแลกวันหยุด</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reviewingRedeemId === req.id}
+                                onClick={() => void handleReviewRedemption(req, 'rejected')}
+                                className="min-h-[34px] px-3 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>ไม่อนุมัติ</span>
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className={`rounded-xl px-2.5 py-1 font-bold text-[11px] ${
+                                req.status === 'approved'
+                                  ? 'bg-[#D8F2E8] text-[#287863]'
+                                  : 'bg-[#FCE8EB] text-[#8F2835]'
+                              }`}
+                            >
+                              {req.status === 'approved' ? '✅ อนุมัติแล้ว' : '❌ ไม่อนุมัติ'}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => requestDeleteRedemption(req)}
+                            aria-label="ลบคำขอแลกวันหยุด OT"
+                            className="p-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {showOtManager && (
+                <div className="pt-2 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-[#287863]">
+                      แก้ไข/ลบบันทึกเวลา OT รายรอบ
+                    </div>
+                    {otLogs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={requestClearAllOtLogs}
+                        className="min-h-[32px] px-2.5 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>รีเซ็ตกระปุกดาว OT</span>
+                      </button>
+                    )}
+                  </div>
+                  {otLogs.length === 0 ? (
+                    <p className="text-xs text-[#7C5C4C]">ยังไม่มีบันทึก OT</p>
+                  ) : (
+                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                      {otLogs.slice(0, 20).map((log) => (
+                        <div
+                          key={log.id}
+                          className="rounded-xl bg-[#EEF9F4] border border-[#C1E8DA] p-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
+                        >
+                          {editingOtId === log.id ? (
+                            <div className="w-full flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-[#5C3A21]">
+                                {log.nickname} ({log.dateKey})
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={1440}
+                                value={editOtMinutes}
+                                onChange={(e) => setEditOtMinutes(e.target.value)}
+                                className="w-24 rounded-lg border border-[#B6E4D4] px-2 py-1 text-xs"
+                                placeholder="นาที"
+                              />
+                              <input
+                                type="text"
+                                value={editOtNote}
+                                onChange={(e) => setEditOtNote(e.target.value)}
+                                className="flex-1 min-w-[140px] rounded-lg border border-[#B6E4D4] px-2 py-1 text-xs"
+                                placeholder="หมายเหตุ"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingOtEdit}
+                                onClick={() => void handleSaveOtEdit(log.id)}
+                                className="px-3 py-1 rounded-lg bg-[#3B947C] text-white font-bold"
+                              >
+                                บันทึก
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingOtId('')}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-[#C1E8DA] text-[#5C3A21]"
+                              >
+                                ยกเลิก
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div>
+                                <span className="font-bold text-[#5C3A21]">
+                                  {log.nickname} · {log.dateKey} ·{' '}
+                                  {log.status === 'active'
+                                    ? 'กำลังขับ OT'
+                                    : formatHoursAndMinutes(log.durationMinutes)}
+                                </span>
+                                <p className="text-[11px] text-[#7C5C4C]">{log.note}</p>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingOtId(log.id);
+                                    setEditOtMinutes(String(log.durationMinutes || 0));
+                                    setEditOtNote(log.note || '');
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-white border border-[#B6E4D4] text-[#287863] font-bold"
+                                >
+                                  แก้ไข
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteOtLog(log)}
+                                  className="px-2.5 py-1 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] font-bold"
+                                >
+                                  ลบ
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </section>
         )}
       </div>

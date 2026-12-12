@@ -177,14 +177,53 @@ export function formatWatermarkTimestamp(date = new Date()): string {
   return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
 }
 
+function splitWatermarkLines(
+  ctx: CanvasRenderingContext2D,
+  rawLabel: string,
+  maxLineWidth: number
+): string[] {
+  const explicitLines = rawLabel
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const result: string[] = [];
+  for (const line of explicitLines) {
+    if (ctx.measureText(line).width <= maxLineWidth) {
+      result.push(line);
+      continue;
+    }
+    const tokens = line.includes(' • ')
+      ? line.split(' • ').map((t, idx) => (idx === 0 ? t : `• ${t}`))
+      : line.split(' ');
+    let current = '';
+    for (const token of tokens) {
+      const candidate = current ? `${current} ${token}` : token;
+      if (current && ctx.measureText(candidate).width > maxLineWidth && result.length < 2) {
+        result.push(current);
+        current = token.replace(/^•\s*/, '');
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) result.push(current);
+  }
+  return result.slice(0, 3);
+}
+
 /**
- * Resize to <= 800px, stamp diagonal BARNHEM + real-time timestamp watermark across the photo,
- * and compress as JPEG 75% to prevent old-photo reuse.
+ * Resize to <= 800px, stamp a single centered diagonal BARNHEM + real-time timestamp watermark (1-3 lines),
+ * plus a crisp bottom-right summary badge, and compress as JPEG 75% to prevent old-photo reuse.
  */
 export async function stampDiagonalWatermark(
   imageDataUrl: string,
   timestamp = new Date(),
-  options: { maxDimension?: number; quality?: number; maxChars?: number } = {}
+  options: {
+    maxDimension?: number;
+    quality?: number;
+    maxChars?: number;
+    customLabel?: string;
+  } = {}
 ): Promise<string> {
   const maxDimension = options.maxDimension ?? 800;
   const initialQuality = options.quality ?? 0.75;
@@ -221,57 +260,84 @@ export async function stampDiagonalWatermark(
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-  const label = `BARNHEM • ${formatWatermarkTimestamp(timestamp)}`;
+  const label =
+    options.customLabel?.trim() ||
+    `BARNHEM • ${formatWatermarkTimestamp(timestamp)}`;
 
-  // Repeating diagonal watermark bands across the image
+  // Single centered diagonal watermark block (supports 1-3 clean lines)
   ctx.save();
-  const fontSize = Math.max(16, Math.round(Math.min(canvas.width, canvas.height) * 0.042));
+  let fontSize = Math.max(
+    16,
+    Math.round(Math.min(canvas.width, canvas.height) * 0.044)
+  );
   ctx.font = `700 ${fontSize}px sans-serif`;
+  const maxDiagTextWidth = Math.hypot(canvas.width, canvas.height) * 0.64;
+  let diagLines = splitWatermarkLines(ctx, label, maxDiagTextWidth);
+  while (
+    diagLines.some((l) => ctx.measureText(l).width > maxDiagTextWidth) &&
+    fontSize > 11
+  ) {
+    fontSize -= 1;
+    ctx.font = `700 ${fontSize}px sans-serif`;
+    diagLines = splitWatermarkLines(ctx, label, maxDiagTextWidth);
+  }
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  const centerX = canvas.width / 2;
-  const centerY = canvas.height / 2;
-  ctx.translate(centerX, centerY);
-  ctx.rotate((-24 * Math.PI) / 180);
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((-22 * Math.PI) / 180);
 
-  const diag = Math.hypot(canvas.width, canvas.height);
-  const stepX = Math.max(240, ctx.measureText(label).width + 64);
-  const stepY = Math.max(100, fontSize * 3.6);
+  const diagLineHeight = fontSize * 1.32;
+  const diagStartY = -((diagLines.length - 1) * diagLineHeight) / 2;
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = 'rgba(74, 46, 32, 0.36)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.74)';
 
-  for (let y = -diag; y <= diag; y += stepY) {
-    for (let x = -diag; x <= diag; x += stepX) {
-      const offsetX = Math.abs(Math.round(y / stepY)) % 2 === 1 ? stepX * 0.5 : 0;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(74, 46, 32, 0.34)';
-      ctx.strokeText(label, x + offsetX, y);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
-      ctx.fillText(label, x + offsetX, y);
-    }
-  }
+  diagLines.forEach((lineText, idx) => {
+    const yPos = diagStartY + idx * diagLineHeight;
+    ctx.strokeText(lineText, 0, yPos);
+    ctx.fillText(lineText, 0, yPos);
+  });
   ctx.restore();
 
-  // Crisp timestamp bar at bottom right
+  // Crisp summary timestamp card at bottom right (supports 1-3 lines)
   ctx.save();
-  const badgeFontSize = Math.max(13, Math.round(canvas.width * 0.028));
-  ctx.font = `700 ${badgeFontSize}px sans-serif`;
-  const textWidth = ctx.measureText(label).width;
+  let badgeFontSize = Math.max(12, Math.round(canvas.width * 0.026));
   const padX = 12;
-  const padY = 7;
-  const boxW = textWidth + padX * 2;
-  const boxH = badgeFontSize + padY * 2;
+  const padY = 8;
+  const maxBadgeTextWidth = Math.max(120, canvas.width * 0.68 - padX * 2);
+  ctx.font = `700 ${badgeFontSize}px sans-serif`;
+  let badgeLines = splitWatermarkLines(ctx, label, maxBadgeTextWidth);
+  while (
+    badgeLines.some((l) => ctx.measureText(l).width > canvas.width - 24 - padX * 2) &&
+    badgeFontSize > 10
+  ) {
+    badgeFontSize -= 1;
+    ctx.font = `700 ${badgeFontSize}px sans-serif`;
+    badgeLines = splitWatermarkLines(ctx, label, maxBadgeTextWidth);
+  }
+
+  const maxMeasuredWidth = Math.max(
+    ...badgeLines.map((l) => ctx.measureText(l).width)
+  );
+  const badgeLineHeight = badgeFontSize * 1.35;
+  const boxW = Math.min(canvas.width - 16, maxMeasuredWidth + padX * 2);
+  const boxH = badgeLines.length * badgeLineHeight + padY * 2 - (badgeLineHeight - badgeFontSize);
   const boxX = Math.max(8, canvas.width - boxW - 12);
   const boxY = Math.max(8, canvas.height - boxH - 12);
 
-  ctx.fillStyle = 'rgba(74, 46, 32, 0.72)';
+  ctx.fillStyle = 'rgba(74, 46, 32, 0.78)';
   ctx.beginPath();
-  ctx.roundRect(boxX, boxY, boxW, boxH, 8);
+  ctx.roundRect(boxX, boxY, boxW, boxH, 10);
   ctx.fill();
 
   ctx.fillStyle = '#FFF9F2';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label, boxX + padX, boxY + boxH / 2 + 1);
+  const firstLineCenterY = boxY + padY + badgeFontSize / 2 + 1;
+  badgeLines.forEach((lineText, idx) => {
+    ctx.fillText(lineText, boxX + padX, firstLineCenterY + idx * badgeLineHeight);
+  });
   ctx.restore();
 
   let quality = initialQuality;

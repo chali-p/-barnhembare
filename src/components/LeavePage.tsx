@@ -157,6 +157,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
   >('personal');
   const [reason, setReason] = useState('');
   const [attachmentImage, setAttachmentImage] = useState('');
+  const [willSubmitCertAtOffice, setWillSubmitCertAtOffice] = useState(true);
   const [compressingImg, setCompressingImg] = useState(false);
 
   const [rosterMode, setRosterMode] =
@@ -666,8 +667,14 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
       return;
     }
 
-    if (leaveType === 'sick_cert' && !attachmentImage) {
-      setErrorMsg('กรณีลาป่วยมีใบรับรองแพทย์ กรุณาแนบรูปใบรับรองแพทย์ด้วยค่ะ');
+    if (
+      leaveType === 'sick_cert' &&
+      !willSubmitCertAtOffice &&
+      !attachmentImage
+    ) {
+      setErrorMsg(
+        'กรุณาติ๊กยืนยันว่าจะนำใบรับรองแพทย์ส่งที่ออฟฟิศภายหลัง หรือแนบรูปใบรับรองแพทย์ค่ะ'
+      );
       return;
     }
 
@@ -688,6 +695,16 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
             }
           : user;
 
+      const trimmedReason = reason.trim();
+      const finalReason =
+        leaveType === 'sick_cert' &&
+        !attachmentImage &&
+        willSubmitCertAtOffice &&
+        !trimmedReason.includes('ออฟฟิศ') &&
+        !trimmedReason.includes('ออฟฟิต')
+          ? `${trimmedReason} [นำใบรับรองแพทย์ส่งที่ออฟฟิศภายหลัง]`
+          : trimmedReason;
+
       await submitStaffLeave({
         user: submitUser,
         staffKey: effectiveRequesterKey || '',
@@ -697,13 +714,14 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
         endDate: sortedDates[sortedDates.length - 1],
         selectedDates: sortedDates,
         attachmentImage: leaveType === 'sick_cert' ? attachmentImage : '',
-        reason,
+        reason: finalReason,
       });
 
       await loadLeaveData();
       setSelectedDates([]);
       setReason('');
       setAttachmentImage('');
+      setWillSubmitCertAtOffice(true);
 
       const label =
         LEAVE_TYPE_OPTIONS.find((t) => t.id === leaveType)?.shortLabel ||
@@ -1611,10 +1629,23 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
               </div>
 
               {leaveType === 'sick_cert' && (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <span className="block text-sm font-bold text-[#5C3A21]">
-                    แนบรูปใบรับรองแพทย์ *
+                    หลักฐานใบรับรองแพทย์ (ติ๊กยืนยันเพื่อส่งภายหลังได้เลย)
                   </span>
+
+                  <label className="flex items-start gap-2.5 rounded-2xl bg-white border-2 border-[#8FD0B9] px-3.5 py-3 cursor-pointer hover:bg-[#EEF9F4] transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={willSubmitCertAtOffice}
+                      onChange={(e) => setWillSubmitCertAtOffice(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-[#3B947C] shrink-0"
+                    />
+                    <span className="text-xs sm:text-sm font-bold text-[#287863] leading-snug">
+                      จะนำใบรับรองแพทย์ตัวจริงไปส่งที่ออฟฟิศภายหลัง (ไม่ต้องแนบรูปตอนนี้)
+                    </span>
+                  </label>
+
                   {attachmentImage ? (
                     <div className="flex items-center gap-3 rounded-2xl bg-white border border-[#B6E4D4] p-3">
                       <button
@@ -1642,12 +1673,12 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                       </button>
                     </div>
                   ) : (
-                    <label className="min-h-[48px] rounded-2xl bg-white border-2 border-dashed border-[#8FD0B9] px-4 py-2.5 flex items-center justify-center gap-2 text-xs sm:text-sm font-bold text-[#287863] cursor-pointer hover:bg-[#D8F2E8] transition-colors">
+                    <label className="min-h-[44px] rounded-2xl bg-white border border-dashed border-[#B6E4D4] px-4 py-2 flex items-center justify-center gap-2 text-xs font-bold text-[#7C5C4C] cursor-pointer hover:bg-[#D8F2E8] hover:text-[#287863] transition-colors">
                       <FileImage className="w-4 h-4" />
                       <span>
                         {compressingImg
                           ? 'กำลังย่อขนาดรูปภาพ...'
-                          : 'อัปโหลดรูปใบรับรองแพทย์'}
+                          : 'แนบรูปใบรับรองแพทย์เพิ่มเติม (ไม่บังคับ)'}
                       </span>
                       <input
                         type="file"
