@@ -35,6 +35,14 @@ import {
   OtLogRecord,
   OtRedemptionRecord,
   RosterModeConfig,
+  RoutineButtonConfig,
+  RoutineLogRecord,
+  RoutineMode,
+  RoutinePenaltyType,
+  RoutineSystemConfig,
+  RoutineUnlockRecord,
+  RoutineVerificationMethod,
+  RoutineWeeklySummaryRecord,
   StaffAttendanceRecord,
   StaffLeaveRecord,
   StaffLeaveType,
@@ -50,6 +58,16 @@ import {
   isAutoLateDeductionLeave,
   resolveLeaveStaffKey,
 } from './utils/rosterSchedule';
+import {
+  DEFAULT_ROUTINE_BUTTONS,
+  DEFAULT_ROUTINE_CONFIG,
+  buildWeeklySummaryItems,
+  formatWeekCyclePeriodLabel,
+  getPreviousWeekCycleKey,
+  getWeekCycleKey,
+  isFridaySummaryWindowReached,
+  isSaturdayPreNoonCleanupWindow,
+} from './utils/routineEngine';
 
 const app = initializeApp(firebaseConfig);
 export const db = firebaseConfig.firestoreDatabaseId
@@ -381,6 +399,8 @@ export async function registerUserWithPin(params: {
 // --- System Settings & Theme Assets ---
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   allowWakeupDaily: false,
+  wakeupAllowPhoto: true,
+  wakeupAllowPin: true,
   enableShopping: true,
   enableHealth: true,
 };
@@ -393,6 +413,10 @@ export async function fetchSystemConfig(): Promise<SystemConfig> {
     const data = snap.data() as Partial<SystemConfig>;
     return {
       allowWakeupDaily: Boolean(data.allowWakeupDaily),
+      wakeupAllowPhoto:
+        data.wakeupAllowPhoto !== undefined ? Boolean(data.wakeupAllowPhoto) : true,
+      wakeupAllowPin:
+        data.wakeupAllowPin !== undefined ? Boolean(data.wakeupAllowPin) : true,
       enableShopping: data.enableShopping !== undefined ? Boolean(data.enableShopping) : true,
       enableHealth: data.enableHealth !== undefined ? Boolean(data.enableHealth) : true,
       updatedByPin: data.updatedByPin,
@@ -404,13 +428,20 @@ export async function fetchSystemConfig(): Promise<SystemConfig> {
 }
 
 export async function saveSystemConfig(
-  config: Pick<SystemConfig, 'allowWakeupDaily' | 'enableShopping' | 'enableHealth'>,
+  config: Pick<
+    SystemConfig,
+    'allowWakeupDaily' | 'wakeupAllowPhoto' | 'wakeupAllowPin' | 'enableShopping' | 'enableHealth'
+  >,
   staffPin: string
 ): Promise<void> {
   const path = 'system_settings/config';
   try {
     await setDoc(doc(db, 'system_settings', 'config'), {
       allowWakeupDaily: Boolean(config.allowWakeupDaily),
+      wakeupAllowPhoto:
+        config.wakeupAllowPhoto !== undefined ? Boolean(config.wakeupAllowPhoto) : true,
+      wakeupAllowPin:
+        config.wakeupAllowPin !== undefined ? Boolean(config.wakeupAllowPin) : true,
       enableShopping: Boolean(config.enableShopping),
       enableHealth: Boolean(config.enableHealth),
       updatedByPin: staffPin,
@@ -1856,6 +1887,10 @@ export function subscribeSystemConfig(
       const data = snap.data() as Partial<SystemConfig>;
       onData({
         allowWakeupDaily: Boolean(data.allowWakeupDaily),
+        wakeupAllowPhoto:
+          data.wakeupAllowPhoto !== undefined ? Boolean(data.wakeupAllowPhoto) : true,
+        wakeupAllowPin:
+          data.wakeupAllowPin !== undefined ? Boolean(data.wakeupAllowPin) : true,
         enableShopping:
           data.enableShopping !== undefined ? Boolean(data.enableShopping) : true,
         enableHealth:
@@ -2527,4 +2562,465 @@ export async function resetWeatherPinToAuto(pin: string): Promise<void> {
     updatedByPin: pin,
   });
 }
+
+// --- Routine Command & Penalty System ---
+function normalizeRoutineConfig(
+  raw?: Partial<RoutineSystemConfig> | null
+): RoutineSystemConfig {
+  if (!raw) return DEFAULT_ROUTINE_CONFIG;
+  const activeMode: RoutineMode =
+    raw.activeMode === 'holiday' || raw.activeMode === 'weekend'
+      ? raw.activeMode
+      : 'school';
+  const buttons: RoutineButtonConfig[] =
+    Array.isArray(raw.buttons) && raw.buttons.length > 0
+      ? raw.buttons.map((b, idx) => ({
+          id: String(b.id || `btn_${idx + 1}`),
+          mode:
+            b.mode === 'holiday' ||
+            b.mode === 'weekend' ||
+            b.mode === 'suea_special'
+              ? b.mode
+              : 'school',
+          period: String(b.period || 'เช้า'),
+          emoji: String(b.emoji || '🐾'),
+          title: String(b.title || 'ปุ่มคำสั่ง'),
+          ruleStart: String(b.ruleStart || '08:00'),
+          ruleEnd: String(b.ruleEnd || '08:20'),
+          lateStart: b.lateStart ? String(b.lateStart) : undefined,
+          showStart: String(b.showStart || '07:30'),
+          showEnd: String(b.showEnd || '08:50'),
+          daysOfWeek: Array.isArray(b.daysOfWeek) ? b.daysOfWeek : undefined,
+          memberPins: Array.isArray(b.memberPins) ? b.memberPins : [],
+          selectionMode:
+            b.selectionMode === 'custom_selectable'
+              ? 'custom_selectable'
+              : 'fixed_list',
+          isSueaOnly: Boolean(b.isSueaOnly),
+          verificationMethod: b.verificationMethod || 'name_then_pin',
+          anonymousCode: b.anonymousCode ? String(b.anonymousCode) : '1234',
+          penaltyType: b.penaltyType || 'fine',
+          finePerMinute: Number(b.finePerMinute) || 0,
+          maxFineBaht: Number(b.maxFineBaht) || 0,
+          enabled: b.enabled !== undefined ? Boolean(b.enabled) : true,
+          sortOrder: Number(b.sortOrder) || idx + 1,
+        }))
+      : DEFAULT_ROUTINE_BUTTONS;
+
+  return {
+    activeMode,
+    buttons,
+    lastAutoCleanupCycleKey: raw.lastAutoCleanupCycleKey || '',
+    lastFridaySummaryCycleKey: raw.lastFridaySummaryCycleKey || '',
+    updatedByPin: raw.updatedByPin,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+export async function fetchRoutineConfig(): Promise<RoutineSystemConfig> {
+  const path = 'system_settings/routine_config';
+  try {
+    const snap = await getDoc(doc(db, 'system_settings', 'routine_config'));
+    if (!snap.exists()) return DEFAULT_ROUTINE_CONFIG;
+    return normalizeRoutineConfig(snap.data() as Partial<RoutineSystemConfig>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveRoutineConfig(
+  config: RoutineSystemConfig,
+  staffPin: string
+): Promise<void> {
+  const path = 'system_settings/routine_config';
+  try {
+    const sanitizedButtons = config.buttons.slice(0, 40).map((b, idx) => {
+      const clean: Record<string, unknown> = {
+        id: String(b.id || `btn_${Date.now()}_${idx}`),
+        mode: b.mode,
+        period: b.period.slice(0, 40),
+        emoji: b.emoji.slice(0, 12),
+        title: b.title.slice(0, 100),
+        ruleStart: b.ruleStart,
+        ruleEnd: b.ruleEnd,
+        showStart: b.showStart,
+        showEnd: b.showEnd,
+        memberPins: b.memberPins.slice(0, 25),
+        selectionMode: b.selectionMode,
+        isSueaOnly: Boolean(b.isSueaOnly),
+        verificationMethod: b.verificationMethod,
+        anonymousCode: String(b.anonymousCode || '1234').slice(0, 12),
+        penaltyType: b.penaltyType,
+        finePerMinute: Math.max(0, Number(b.finePerMinute) || 0),
+        maxFineBaht: Math.max(0, Number(b.maxFineBaht) || 0),
+        enabled: Boolean(b.enabled),
+        sortOrder: Number(b.sortOrder) || idx + 1,
+      };
+      if (b.lateStart) clean.lateStart = b.lateStart;
+      if (b.daysOfWeek && b.daysOfWeek.length > 0) {
+        clean.daysOfWeek = b.daysOfWeek.slice(0, 7);
+      }
+      return clean;
+    });
+
+    await setDoc(doc(db, 'system_settings', 'routine_config'), {
+      activeMode: config.activeMode,
+      buttons: sanitizedButtons,
+      lastAutoCleanupCycleKey: (config.lastAutoCleanupCycleKey || '').slice(0, 20),
+      lastFridaySummaryCycleKey: (config.lastFridaySummaryCycleKey || '').slice(0, 20),
+      updatedByPin: staffPin,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeRoutineConfig(
+  onData: (cfg: RoutineSystemConfig) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'system_settings/routine_config';
+  return onSnapshot(
+    doc(db, 'system_settings', 'routine_config'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(DEFAULT_ROUTINE_CONFIG);
+        return;
+      }
+      onData(normalizeRoutineConfig(snap.data() as Partial<RoutineSystemConfig>));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.GET, path));
+    }
+  );
+}
+
+export async function submitRoutineLog(params: {
+  weekCycleKey: string;
+  dateKey: string;
+  buttonId: string;
+  buttonTitle: string;
+  mode: string;
+  userId: string;
+  nickname: string;
+  verifiedByMethod: RoutineVerificationMethod;
+  photoDataUrl?: string;
+  pressedAtMs: number;
+  isLate: boolean;
+  lateMinutes: number;
+  penaltyType: RoutinePenaltyType;
+  penaltyLabel: string;
+  fineBaht: number;
+  note?: string;
+}): Promise<string> {
+  const colName = 'routine_logs';
+  try {
+    const payload: Record<string, unknown> = {
+      weekCycleKey: params.weekCycleKey,
+      dateKey: params.dateKey,
+      buttonId: params.buttonId.slice(0, 80),
+      buttonTitle: params.buttonTitle.slice(0, 120),
+      mode: params.mode.slice(0, 30),
+      userId: params.userId,
+      nickname: params.nickname.slice(0, 60),
+      verifiedByMethod: params.verifiedByMethod,
+      pressedAtMs: params.pressedAtMs,
+      isLate: Boolean(params.isLate),
+      lateMinutes: Math.max(0, Math.min(1440, Math.round(params.lateMinutes))),
+      penaltyType: params.penaltyType,
+      penaltyLabel: params.penaltyLabel.slice(0, 120),
+      fineBaht: Math.max(0, Math.min(10000, Math.round(params.fineBaht))),
+      note: (params.note || '').slice(0, 300),
+      createdAt: serverTimestamp(),
+    };
+    if (params.photoDataUrl) {
+      payload.photoDataUrl = params.photoDataUrl;
+    }
+    const ref = await addDoc(collection(db, colName), payload);
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, colName);
+  }
+}
+
+export function subscribeRoutineLogs(
+  maxRows: number,
+  onData: (items: RoutineLogRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'routine_logs';
+  const q = query(
+    collection(db, colName),
+    where('userId', '>=', '0000'),
+    where('userId', '<=', '9999'),
+    limit(Math.max(maxRows, 400))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<RoutineLogRecord, 'id'>) })
+      );
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt, b.pressedAtMs || 0) -
+          getCreatedAtSortScore(a.createdAt, a.pressedAtMs || 0)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export async function deleteRoutineLog(id: string): Promise<void> {
+  const path = `routine_logs/${id}`;
+  try {
+    await deleteDoc(doc(db, 'routine_logs', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function submitRoutineUnlock(params: {
+  weekCycleKey: string;
+  dateKey: string;
+  buttonId: string;
+  unlockedByPin: string;
+  unlockedByName: string;
+}): Promise<string> {
+  const docId = `${params.dateKey}_${params.buttonId}`.slice(0, 120);
+  const path = `routine_unlocks/${docId}`;
+  try {
+    await setDoc(doc(db, 'routine_unlocks', docId), {
+      weekCycleKey: params.weekCycleKey,
+      dateKey: params.dateKey,
+      buttonId: params.buttonId.slice(0, 80),
+      unlockedByPin: params.unlockedByPin,
+      unlockedByName: params.unlockedByName.slice(0, 60),
+      unlockedAtMs: Date.now(),
+      createdAt: serverTimestamp(),
+    });
+    return docId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeRoutineUnlocks(
+  onData: (items: RoutineUnlockRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'routine_unlocks';
+  const q = query(
+    collection(db, colName),
+    where('dateKey', '>=', '2000-01-01'),
+    where('dateKey', '<=', '2099-12-31'),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<RoutineUnlockRecord, 'id'>) })
+      );
+      onData(items);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export async function saveRoutineWeeklySummary(params: {
+  weekKey: string;
+  generatedBy: string;
+  logs: RoutineLogRecord[];
+}): Promise<void> {
+  const path = `routine_weekly_summaries/${params.weekKey}`;
+  try {
+    const items = buildWeeklySummaryItems(params.logs, params.weekKey);
+    await setDoc(
+      doc(db, 'routine_weekly_summaries', params.weekKey),
+      {
+        weekKey: params.weekKey,
+        periodLabel: formatWeekCyclePeriodLabel(params.weekKey),
+        generatedAtMs: Date.now(),
+        generatedBy: params.generatedBy.slice(0, 60),
+        items,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeRoutineWeeklySummaries(
+  maxRows: number,
+  onData: (items: RoutineWeeklySummaryRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'routine_weekly_summaries';
+  const q = query(
+    collection(db, colName),
+    where('weekKey', '>=', '2000-01-01'),
+    where('weekKey', '<=', '2099-12-31'),
+    limit(Math.max(maxRows, 30))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) =>
+          ({
+            id: d.id,
+            ...(d.data() as Omit<RoutineWeeklySummaryRecord, 'id'>),
+          })
+      );
+      items.sort((a, b) => b.weekKey.localeCompare(a.weekKey));
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export async function clearOldRoutineLogsAndUnlocks(options?: {
+  beforeOrEqualWeekKey?: string;
+  onlyBeforeWeekKey?: string;
+}): Promise<{ logsDeleted: number; unlocksDeleted: number }> {
+  let logsDeleted = 0;
+  let unlocksDeleted = 0;
+  try {
+    const logsSnap = await getDocs(
+      query(
+        collection(db, 'routine_logs'),
+        where('userId', '>=', '0000'),
+        where('userId', '<=', '9999'),
+        limit(400)
+      )
+    );
+    for (const d of logsSnap.docs) {
+      const data = d.data() as Partial<RoutineLogRecord>;
+      const wk = data.weekCycleKey || '';
+      const shouldDelete = options?.onlyBeforeWeekKey
+        ? wk < options.onlyBeforeWeekKey
+        : options?.beforeOrEqualWeekKey
+        ? wk <= options.beforeOrEqualWeekKey
+        : true;
+      if (shouldDelete) {
+        await deleteDoc(doc(db, 'routine_logs', d.id));
+        logsDeleted += 1;
+      }
+    }
+
+    const unlocksSnap = await getDocs(
+      query(
+        collection(db, 'routine_unlocks'),
+        where('dateKey', '>=', '2000-01-01'),
+        where('dateKey', '<=', '2099-12-31'),
+        limit(300)
+      )
+    );
+    for (const d of unlocksSnap.docs) {
+      const data = d.data() as Partial<RoutineUnlockRecord>;
+      const wk = data.weekCycleKey || '';
+      const shouldDelete = options?.onlyBeforeWeekKey
+        ? wk < options.onlyBeforeWeekKey
+        : options?.beforeOrEqualWeekKey
+        ? wk <= options.beforeOrEqualWeekKey
+        : true;
+      if (shouldDelete) {
+        await deleteDoc(doc(db, 'routine_unlocks', d.id));
+        unlocksDeleted += 1;
+      }
+    }
+
+    return { logsDeleted, unlocksDeleted };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'routine_logs');
+  }
+}
+
+/**
+ * Automated Lifecycle Runner:
+ * 1) Friday >= 22:45 (or Saturday): Finalize & archive Friday penalty summary to Manager Page (`routine_weekly_summaries`).
+ * 2) Saturday < 12:00 noon (or leftover logs from previous weeks on Sunday+): Auto-clear non-summary `routine_logs` and `routine_unlocks` while preserving all Manager summaries.
+ */
+export async function runRoutineLifecycleCheck(params: {
+  now: Date;
+  logs: RoutineLogRecord[];
+  summaries: RoutineWeeklySummaryRecord[];
+}): Promise<{ summarySavedWeek?: string; cleanedCount?: number }> {
+  const { now, logs, summaries } = params;
+  const currentWeekKey = getWeekCycleKey(now);
+  const existingKeys = new Set(summaries.map((s) => s.weekKey));
+  let summarySavedWeek: string | undefined;
+  let cleanedCount = 0;
+
+  // 1. Archive any older week that still has logs before clearing
+  const olderWeekKeys = Array.from(
+    new Set(logs.map((l) => l.weekCycleKey).filter((wk) => wk && wk < currentWeekKey))
+  );
+  for (const wk of olderWeekKeys) {
+    if (!existingKeys.has(wk)) {
+      await saveRoutineWeeklySummary({
+        weekKey: wk,
+        generatedBy: 'ระบบสรุปอัตโนมัติ (ศุกร์ 22:45 น.)',
+        logs,
+      });
+      summarySavedWeek = wk;
+      existingKeys.add(wk);
+    }
+  }
+
+  // 2. Friday 22:45 summary for current week
+  if (isFridaySummaryWindowReached(now)) {
+    const currentLogsCount = logs.filter((l) => l.weekCycleKey === currentWeekKey).length;
+    if (!existingKeys.has(currentWeekKey) || currentLogsCount > 0) {
+      const existing = summaries.find((s) => s.weekKey === currentWeekKey);
+      const totalLoggedInSummary = existing
+        ? existing.items.reduce((acc, i) => acc + i.totalCheckins, 0)
+        : -1;
+      if (!existing || totalLoggedInSummary !== currentLogsCount) {
+        await saveRoutineWeeklySummary({
+          weekKey: currentWeekKey,
+          generatedBy: 'ระบบสรุปอัตโนมัติ (ศุกร์ 22:45 น.)',
+          logs,
+        });
+        summarySavedWeek = currentWeekKey;
+      }
+    }
+  }
+
+  // 3. Saturday before 12:00 noon: auto-cleanup non-summary logs & unlocks for this week (after Friday summary is saved!)
+  if (isSaturdayPreNoonCleanupWindow(now)) {
+    const hasCurrentOrOlderLogs = logs.some((l) => l.weekCycleKey <= currentWeekKey);
+    if (hasCurrentOrOlderLogs) {
+      const res = await clearOldRoutineLogsAndUnlocks({
+        beforeOrEqualWeekKey: currentWeekKey,
+      });
+      cleanedCount += res.logsDeleted + res.unlocksDeleted;
+    }
+  } else if (now.getDay() !== 6) {
+    // On Sunday–Friday, ensure any logs from older cycles (before currentWeekKey) are cleaned up
+    const prevKey = getPreviousWeekCycleKey(now);
+    const hasStale = logs.some((l) => l.weekCycleKey <= prevKey);
+    if (hasStale) {
+      const res = await clearOldRoutineLogsAndUnlocks({
+        onlyBeforeWeekKey: currentWeekKey,
+      });
+      cleanedCount += res.logsDeleted + res.unlocksDeleted;
+    }
+  }
+
+  return { summarySavedWeek, cleanedCount };
+}
+
 

@@ -4,17 +4,27 @@ import {
   AppPage,
   DEFAULT_MENU_GRID_IMAGE,
   DEFAULT_REGISTER_BANNER_IMAGE,
+  RoutineButtonConfig,
+  RoutineLogRecord,
+  RoutineSystemConfig,
   SystemConfig,
   SystemThemeAssets,
 } from '../types';
+import { DEFAULT_ROUTINE_CONFIG } from '../utils/routineEngine';
 import { isSundayWakeupWindowOpen } from '../utils/imageCompress';
 import { BearAvatar, BearPawIcon } from './BearIcons';
+import { RoutineBellyDock } from './RoutineBellyDock';
 
 interface HomeViewProps {
   systemConfig: SystemConfig;
   themeAssets: SystemThemeAssets;
+  routineConfig?: RoutineSystemConfig;
+  routineLogs?: RoutineLogRecord[];
+  now?: Date;
   onSelectMenu: (page: Exclude<AppPage, 'home' | 'register'>) => void;
   onSelectRegister: () => void;
+  onSelectRoutineButton?: (btn: RoutineButtonConfig) => void;
+  onOpenRoutineHub?: (tab: 'today' | 'history' | 'settings') => void;
 }
 
 interface GridHotspot {
@@ -69,8 +79,13 @@ const STAFF_HOTSPOTS: GridHotspot[] = [
 export function HomeView({
   systemConfig,
   themeAssets,
+  routineConfig = DEFAULT_ROUTINE_CONFIG,
+  routineLogs = [],
+  now = new Date(),
   onSelectMenu,
   onSelectRegister,
+  onSelectRoutineButton,
+  onOpenRoutineHub,
 }: HomeViewProps) {
   const [menuImgError, setMenuImgError] = useState(false);
   const [bannerImgError, setBannerImgError] = useState(false);
@@ -193,6 +208,18 @@ export function HomeView({
                   onError={() => setBannerImgError(true)}
                   className="w-full h-auto block select-none"
                 />
+
+                {/* Hidden Bear Belly Heart Hotspot ("ซ่อนไว้ในท้องหมี") */}
+                <div className="absolute left-[41%] right-[41%] top-[53%] bottom-[35.5%] z-10">
+                  <RoutineBellyDock
+                    routineConfig={routineConfig}
+                    logs={routineLogs}
+                    now={now}
+                    onSelectButton={(btn) => onSelectRoutineButton?.(btn)}
+                    onOpenHub={(tab) => onOpenRoutineHub?.(tab)}
+                  />
+                </div>
+
                 <button
                   type="button"
                   onClick={onSelectRegister}
@@ -202,23 +229,31 @@ export function HomeView({
                 />
               </>
             ) : (
-              <div className="aspect-square w-full bg-[#FCE8EB] p-8 flex flex-col items-center justify-between text-center">
-                <div className="flex-1 flex flex-col items-center justify-center">
-                  <BearAvatar className="w-28 h-28 mb-4" />
+              <div className="aspect-square w-full bg-[#FCE8EB] p-6 flex flex-col items-center justify-between gap-3 text-center">
+                <div className="flex flex-col items-center justify-center shrink-0">
+                  <BearAvatar className="w-24 h-24 mb-2" />
                   <div className="text-2xl font-bold text-[#4A2E20] font-display">
                     BARNHEM
                   </div>
                 </div>
+                <RoutineBellyDock
+                  routineConfig={routineConfig}
+                  logs={routineLogs}
+                  now={now}
+                  fallbackMode
+                  onSelectButton={(btn) => onSelectRoutineButton?.(btn)}
+                  onOpenHub={(tab) => onOpenRoutineHub?.(tab)}
+                />
                 <button
                   type="button"
                   onClick={onSelectRegister}
                   aria-label="กดที่นี่เพื่อลงทะเบียนผู้ใช้ใหม่และตั้งรหัส PIN 4 หลัก"
-                  className="w-full max-w-[78%] rounded-2xl bg-[#FFFDF9] border-2 border-[#EFAFB7] px-4 py-3 shadow-xs transition-all duration-150 hover:scale-[1.015] active:scale-[0.97] hover:ring-4 hover:ring-[#D98A36]/55 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#D98A36] cursor-pointer"
+                  className="w-full max-w-[82%] shrink-0 rounded-2xl bg-[#FFFDF9] border-2 border-[#EFAFB7] px-4 py-2.5 shadow-xs transition-all duration-150 hover:scale-[1.015] active:scale-[0.97] hover:ring-4 hover:ring-[#D98A36]/55 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#D98A36] cursor-pointer"
                 >
-                  <div className="text-lg font-bold text-[#4A2E20]">
+                  <div className="text-base font-bold text-[#4A2E20]">
                     ลงทะเบียนผู้ใช้ใหม่
                   </div>
-                  <div className="mt-0.5 text-xs text-[#7C5C4C]">
+                  <div className="mt-0.5 text-[11px] text-[#7C5C4C]">
                     กดที่นี่เพื่อลงทะเบียนและตั้งรหัส PIN 4 หลัก
                   </div>
                 </button>
@@ -228,20 +263,10 @@ export function HomeView({
         </section>
       </div>
 
-      {/* Subtle footer helper + Staff Settings entry */}
-      <footer className="mt-6 flex flex-wrap items-center justify-center gap-2 text-xs text-[#7C5C4C]">
+      {/* Subtle footer helper */}
+      <footer className="mt-6 flex items-center justify-center gap-2 text-xs text-[#7C5C4C]">
         <BearPawIcon className="w-3.5 h-3.5 text-[#A6744E]" />
         <span>แตะเมนูบนภาพเพื่อกรอกรหัส PIN 4 หลัก</span>
-        <span aria-hidden="true">·</span>
-        <span>ธีมปัจจุบัน: {themeAssets.themeLabel || 'ค่าเริ่มต้น'}</span>
-        <span aria-hidden="true">·</span>
-        <button
-          type="button"
-          onClick={() => onSelectMenu('settings')}
-          className="font-semibold text-[#4A2E20] underline decoration-[#D98A36]/60 underline-offset-2 hover:text-[#D65A69] transition-colors cursor-pointer"
-        >
-          ตั้งค่าปุ่มคำสั่งเด็ก &amp; รายงาน
-        </button>
       </footer>
     </main>
   );

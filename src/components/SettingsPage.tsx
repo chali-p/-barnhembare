@@ -32,6 +32,7 @@ import {
   fetchRecentDriverAttendance,
   saveDriverStatus,
   saveDriverWeatherAsset,
+  saveRoutineWeeklySummary,
   saveSystemConfig,
   saveSystemThemeAssets,
   subscribeAllHealthLogs,
@@ -40,6 +41,8 @@ import {
   subscribeDriverStatus,
   subscribeDriverWeatherAssets,
   subscribeMorningCheckins,
+  subscribeRoutineLogs,
+  subscribeRoutineWeeklySummaries,
   subscribeStaffAttendanceHistory,
   syncBuiltInUsersToFirestore,
   updateStaffLeaveStatus,
@@ -57,6 +60,9 @@ import {
   DriverWeatherSlotId,
   HealthLogRecord,
   MorningCheckinRecord,
+  PIN_VERIFIED_WAKEUP_TOKEN,
+  RoutineLogRecord,
+  RoutineWeeklySummaryRecord,
   StaffAttendanceRecord,
   StaffLeaveRecord,
   SupplyRequestRecord,
@@ -70,6 +76,11 @@ import {
   downloadCsv,
   formatThaiDateTime,
 } from '../utils/imageCompress';
+import {
+  buildWeeklySummaryItems,
+  formatWeekCyclePeriodLabel,
+  getWeekCycleKey,
+} from '../utils/routineEngine';
 import { isAutoLateDeductionLeave } from '../utils/rosterSchedule';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { ChangePinButton } from './ChangePinModal';
@@ -91,6 +102,7 @@ type ReportCategory =
   | 'health'
   | 'attendance'
   | 'leave'
+  | 'routine_penalties'
   | 'directory';
 
 export function SettingsPage({
@@ -114,11 +126,25 @@ export function SettingsPage({
   const [allowWakeupDaily, setAllowWakeupDaily] = useState(
     systemConfig.allowWakeupDaily
   );
+  const [wakeupAllowPhoto, setWakeupAllowPhoto] = useState(
+    systemConfig.wakeupAllowPhoto !== false
+  );
+  const [wakeupAllowPin, setWakeupAllowPin] = useState(
+    systemConfig.wakeupAllowPin !== false
+  );
   const [enableShopping, setEnableShopping] = useState(
     systemConfig.enableShopping
   );
   const [enableHealth, setEnableHealth] = useState(systemConfig.enableHealth);
   const [savingConfig, setSavingConfig] = useState(false);
+
+  useEffect(() => {
+    setAllowWakeupDaily(systemConfig.allowWakeupDaily);
+    setWakeupAllowPhoto(systemConfig.wakeupAllowPhoto !== false);
+    setWakeupAllowPin(systemConfig.wakeupAllowPin !== false);
+    setEnableShopping(systemConfig.enableShopping);
+    setEnableHealth(systemConfig.enableHealth);
+  }, [systemConfig]);
 
   const [themeLabel, setThemeLabel] = useState(
     themeAssets.themeLabel || 'ค่าเริ่มต้น'
@@ -156,6 +182,13 @@ export function SettingsPage({
   const [healths, setHealths] = useState<HealthLogRecord[]>([]);
   const [attendances, setAttendances] = useState<StaffAttendanceRecord[]>([]);
   const [leaves, setLeaves] = useState<StaffLeaveRecord[]>([]);
+  const [routineSummaries, setRoutineSummaries] = useState<
+    RoutineWeeklySummaryRecord[]
+  >([]);
+  const [routineLogs, setRoutineLogs] = useState<RoutineLogRecord[]>([]);
+  const [selectedSummaryWeekKey, setSelectedSummaryWeekKey] =
+    useState<string>('');
+  const [savingRoutineSummary, setSavingRoutineSummary] = useState(false);
   const [previewPhoto, setPreviewPhoto] = useState<string>('');
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -387,6 +420,23 @@ export function SettingsPage({
       },
       handleSubErr
     );
+    const unsubRoutineSummaries = subscribeRoutineWeeklySummaries(
+      24,
+      (items) => {
+        setRoutineSummaries(items);
+        setSelectedSummaryWeekKey((prev) =>
+          prev && items.some((s) => s.weekKey === prev)
+            ? prev
+            : items[0]?.weekKey || ''
+        );
+      },
+      handleSubErr
+    );
+    const unsubRoutineLogs = subscribeRoutineLogs(
+      300,
+      (items) => setRoutineLogs(items),
+      handleSubErr
+    );
 
     return () => {
       unsubWakeups();
@@ -394,6 +444,8 @@ export function SettingsPage({
       unsubHealths();
       unsubAtt();
       unsubLeaves();
+      unsubRoutineSummaries();
+      unsubRoutineLogs();
     };
   }, [activeTab, isManager]);
 
@@ -424,6 +476,8 @@ export function SettingsPage({
     try {
       const next: SystemConfig = {
         allowWakeupDaily,
+        wakeupAllowPhoto,
+        wakeupAllowPin,
         enableShopping,
         enableHealth,
       };
@@ -804,13 +858,14 @@ export function SettingsPage({
     if (reportCategory === 'wakeup') {
       downloadCsv(
         `barnhem-wakeup-${todayTag}.csv`,
-        ['ชื่อเล่น', 'PIN', 'สถานะ', 'วันที่เช็กอิน', 'โหมดอุปกรณ์', 'หมายเหตุ', 'เวลาบันทึก'],
+        ['ชื่อเล่น', 'PIN', 'สถานะ', 'วิธีเช็กอิน', 'วันที่เช็กอิน', 'โหมดอุปกรณ์', 'หมายเหตุ', 'เวลาบันทึก'],
         wakeups.map((r) => [
           r.role === 'kid'
             ? formatKidDisplayName(r.nickname, r.userId)
             : r.nickname,
           r.userId,
           r.role === 'kid' ? 'น้อง' : 'พี่เลี้ยง',
+          r.photoDataUrl?.startsWith('data:image/') ? 'ถ่ายรูป' : 'รหัส PIN',
           r.checkedInDate,
           r.deviceMode,
           r.note || '-',
@@ -867,6 +922,44 @@ export function SettingsPage({
           formatThaiDateTime(r.createdAt),
         ])
       );
+    } else if (reportCategory === 'routine_penalties') {
+      const targetSummary =
+        routineSummaries.find((s) => s.weekKey === selectedSummaryWeekKey) ||
+        routineSummaries[0];
+      const currentWeekKey = getWeekCycleKey(new Date());
+      const rows = targetSummary
+        ? targetSummary.items
+        : buildWeeklySummaryItems(routineLogs, currentWeekKey);
+      const label = targetSummary
+        ? targetSummary.weekKey
+        : currentWeekKey;
+      downloadCsv(
+        `barnhem-routine-penalties-${label}.csv`,
+        [
+          'รอบสัปดาห์',
+          'ชื่อเล่น',
+          'PIN',
+          'เช็กอินรวม',
+          'ตรงเวลา',
+          'สาย/ผิดกติกา',
+          'ค่าปรับรวม(บาท)',
+          'หักวันฟรีเดย์(วัน)',
+          'ทำความสะอาดครัว(ครั้ง)',
+          'รายละเอียด',
+        ],
+        rows.map((r) => [
+          targetSummary?.periodLabel || formatWeekCyclePeriodLabel(currentWeekKey),
+          r.nickname,
+          r.userId,
+          r.totalCheckins,
+          r.onTimeCount,
+          r.lateCount,
+          r.totalFineBaht,
+          r.freeDayDeductions,
+          r.kitchenCleanings,
+          r.details,
+        ])
+      );
     } else if (reportCategory === 'directory') {
       downloadCsv(
         `barnhem-members-${todayTag}.csv`,
@@ -878,8 +971,8 @@ export function SettingsPage({
           u.hasMobile ? 'มีมือถือ 📱' : 'ไม่มีมือถือ',
           u.role === 'kid'
             ? u.hasMobile
-              ? 'วันอาทิตย์ (กลุ่ม 📱)'
-              : 'จันทร์–อาทิตย์'
+              ? 'อาทิตย์ (📱 PIN / ถ่ายรูป)'
+              : 'อาทิตย์ (แท็บเล็ต · PIN เท่านั้น)'
             : '-',
           isMasterAdmin ? u.pin : '••••',
         ])
@@ -1242,8 +1335,8 @@ export function SettingsPage({
                   </div>
                   <div className="text-xs text-[#7C5C4C] mt-0.5">
                     {allowWakeupDaily
-                      ? 'เปิดให้กดเช็กอินได้ทุกวัน'
-                      : 'ค่าเริ่มต้น: เปิดให้กดได้เฉพาะวันอาทิตย์'}
+                      ? 'โหมดทดสอบ: เปิดให้กดเช็กอินได้ทุกวัน'
+                      : 'ค่าปกติ: จันทร์–เสาร์ ไม่มีเช็กอิน · เปิดเฉพาะวันอาทิตย์ 08:00–08:20 น.'}
                   </div>
                 </div>
                 <button
@@ -1257,7 +1350,69 @@ export function SettingsPage({
                       : 'bg-white border-[#DFC4AE] text-[#7C5C4C]'
                   }`}
                 >
-                  {allowWakeupDaily ? 'เปิดทุกวัน' : 'เฉพาะวันอาทิตย์'}
+                  {allowWakeupDaily ? 'เปิดทุกวัน (ทดสอบ)' : 'เฉพาะวันอาทิตย์'}
+                </button>
+              </div>
+
+              {/* Wakeup Photo Mode Toggle (Mobile Kids) */}
+              <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-bold text-sm text-[#4A2E20]">
+                    โหมดถ่ายรูปเช็กอินตื่นเช้า (กลุ่มมีมือถือ 📱)
+                  </div>
+                  <div className="text-xs text-[#7C5C4C] mt-0.5">
+                    เปิด/ปิดการถ่ายรูปเช็กอินสำหรับน้องที่มีมือถือ (น้องที่ไม่มีมือถือใช้รหัส PIN อย่างเดียว)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={wakeupAllowPhoto}
+                  onClick={() => {
+                    const nextPhoto = !wakeupAllowPhoto;
+                    setWakeupAllowPhoto(nextPhoto);
+                    if (!nextPhoto && !wakeupAllowPin) {
+                      setWakeupAllowPin(true);
+                    }
+                  }}
+                  className={`shrink-0 min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold border-2 transition-all ${
+                    wakeupAllowPhoto
+                      ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F]'
+                      : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
+                  }`}
+                >
+                  {wakeupAllowPhoto ? 'เปิดใช้งาน' : 'ปิดใช้งาน'}
+                </button>
+              </div>
+
+              {/* Wakeup PIN Check-in Mode Toggle (Mobile Kids) */}
+              <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-bold text-sm text-[#4A2E20]">
+                    โหมดใส่รหัส PIN เช็กอินตื่นเช้า (กลุ่มมีมือถือ 📱)
+                  </div>
+                  <div className="text-xs text-[#7C5C4C] mt-0.5">
+                    เปิด/ปิดการใส่รหัส PIN 4 หลักสำหรับน้องที่มีมือถือ (แท็บเล็ตกลุ่มไม่มีมือถือใช้ PIN เสมอ)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={wakeupAllowPin}
+                  onClick={() => {
+                    const nextPin = !wakeupAllowPin;
+                    setWakeupAllowPin(nextPin);
+                    if (!nextPin && !wakeupAllowPhoto) {
+                      setWakeupAllowPhoto(true);
+                    }
+                  }}
+                  className={`shrink-0 min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold border-2 transition-all ${
+                    wakeupAllowPin
+                      ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F]'
+                      : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
+                  }`}
+                >
+                  {wakeupAllowPin ? 'เปิดใช้งาน' : 'ปิดใช้งาน'}
                 </button>
               </div>
 
@@ -1572,7 +1727,8 @@ export function SettingsPage({
                 <Download className="w-3.5 h-3.5" />
                 <span>ดาวน์โหลด CSV / Excel</span>
               </button>
-              {reportCategory !== 'directory' && (
+              {reportCategory !== 'directory' &&
+                reportCategory !== 'routine_penalties' && (
                 <button
                   type="button"
                   onClick={requestResetCurrentCategory}
@@ -1602,6 +1758,10 @@ export function SettingsPage({
                     { id: 'health', label: `สุขภาพ (${healths.length})` },
                     { id: 'attendance', label: `เข้า-ออกงาน (${attendances.length})` },
                     { id: 'leave', label: `แจ้งลางาน (${leaves.length})` },
+                    {
+                      id: 'routine_penalties',
+                      label: `สรุปบทลงโทษศุกร์ 22:45 (${routineSummaries.length})`,
+                    },
                     { id: 'directory', label: `รายชื่อ & มือถือ (${BUILT_IN_USERS.length})` },
                   ] as const
                 ).map((cat) => (
@@ -1681,7 +1841,8 @@ export function SettingsPage({
                       wakeups.map((row) => (
                         <tr key={row.id} className="hover:bg-[#FFFDF9]">
                           <td className="p-3">
-                            {row.photoDataUrl ? (
+                            {row.photoDataUrl &&
+                            row.photoDataUrl.startsWith('data:image/') ? (
                               <button
                                 type="button"
                                 onClick={() => setPreviewPhoto(row.photoDataUrl)}
@@ -1693,6 +1854,10 @@ export function SettingsPage({
                                   className="w-full h-full object-cover"
                                 />
                               </button>
+                            ) : row.photoDataUrl === PIN_VERIFIED_WAKEUP_TOKEN ? (
+                              <span className="inline-flex items-center gap-1 rounded-xl bg-[#FFF3E8] border border-[#F4CEB7] px-2 py-1 text-[11px] font-bold text-[#C85A2B]">
+                                🔑 PIN
+                              </span>
                             ) : (
                               '-'
                             )}
@@ -2128,7 +2293,151 @@ export function SettingsPage({
                 </table>
               )}
 
-              {/* 6. 21-User Directory & Mobile Ownership Table (Excludes 1942) */}
+              {/* 6. Routine Weekly Penalty Summaries (Friday 22:45 Manager Archive) */}
+              {reportCategory === 'routine_penalties' && (() => {
+                const currentWeekKey = getWeekCycleKey(new Date());
+                const activeSummary =
+                  routineSummaries.find(
+                    (s) => s.weekKey === selectedSummaryWeekKey
+                  ) || routineSummaries[0];
+                const displayItems = activeSummary
+                  ? activeSummary.items
+                  : buildWeeklySummaryItems(routineLogs, currentWeekKey);
+
+                const handleArchiveNow = async () => {
+                  setSavingRoutineSummary(true);
+                  setStatusMessage('');
+                  setErrorMessage('');
+                  try {
+                    await saveRoutineWeeklySummary({
+                      weekKey: currentWeekKey,
+                      generatedBy: `${user.nickname} (สรุปด้วยตนเอง)`,
+                      logs: routineLogs,
+                    });
+                    setSelectedSummaryWeekKey(currentWeekKey);
+                    setStatusMessage(
+                      `สรุปยอดบทลงโทษรอบ ${formatWeekCyclePeriodLabel(
+                        currentWeekKey
+                      )} ลงหน้าผู้จัดการเรียบร้อยแล้ว`
+                    );
+                  } catch (err) {
+                    setErrorMessage(
+                      err instanceof Error
+                        ? err.message
+                        : 'สรุปยอดรายสัปดาห์ไม่สำเร็จ'
+                    );
+                  } finally {
+                    setSavingRoutineSummary(false);
+                  }
+                };
+
+                return (
+                  <div className="p-3 sm:p-4 space-y-3 bg-[#FFFDF9]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F2E4D8]">
+                      <div>
+                        <div className="text-sm font-bold text-[#4A2E20]">
+                          สรุปบทลงโทษกิจวัตรประจำสัปดาห์ (รอบ อาทิตย์ – ศุกร์ 22:45 น.)
+                        </div>
+                        <div className="text-xs text-[#7C5C4C] mt-0.5">
+                          ระบบเก็บประวัติสรุปหน้านี้ไว้อย่างถาวร ไม่ถูกล้างเมื่อรีเซ็ตประวัติกดปุ่มเช้าวันเสาร์ก่อน 12:00 น.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingRoutineSummary}
+                        onClick={() => void handleArchiveNow()}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#D65A69] text-white text-xs font-bold hover:bg-[#B84553] disabled:opacity-60 cursor-pointer"
+                      >
+                        {savingRoutineSummary
+                          ? 'กำลังบันทึกสรุป...'
+                          : 'สรุปสัปดาห์ปัจจุบันเดี๋ยวนี้'}
+                      </button>
+                    </div>
+
+                    {routineSummaries.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {routineSummaries.map((s) => (
+                          <button
+                            key={s.weekKey}
+                            type="button"
+                            onClick={() => setSelectedSummaryWeekKey(s.weekKey)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                              (activeSummary?.weekKey || '') === s.weekKey
+                                ? 'bg-[#FCE8EB] border-[#D65A69] text-[#8F2835]'
+                                : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:text-[#4A2E20]'
+                            }`}
+                          >
+                            {s.periodLabel}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="text-xs font-semibold text-[#7C5C4C]">
+                      {activeSummary
+                        ? `รอบที่แสดง: ${activeSummary.periodLabel} · บันทึกโดย: ${activeSummary.generatedBy}`
+                        : `พรีวิวสัปดาห์ปัจจุบัน: ${formatWeekCyclePeriodLabel(
+                            currentWeekKey
+                          )} (จะบันทึกอัตโนมัติศุกร์ 22:45 น.)`}
+                    </div>
+
+                    <div className="overflow-x-auto rounded-xl border border-[#EAD5C3] bg-white">
+                      <table className="w-full text-left text-xs sm:text-sm">
+                        <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                          <tr>
+                            <th className="p-2.5 font-bold">ชื่อเล่น</th>
+                            <th className="p-2.5 font-bold text-center">เช็กอิน</th>
+                            <th className="p-2.5 font-bold text-center">ตรงเวลา</th>
+                            <th className="p-2.5 font-bold text-center">สาย</th>
+                            <th className="p-2.5 font-bold text-center">ค่าปรับ</th>
+                            <th className="p-2.5 font-bold text-center">หักฟรีเดย์</th>
+                            <th className="p-2.5 font-bold text-center">ล้างครัว</th>
+                            <th className="p-2.5 font-bold">รายละเอียด</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#F2E4D8]">
+                          {displayItems.map((item) => (
+                            <tr key={item.userId} className="hover:bg-[#FFFDF9]">
+                              <td className="p-2.5 font-bold text-[#4A2E20] whitespace-nowrap">
+                                {item.nickname}
+                              </td>
+                              <td className="p-2.5 text-center tabular-nums">
+                                {item.totalCheckins}
+                              </td>
+                              <td className="p-2.5 text-center tabular-nums text-[#287863] font-bold">
+                                {item.onTimeCount}
+                              </td>
+                              <td className="p-2.5 text-center tabular-nums text-[#C93B4D] font-bold">
+                                {item.lateCount}
+                              </td>
+                              <td className="p-2.5 text-center tabular-nums font-bold text-[#8F2835]">
+                                {item.totalFineBaht > 0
+                                  ? `${item.totalFineBaht} บ.`
+                                  : '-'}
+                              </td>
+                              <td className="p-2.5 text-center tabular-nums font-bold text-[#8F6814]">
+                                {item.freeDayDeductions > 0
+                                  ? `${item.freeDayDeductions} วัน`
+                                  : '-'}
+                              </td>
+                              <td className="p-2.5 text-center tabular-nums font-bold text-[#2E6FA3]">
+                                {item.kitchenCleanings > 0
+                                  ? `${item.kitchenCleanings} ครั้ง`
+                                  : '-'}
+                              </td>
+                              <td className="p-2.5 text-xs text-[#7C5C4C] min-w-[200px]">
+                                {item.details}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* 7. 21-User Directory & Mobile Ownership Table (Excludes 1942) */}
               {reportCategory === 'directory' && (
                 <table className="w-full text-left text-xs sm:text-sm">
                   <thead className="bg-[#FFF3E8] text-[#4A2E20]">
@@ -2177,8 +2486,8 @@ export function SettingsPage({
                         <td className="p-3 text-xs text-[#7C5C4C]">
                           {u.role === 'kid'
                             ? u.hasMobile
-                              ? 'เฉพาะเช้าวันอาทิตย์'
-                              : 'ทุกวัน (จ.-อา.)'
+                              ? 'อาทิตย์ (📱 PIN / ถ่ายรูป)'
+                              : 'อาทิตย์ (แท็บเล็ต · PIN เท่านั้น)'
                             : '-'}
                         </td>
                         <td className="p-3 tabular-nums font-mono font-bold text-[#4A2E20]">

@@ -306,8 +306,12 @@ export interface RosterModeConfig {
   updatedAt?: unknown;
 }
 
+export const PIN_VERIFIED_WAKEUP_TOKEN = 'PIN_VERIFIED_MORNING_CHECKIN';
+
 export interface SystemConfig {
   allowWakeupDaily: boolean;
+  wakeupAllowPhoto?: boolean;
+  wakeupAllowPin?: boolean;
   enableShopping: boolean;
   enableHealth: boolean;
   updatedByPin?: string;
@@ -593,3 +597,107 @@ export const DEFAULT_DRIVER_WEATHER_IMAGES: Record<DriverWeatherSlotId, string> 
   kik_clear: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm__6__8af2bb72.jpeg',
   kik_cold: '/assets/aistudio/Gemini_Generated_Image_3nlmw33nlmw33nlm__7__6bda1b89.jpeg',
 };
+
+// --- Routine Commands & Penalty System ---
+export type RoutineMode = 'school' | 'holiday' | 'weekend';
+
+export type RoutineVerificationMethod =
+  | 'nanny_unlock_persistent'
+  | 'instant_tap'
+  | 'name_then_pin'
+  | 'photo_only'
+  | 'creator_random_code';
+
+export type RoutinePenaltyType =
+  | 'fine'
+  | 'deduct_free_day'
+  | 'clean_kitchen';
+
+export interface RoutineButtonConfig {
+  id: string;
+  mode: RoutineMode | 'suea_special';
+  period: string;
+  emoji: string;
+  title: string;
+  ruleStart: string;
+  ruleEnd: string;
+  lateStart?: string;
+  showStart: string;
+  showEnd: string;
+  daysOfWeek?: number[];
+  memberPins: string[];
+  selectionMode: 'fixed_list' | 'custom_selectable';
+  isSueaOnly?: boolean;
+  verificationMethod: RoutineVerificationMethod;
+  anonymousCode?: string;
+  penaltyType: RoutinePenaltyType;
+  finePerMinute: number;
+  maxFineBaht: number;
+  enabled: boolean;
+  sortOrder: number;
+}
+
+export interface RoutineSystemConfig {
+  activeMode: RoutineMode;
+  buttons: RoutineButtonConfig[];
+  lastAutoCleanupCycleKey?: string;
+  lastFridaySummaryCycleKey?: string;
+  updatedByPin?: string;
+  updatedAt?: unknown;
+}
+
+export interface RoutineLogRecord {
+  id: string;
+  weekCycleKey: string;
+  dateKey: string;
+  buttonId: string;
+  buttonTitle: string;
+  mode: string;
+  userId: string;
+  nickname: string;
+  verifiedByMethod: RoutineVerificationMethod;
+  photoDataUrl?: string;
+  pressedAtMs: number;
+  isLate: boolean;
+  lateMinutes: number;
+  penaltyType: RoutinePenaltyType;
+  penaltyLabel: string;
+  fineBaht: number;
+  note: string;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+export interface RoutineUnlockRecord {
+  id: string;
+  weekCycleKey: string;
+  dateKey: string;
+  buttonId: string;
+  unlockedByPin: string;
+  unlockedByName: string;
+  unlockedAtMs: number;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+export interface RoutineMemberPenaltySummary {
+  userId: string;
+  nickname: string;
+  totalCheckins: number;
+  onTimeCount: number;
+  lateCount: number;
+  totalFineBaht: number;
+  freeDayDeductions: number;
+  kitchenCleanings: number;
+  details: string;
+}
+
+export interface RoutineWeeklySummaryRecord {
+  id: string;
+  weekKey: string;
+  periodLabel: string;
+  generatedAtMs: number;
+  generatedBy: string;
+  items: RoutineMemberPenaltySummary[];
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+  updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AttendancePage } from './components/AttendancePage';
 import { HappyBearCelebration } from './components/BearIcons';
 import { DeviceModeBar } from './components/DeviceModeBar';
@@ -9,11 +9,18 @@ import { HomeView } from './components/HomeView';
 import { LeavePage } from './components/LeavePage';
 import { PinPadScreen } from './components/PinPadScreen';
 import { RegisterPage } from './components/RegisterPage';
+import { RoutineCheckinModal } from './components/RoutineCheckinModal';
+import { RoutineSettingsModal } from './components/RoutineSettingsModal';
 import { SettingsPage } from './components/SettingsPage';
 import { ShoppingPage } from './components/ShoppingPage';
 import { WakeupPage } from './components/WakeupPage';
 import {
   DEFAULT_SYSTEM_CONFIG,
+  runRoutineLifecycleCheck,
+  subscribeRoutineConfig,
+  subscribeRoutineLogs,
+  subscribeRoutineUnlocks,
+  subscribeRoutineWeeklySummaries,
   subscribeSystemConfig,
   subscribeSystemThemeAssets,
 } from './firebase';
@@ -22,9 +29,15 @@ import {
   AppPage,
   BarnhemUser,
   DeviceMode,
+  RoutineButtonConfig,
+  RoutineLogRecord,
+  RoutineSystemConfig,
+  RoutineUnlockRecord,
+  RoutineWeeklySummaryRecord,
   SystemConfig,
   SystemThemeAssets,
 } from './types';
+import { DEFAULT_ROUTINE_CONFIG } from './utils/routineEngine';
 
 const VALID_PAGES: AppPage[] = [
   'register',
@@ -81,6 +94,34 @@ export default function App() {
 
   const [celebrationMsg, setCelebrationMsg] = useState<string | null>(null);
 
+  // Routine & Weekly Penalty System state
+  const [routineConfig, setRoutineConfig] = useState<RoutineSystemConfig>(
+    DEFAULT_ROUTINE_CONFIG
+  );
+  const [routineLogs, setRoutineLogs] = useState<RoutineLogRecord[]>([]);
+  const [routineUnlocks, setRoutineUnlocks] = useState<RoutineUnlockRecord[]>(
+    []
+  );
+  const [routineSummaries, setRoutineSummaries] = useState<
+    RoutineWeeklySummaryRecord[]
+  >([]);
+  const [routineDataReady, setRoutineDataReady] = useState({
+    logs: false,
+    summaries: false,
+  });
+  const [now, setNow] = useState<Date>(() => new Date());
+  const [activeRoutineButton, setActiveRoutineButton] =
+    useState<RoutineButtonConfig | null>(null);
+  const [routineHubTab, setRoutineHubTab] = useState<
+    'today' | 'history' | 'settings' | null
+  >(null);
+  const lastLifecycleSigRef = useRef<string>('');
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 20000);
+    return () => clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     const unsubConfig = subscribeSystemConfig(
       (cfg) => setSystemConfig(cfg),
@@ -90,11 +131,58 @@ export default function App() {
       (theme) => setThemeAssets(theme),
       (err) => console.error('Failed to sync BARNHEM theme:', err)
     );
+    const unsubRoutineCfg = subscribeRoutineConfig(
+      (cfg) => setRoutineConfig(cfg),
+      (err) => console.error('Failed to sync routine config:', err)
+    );
+    const unsubRoutineLogs = subscribeRoutineLogs(
+      400,
+      (items) => {
+        setRoutineLogs(items);
+        setRoutineDataReady((prev) => (prev.logs ? prev : { ...prev, logs: true }));
+      },
+      (err) => console.error('Failed to sync routine logs:', err)
+    );
+    const unsubRoutineUnlocks = subscribeRoutineUnlocks(
+      (items) => setRoutineUnlocks(items),
+      (err) => console.error('Failed to sync routine unlocks:', err)
+    );
+    const unsubRoutineSummaries = subscribeRoutineWeeklySummaries(
+      24,
+      (items) => {
+        setRoutineSummaries(items);
+        setRoutineDataReady((prev) =>
+          prev.summaries ? prev : { ...prev, summaries: true }
+        );
+      },
+      (err) => console.error('Failed to sync routine summaries:', err)
+    );
     return () => {
       unsubConfig();
       unsubTheme();
+      unsubRoutineCfg();
+      unsubRoutineLogs();
+      unsubRoutineUnlocks();
+      unsubRoutineSummaries();
     };
   }, []);
+
+  useEffect(() => {
+    if (!routineDataReady.logs || !routineDataReady.summaries) return;
+    const sig = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${Math.floor(
+      now.getMinutes() / 5
+    )}_${routineLogs.length}_${routineSummaries.length}`;
+    if (lastLifecycleSigRef.current === sig) return;
+    lastLifecycleSigRef.current = sig;
+
+    void runRoutineLifecycleCheck({
+      now,
+      logs: routineLogs,
+      summaries: routineSummaries,
+    }).catch((err) => {
+      console.error('Routine lifecycle check error:', err);
+    });
+  }, [routineDataReady, now, routineLogs, routineSummaries]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -136,7 +224,7 @@ export default function App() {
 
   const handleFormSuccess = (
     message: string,
-    options?: { returnHome?: boolean }
+    options?: { returnHome?: boolean; keepUser?: boolean }
   ) => {
     setCelebrationMsg(message);
     if (options?.returnHome) {
@@ -146,10 +234,12 @@ export default function App() {
       }, 2000);
       return;
     }
-    // Show happy bear animation for 2 seconds, then automatically reset back to 4-digit PIN pad
+    // Show happy bear animation for 2 seconds, then optionally keep current session (for shared tablet)
     setTimeout(() => {
       setCelebrationMsg(null);
-      setVerifiedUser(null);
+      if (!options?.keepUser) {
+        setVerifiedUser(null);
+      }
     }, 2000);
   };
 
@@ -159,8 +249,13 @@ export default function App() {
         <HomeView
           systemConfig={systemConfig}
           themeAssets={themeAssets}
+          routineConfig={routineConfig}
+          routineLogs={routineLogs}
+          now={now}
           onSelectMenu={(menuPage) => navigateTo(menuPage, isLineDeepLink)}
           onSelectRegister={() => navigateTo('register', isLineDeepLink)}
+          onSelectRoutineButton={(btn) => setActiveRoutineButton(btn)}
+          onOpenRoutineHub={(tab) => setRoutineHubTab(tab)}
         />
       );
     }
@@ -180,6 +275,20 @@ export default function App() {
       );
     }
 
+    if (currentPage === 'wakeup') {
+      return (
+        <WakeupPage
+          user={verifiedUser}
+          deviceMode={deviceMode}
+          systemConfig={systemConfig}
+          onSuccess={handleFormSuccess}
+          onUserUpdated={(updated) => setVerifiedUser(updated)}
+          onLogout={() => setVerifiedUser(null)}
+          onGoRegister={() => navigateTo('register', isLineDeepLink)}
+        />
+      );
+    }
+
     // All other functional menus require 4-digit PIN verification first
     if (!verifiedUser) {
       return (
@@ -192,15 +301,6 @@ export default function App() {
     }
 
     switch (currentPage) {
-      case 'wakeup':
-        return (
-          <WakeupPage
-            user={verifiedUser}
-            deviceMode={deviceMode}
-            systemConfig={systemConfig}
-            onSuccess={handleFormSuccess}
-          />
-        );
       case 'shopping':
         return (
           <ShoppingPage
@@ -279,6 +379,38 @@ export default function App() {
         />
 
         <div className="flex-1">{renderPage()}</div>
+
+        {activeRoutineButton && (
+          <RoutineCheckinModal
+            button={activeRoutineButton}
+            deviceMode={deviceMode}
+            logs={routineLogs}
+            unlocks={routineUnlocks}
+            onClose={() => setActiveRoutineButton(null)}
+            onCompleted={(msg, allDone) => {
+              setCelebrationMsg(msg);
+              setTimeout(() => setCelebrationMsg(null), 1800);
+              if (allDone) {
+                setActiveRoutineButton(null);
+              }
+            }}
+          />
+        )}
+
+        {routineHubTab && (
+          <RoutineSettingsModal
+            initialTab={routineHubTab}
+            routineConfig={routineConfig}
+            logs={routineLogs}
+            unlocks={routineUnlocks}
+            summaries={routineSummaries}
+            onClose={() => setRoutineHubTab(null)}
+            onSelectButton={(btn) => {
+              setRoutineHubTab(null);
+              setActiveRoutineButton(btn);
+            }}
+          />
+        )}
 
         {celebrationMsg && (
           <HappyBearCelebration

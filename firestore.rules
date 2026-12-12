@@ -247,10 +247,73 @@ service cloud.firestore {
     }
 
     match /system_settings/{settingId} {
-      allow get: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode'];
+      allow get: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode', 'routine_config'];
       allow list: if false;
-      allow create, update: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode']
+      allow create, update: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode', 'routine_config']
         && isStaff(request.resource.data.updatedByPin)
+        && request.resource.data.updatedAt == request.time
+        && (settingId != 'routine_config'
+          || (request.resource.data.activeMode in ['school', 'holiday', 'weekend']
+            && request.resource.data.buttons is list
+            && request.resource.data.buttons.size() <= 40));
+      allow delete: if false;
+    }
+
+    match /routine_logs/{logId} {
+      allow get: if logId.size() <= 128;
+      allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
+      allow create: if logId.size() <= 128
+        && request.resource.data.keys().hasAll(['weekCycleKey', 'dateKey', 'buttonId', 'buttonTitle', 'mode', 'userId', 'nickname', 'verifiedByMethod', 'pressedAtMs', 'isLate', 'lateMinutes', 'penaltyType', 'penaltyLabel', 'fineBaht', 'note', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['weekCycleKey', 'dateKey', 'buttonId', 'buttonTitle', 'mode', 'userId', 'nickname', 'verifiedByMethod', 'photoDataUrl', 'pressedAtMs', 'isLate', 'lateMinutes', 'penaltyType', 'penaltyLabel', 'fineBaht', 'note', 'createdAt'])
+        && request.resource.data.weekCycleKey is string && request.resource.data.weekCycleKey.size() == 10
+        && request.resource.data.dateKey is string && request.resource.data.dateKey.size() == 10
+        && request.resource.data.buttonId is string && request.resource.data.buttonId.size() >= 1 && request.resource.data.buttonId.size() <= 80
+        && request.resource.data.buttonTitle is string && request.resource.data.buttonTitle.size() >= 1 && request.resource.data.buttonTitle.size() <= 120
+        && request.resource.data.mode is string && request.resource.data.mode.size() >= 1 && request.resource.data.mode.size() <= 30
+        && isPin(request.resource.data.userId)
+        && request.resource.data.nickname is string && request.resource.data.nickname.size() >= 1 && request.resource.data.nickname.size() <= 60
+        && request.resource.data.verifiedByMethod in ['nanny_unlock_persistent', 'instant_tap', 'name_then_pin', 'photo_only', 'creator_random_code']
+        && (!('photoDataUrl' in request.resource.data.keys()) || (request.resource.data.photoDataUrl is string && request.resource.data.photoDataUrl.size() <= 450000))
+        && request.resource.data.pressedAtMs is number
+        && request.resource.data.isLate is bool
+        && request.resource.data.lateMinutes is number && request.resource.data.lateMinutes >= 0 && request.resource.data.lateMinutes <= 1440
+        && request.resource.data.penaltyType in ['fine', 'deduct_free_day', 'clean_kitchen']
+        && request.resource.data.penaltyLabel is string && request.resource.data.penaltyLabel.size() <= 120
+        && request.resource.data.fineBaht is number && request.resource.data.fineBaht >= 0 && request.resource.data.fineBaht <= 10000
+        && request.resource.data.note is string && request.resource.data.note.size() <= 300
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if logId.size() <= 128;
+    }
+
+    match /routine_unlocks/{unlockId} {
+      allow get: if unlockId.size() <= 128;
+      allow list: if resource.data.dateKey >= '2000-01-01' && resource.data.dateKey <= '2099-12-31';
+      allow create: if unlockId.size() <= 128
+        && request.resource.data.keys().hasAll(['weekCycleKey', 'dateKey', 'buttonId', 'unlockedByPin', 'unlockedByName', 'unlockedAtMs', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['weekCycleKey', 'dateKey', 'buttonId', 'unlockedByPin', 'unlockedByName', 'unlockedAtMs', 'createdAt'])
+        && request.resource.data.weekCycleKey is string && request.resource.data.weekCycleKey.size() == 10
+        && request.resource.data.dateKey is string && request.resource.data.dateKey.size() == 10
+        && request.resource.data.buttonId is string && request.resource.data.buttonId.size() >= 1 && request.resource.data.buttonId.size() <= 80
+        && isStaff(request.resource.data.unlockedByPin)
+        && request.resource.data.unlockedByName is string && request.resource.data.unlockedByName.size() >= 1 && request.resource.data.unlockedByName.size() <= 60
+        && request.resource.data.unlockedAtMs is number
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if unlockId.size() <= 128;
+    }
+
+    match /routine_weekly_summaries/{weekKey} {
+      allow get: if weekKey.size() == 10;
+      allow list: if resource.data.weekKey >= '2000-01-01' && resource.data.weekKey <= '2099-12-31';
+      allow create, update: if weekKey.size() == 10
+        && request.resource.data.keys().hasAll(['weekKey', 'periodLabel', 'generatedAtMs', 'generatedBy', 'items', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['weekKey', 'periodLabel', 'generatedAtMs', 'generatedBy', 'items', 'createdAt', 'updatedAt'])
+        && request.resource.data.weekKey == weekKey
+        && request.resource.data.periodLabel is string && request.resource.data.periodLabel.size() >= 1 && request.resource.data.periodLabel.size() <= 120
+        && request.resource.data.generatedAtMs is number
+        && request.resource.data.generatedBy is string && request.resource.data.generatedBy.size() >= 1 && request.resource.data.generatedBy.size() <= 60
+        && request.resource.data.items is list && request.resource.data.items.size() <= 30
         && request.resource.data.updatedAt == request.time;
       allow delete: if false;
     }

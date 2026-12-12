@@ -515,6 +515,75 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["staffKey", "nickname", "status", "note", "startedAt", "createdAt"]
+    },
+    "SystemRoutineConfig": {
+      "title": "SystemRoutineConfig",
+      "description": "Routine schedule modes, customizable command buttons, verification methods, and weekly auto-cleanup state",
+      "type": "object",
+      "properties": {
+        "activeMode": { "type": "string", "enum": ["school", "holiday", "weekend"] },
+        "buttons": { "type": "array", "items": { "type": "object" } },
+        "lastAutoCleanupCycleKey": { "type": "string", "maxLength": 20 },
+        "lastFridaySummaryCycleKey": { "type": "string", "maxLength": 20 },
+        "updatedByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["activeMode", "buttons", "updatedByPin", "updatedAt"]
+    },
+    "RoutineLog": {
+      "title": "RoutineLog",
+      "description": "Individual routine button press check-in log with lateness and penalty evaluation",
+      "type": "object",
+      "properties": {
+        "weekCycleKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "buttonId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "buttonTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mode": { "type": "string", "maxLength": 30 },
+        "userId": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "nickname": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "verifiedByMethod": { "type": "string", "enum": ["nanny_unlock_persistent", "instant_tap", "name_then_pin", "photo_only", "creator_random_code"] },
+        "photoDataUrl": { "type": "string", "maxLength": 450000 },
+        "pressedAtMs": { "type": "number" },
+        "isLate": { "type": "boolean" },
+        "lateMinutes": { "type": "number" },
+        "penaltyType": { "type": "string", "enum": ["fine", "deduct_free_day", "clean_kitchen"] },
+        "penaltyLabel": { "type": "string", "maxLength": 120 },
+        "fineBaht": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekCycleKey", "dateKey", "buttonId", "buttonTitle", "mode", "userId", "nickname", "verifiedByMethod", "pressedAtMs", "isLate", "lateMinutes", "penaltyType", "penaltyLabel", "fineBaht", "note", "createdAt"]
+    },
+    "RoutineUnlock": {
+      "title": "RoutineUnlock",
+      "description": "Single-time nanny unlock record for persistent routine button check-in rounds",
+      "type": "object",
+      "properties": {
+        "weekCycleKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "buttonId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unlockedByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "unlockedByName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "unlockedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekCycleKey", "dateKey", "buttonId", "unlockedByPin", "unlockedByName", "unlockedAtMs", "createdAt"]
+    },
+    "RoutineWeeklySummary": {
+      "title": "RoutineWeeklySummary",
+      "description": "Weekly Friday 22:45 penalty summary archived for the Manager Page",
+      "type": "object",
+      "properties": {
+        "weekKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "periodLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "generatedAtMs": { "type": "number" },
+        "generatedBy": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "items": { "type": "array", "items": { "type": "object" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekKey", "periodLabel", "generatedAtMs", "generatedBy", "items", "updatedAt"]
     }
   },
   "firestore": {
@@ -568,7 +637,19 @@
     },
     "/system_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SystemSettingsConfig" },
-      "description": "System settings, roster mode, driver status, and theme assets"
+      "description": "System settings, routine config, roster mode, driver status, and theme assets"
+    },
+    "/routine_logs/{logId}": {
+      "schema": { "$ref": "#/entities/RoutineLog" },
+      "description": "Routine button press check-ins (auto-cleared Saturday before 12:00)"
+    },
+    "/routine_unlocks/{unlockId}": {
+      "schema": { "$ref": "#/entities/RoutineUnlock" },
+      "description": "Nanny persistent unlock state per button/day (auto-cleared Saturday before 12:00)"
+    },
+    "/routine_weekly_summaries/{weekKey}": {
+      "schema": { "$ref": "#/entities/RoutineWeeklySummary" },
+      "description": "Archived Friday 22:45 weekly penalty summaries for Manager Page"
     }
   }
 }
