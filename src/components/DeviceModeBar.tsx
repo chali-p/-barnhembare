@@ -8,6 +8,7 @@ interface DeviceModeBarProps {
   isLineDeepLink: boolean;
   isHome: boolean;
   onBackHome: () => void;
+  onOpenOverview: () => void;
 }
 
 export function DeviceModeBar({
@@ -16,6 +17,7 @@ export function DeviceModeBar({
   isLineDeepLink,
   isHome,
   onBackHome,
+  onOpenOverview,
 }: DeviceModeBarProps) {
   // When opened via LINE Rich Menu (?page=...), hide top header bar for full-screen LINE experience,
   // showing only a compact corner Back button & tiny device mode toggle if needed.
@@ -44,8 +46,18 @@ export function DeviceModeBar({
       <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
         <button
           type="button"
-          onClick={onBackHome}
-          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#D65A69] rounded-xl"
+          onClick={isHome ? onOpenOverview : onBackHome}
+          title={
+            isHome
+              ? 'ใส่รหัส PIN ภาพรวมส่วนตัว (ผู้จัดการ / ผู้ดูแลระบบ)'
+              : 'กลับหน้าหลัก'
+          }
+          aria-label={
+            isHome
+              ? 'BARNHEM ภาพรวมส่วนตัว สำหรับผู้จัดการและผู้ดูแลระบบ'
+              : 'BARNHEM กลับหน้าหลัก'
+          }
+          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 px-2 py-1 -ml-2 hover:bg-[#FFF3E8] active:scale-[0.98] transition-all focus-visible:outline-2 focus-visible:outline-[#D65A69] rounded-xl cursor-pointer"
         >
           <BearAvatar className="w-9 h-9" />
           <span className="text-xl font-bold tracking-tight text-[#4A2E20] font-display">

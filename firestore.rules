@@ -67,7 +67,8 @@ service cloud.firestore {
         && request.resource.data.checkedInDate is string && request.resource.data.checkedInDate.size() == 10
         && request.resource.data.note is string && request.resource.data.note.size() <= 300
         && request.resource.data.createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if checkinId.size() <= 128;
     }
 
     match /supply_requests/{requestId} {
@@ -91,7 +92,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time;
       allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
         && request.resource.data.status in ['pending', 'approved', 'purchased'];
-      allow delete: if false;
+      allow delete: if requestId.size() <= 128;
     }
 
     match /health_logs/{logId} {
@@ -110,7 +111,8 @@ service cloud.firestore {
         && request.resource.data.note is string && request.resource.data.note.size() <= 500
         && request.resource.data.monthKey is string && request.resource.data.monthKey.size() == 7
         && request.resource.data.createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if logId.size() <= 128;
     }
 
     match /staff_attendance/{attendanceId} {
@@ -125,7 +127,8 @@ service cloud.firestore {
         && request.resource.data.deviceMode in ['iphone', 'android']
         && request.resource.data.note is string && request.resource.data.note.size() <= 300
         && request.resource.data.createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if attendanceId.size() <= 128;
     }
 
     match /staff_leaves/{leaveId} {
@@ -141,7 +144,7 @@ service cloud.firestore {
         && request.resource.data.reason is string && request.resource.data.reason.size() >= 1 && request.resource.data.reason.size() <= 500
         && request.resource.data.createdAt == request.time
         && ((request.resource.data.status == 'submitted' && isStaff(request.resource.data.userId))
-          || (request.resource.data.leaveType == 'ot_holiday' && request.resource.data.status == 'approved' && request.resource.data.reviewedByPin == '1942'));
+          || (request.resource.data.leaveType == 'ot_holiday' && request.resource.data.status == 'approved' && request.resource.data.reviewedByPin in ['1942', '9015', '4382']));
       allow update: if (
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedByPin'])
           && request.resource.data.status in ['submitted', 'acknowledged', 'approved', 'rejected']
@@ -149,7 +152,7 @@ service cloud.firestore {
           resource.data.status == 'submitted'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['selectedDates', 'leaveDate', 'endDate'])
         );
-      allow delete: if resource.data.status == 'submitted';
+      allow delete: if leaveId.size() <= 128;
     }
 
     match /driver_logs/{logId} {
@@ -162,7 +165,8 @@ service cloud.firestore {
         && request.resource.data.status in ['at_foundation', 'driving_kids', 'driving_ot']
         && request.resource.data.note is string && request.resource.data.note.size() <= 200
         && request.resource.data.createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if logId.size() <= 128;
     }
 
     match /weather_pin/current {
@@ -175,7 +179,7 @@ service cloud.firestore {
         && request.resource.data.source in ['auto', 'manual']
         && isPin(request.resource.data.updatedByPin)
         && request.resource.data.updatedAt == request.time;
-      allow delete: if false;
+      allow delete: if true;
     }
 
     match /driver_weather_assets/{slotId} {
@@ -188,7 +192,7 @@ service cloud.firestore {
         && request.resource.data.imageDataUrl is string && request.resource.data.imageDataUrl.size() <= 450000
         && isStaff(request.resource.data.updatedByPin)
         && request.resource.data.updatedAt == request.time;
-      allow delete: if false;
+      allow delete: if slotId in ['kook_rain', 'kook_hot', 'kook_clear', 'kook_cold', 'kik_rain', 'kik_hot', 'kik_clear', 'kik_cold'];
     }
 
     match /driver_unavailability/{docId} {
@@ -236,10 +240,10 @@ service cloud.firestore {
         && isPin(request.resource.data.requestedByPin)
         && request.resource.data.createdAt == request.time;
       allow update: if resource.data.status == 'pending'
-        && request.resource.data.reviewedByPin == '1942'
+        && request.resource.data.reviewedByPin in ['1942', '9015', '4382']
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedByPin'])
         && request.resource.data.status in ['pending', 'approved', 'rejected'];
-      allow delete: if false;
+      allow delete: if redemptionId.size() <= 128;
     }
 
     match /system_settings/{settingId} {

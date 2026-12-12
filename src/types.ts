@@ -301,6 +301,7 @@ export type SchoolMode = 'normal' | 'school_holiday';
 export interface RosterModeConfig {
   schoolMode: SchoolMode;
   weekendSchool: boolean;
+  clearedLateKeys?: string[];
   updatedByPin?: string;
   updatedAt?: unknown;
 }
@@ -551,8 +552,8 @@ export const MENU_METADATA: Record<
     audience: 'staff',
   },
   settings: {
-    title: 'ตั้งค่าปุ่มคำสั่งเด็ก',
-    subtitle: 'จัดการสิทธิ์ปุ่มเด็ก รูปธีม รูปคนขับ 4 ฤดู และรายงานสรุปทั้งหมด',
+    title: 'ภาพรวมส่วนตัว & รายงานระบบ',
+    subtitle: 'สำหรับผู้จัดการและผู้ดูแลระบบเท่านั้น',
     audience: 'staff',
   },
 };

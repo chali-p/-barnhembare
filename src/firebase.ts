@@ -46,6 +46,10 @@ import {
   WeatherPinConfig,
   formatKidDisplayName,
 } from './types';
+import {
+  isAutoLateDeductionLeave,
+  resolveLeaveStaffKey,
+} from './utils/rosterSchedule';
 
 const app = initializeApp(firebaseConfig);
 export const db = firebaseConfig.firestoreDatabaseId
@@ -460,6 +464,7 @@ export async function saveSystemThemeAssets(
 export const DEFAULT_ROSTER_MODE: RosterModeConfig = {
   schoolMode: 'normal',
   weekendSchool: false,
+  clearedLateKeys: [],
 };
 
 export async function fetchRosterMode(): Promise<RosterModeConfig> {
@@ -472,6 +477,9 @@ export async function fetchRosterMode(): Promise<RosterModeConfig> {
       schoolMode:
         data.schoolMode === 'school_holiday' ? 'school_holiday' : 'normal',
       weekendSchool: Boolean(data.weekendSchool),
+      clearedLateKeys: Array.isArray(data.clearedLateKeys)
+        ? data.clearedLateKeys.filter((k): k is string => typeof k === 'string')
+        : [],
       updatedByPin: data.updatedByPin,
       updatedAt: data.updatedAt,
     };
@@ -481,20 +489,61 @@ export async function fetchRosterMode(): Promise<RosterModeConfig> {
 }
 
 export async function saveRosterMode(
-  mode: Pick<RosterModeConfig, 'schoolMode' | 'weekendSchool'>,
+  mode: Pick<
+    RosterModeConfig,
+    'schoolMode' | 'weekendSchool' | 'clearedLateKeys'
+  >,
   staffPin: string
 ): Promise<void> {
   const path = 'system_settings/roster_mode';
   try {
+    let existingCleared: string[] = [];
+    if (mode.clearedLateKeys) {
+      existingCleared = mode.clearedLateKeys;
+    } else {
+      try {
+        const snap = await getDoc(doc(db, 'system_settings', 'roster_mode'));
+        if (snap.exists()) {
+          const data = snap.data() as Partial<RosterModeConfig>;
+          if (Array.isArray(data.clearedLateKeys)) {
+            existingCleared = data.clearedLateKeys.filter(
+              (k): k is string => typeof k === 'string'
+            );
+          }
+        }
+      } catch {
+        // Ignore read error
+      }
+    }
     await setDoc(doc(db, 'system_settings', 'roster_mode'), {
       schoolMode: mode.schoolMode,
       weekendSchool: Boolean(mode.weekendSchool),
+      clearedLateKeys: existingCleared.slice(-80),
       updatedByPin: staffPin,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export async function markLatePenaltyKeysCleared(
+  keysToAdd: string[],
+  managerPin: string
+): Promise<void> {
+  if (keysToAdd.length === 0) return;
+  const current = await fetchRosterMode().catch(() => DEFAULT_ROSTER_MODE);
+  const merged = Array.from(
+    new Set([...(current.clearedLateKeys || []), ...keysToAdd])
+  ).slice(-80);
+  await saveRosterMode(
+    {
+      schoolMode: current.schoolMode,
+      weekendSchool: current.weekendSchool,
+      clearedLateKeys: merged,
+    },
+    managerPin
+  );
 }
 
 export const DEFAULT_DRIVER_STATUS: DriverStatusConfig = {
@@ -1506,6 +1555,109 @@ export async function submitStaffLeave(params: {
   }
 }
 
+export interface AutoLateDeductionResult {
+  created: boolean;
+  alreadyExists?: boolean;
+  error?: string;
+}
+
+export async function recordAutoLateLeaveDeduction(params: {
+  staffKey: CoreStaffKey;
+  nickname: string;
+  dateStr: string;
+  shiftCode: 'A' | 'B' | 'C' | 'D';
+  startTimeStr: string;
+  deadlineTimeStr: string;
+}): Promise<AutoLateDeductionResult> {
+  const cleanDate = params.dateStr.slice(0, 10);
+  const docId = `late_${params.staffKey}_${cleanDate}`;
+  const path = `staff_leaves/${docId}`;
+  try {
+    try {
+      const existing = await getDoc(doc(db, 'staff_leaves', docId));
+      if (existing.exists()) {
+        return { created: false, alreadyExists: true };
+      }
+    } catch {
+      // Ignore getDoc failure if rules restrict reading non-existent docIds; proceed to create
+    }
+
+    const matchedCore = CORE_STAFF_MEMBERS.find(
+      (m) => m.staffKey === params.staffKey
+    );
+    let staffPin = matchedCore?.defaultPin || '9794';
+    try {
+      const pinSnap = await getDoc(doc(db, 'staff_pins', params.staffKey));
+      if (pinSnap.exists()) {
+        const activePin = (pinSnap.data() as { activePin?: string }).activePin;
+        if (
+          activePin &&
+          /^\d{4}$/.test(activePin) &&
+          activePin !== '1942' &&
+          !RETIRED_DEFAULT_STAFF_PINS.has(activePin)
+        ) {
+          staffPin = activePin;
+        }
+      }
+    } catch {
+      // Fallback to matchedCore.defaultPin
+    }
+
+    const staffNickname = (matchedCore?.nickname || params.nickname).slice(
+      0,
+      60
+    );
+
+    // Ensure users/{staffPin} exists so Firestore rules that check users/{pin}.role == 'staff' pass
+    try {
+      const userSnap = await getDoc(doc(db, 'users', staffPin));
+      if (!userSnap.exists()) {
+        await setDoc(doc(db, 'users', staffPin), {
+          userId: staffPin,
+          nickname: staffNickname,
+          role: 'staff',
+          pin: staffPin,
+          staffKey: params.staffKey,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Ignore if users/{pin} already exists or rules block lazy creation
+    }
+
+    const reason =
+      `มาสายเกิน 30 นาที (ยังไม่เช็คอินเข้างาน กะ ${params.shiftCode} เริ่ม ${params.startTimeStr} น. กำหนดไม่เกิน ${params.deadlineTimeStr} น.) · ระบบตัดวันลาอัตโนมัติ 1 วัน`.slice(
+        0,
+        500
+      );
+
+    await setDoc(doc(db, 'staff_leaves', docId), {
+      userId: staffPin,
+      nickname: staffNickname,
+      staffKey: params.staffKey,
+      requestType: 'leave',
+      leaveType: 'personal',
+      leaveDate: cleanDate,
+      endDate: cleanDate,
+      selectedDates: [cleanDate],
+      swapWithStaffKey: '',
+      swapWithName: '',
+      attachmentImage: '',
+      reason,
+      status: 'submitted',
+      createdAt: serverTimestamp(),
+    });
+    return { created: true };
+  } catch (error) {
+    const errMsg =
+      error instanceof Error
+        ? error.message
+        : 'ไม่สามารถบันทึกตัดวันลาอัตโนมัติลงฐานข้อมูลได้';
+    console.warn('Auto late leave deduction failed:', path, error);
+    return { created: false, error: errMsg };
+  }
+}
+
 export async function cancelOwnStaffLeaveDate(params: {
   leave: StaffLeaveRecord;
   targetDate?: string;
@@ -1571,6 +1723,73 @@ export async function updateStaffLeaveStatus(
       payload.reviewedByPin = reviewedByPin;
     }
     await updateDoc(doc(db, 'staff_leaves', leaveId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function reviewSingleLeaveDate(params: {
+  leave: StaffLeaveRecord;
+  targetDate: string;
+  status: 'approved' | 'rejected';
+  reviewedByPin?: string;
+}): Promise<void> {
+  const cleanDate = params.targetDate.slice(0, 10);
+  const dates =
+    params.leave.selectedDates && params.leave.selectedDates.length > 0
+      ? params.leave.selectedDates
+      : [params.leave.leaveDate];
+
+  if (!dates.includes(cleanDate) || dates.length <= 1) {
+    await updateStaffLeaveStatus(
+      params.leave.id,
+      params.status,
+      params.reviewedByPin
+    );
+    return;
+  }
+
+  const remaining = dates.filter((d) => d !== cleanDate).sort();
+  if (remaining.length === 0) {
+    await updateStaffLeaveStatus(
+      params.leave.id,
+      params.status,
+      params.reviewedByPin
+    );
+    return;
+  }
+
+  const path = `staff_leaves/${params.leave.id}`;
+  try {
+    await updateDoc(doc(db, 'staff_leaves', params.leave.id), {
+      selectedDates: remaining,
+      leaveDate: remaining[0],
+      endDate: remaining[remaining.length - 1],
+    });
+
+    const newRef = await addDoc(collection(db, 'staff_leaves'), {
+      userId: params.leave.userId,
+      nickname: (params.leave.nickname || '').slice(0, 60),
+      staffKey: params.leave.staffKey || '',
+      requestType: params.leave.requestType || 'leave',
+      leaveType: params.leave.leaveType,
+      leaveDate: cleanDate,
+      endDate: cleanDate,
+      selectedDates: [cleanDate],
+      swapWithStaffKey: params.leave.swapWithStaffKey || '',
+      swapWithName: (params.leave.swapWithName || '').slice(0, 60),
+      attachmentImage: (params.leave.attachmentImage || '').slice(0, 450000),
+      reason:
+        (params.leave.reason || 'ขอลาหยุด').trim().slice(0, 500) || 'ขอลาหยุด',
+      status: 'submitted',
+      createdAt: serverTimestamp(),
+    });
+
+    const updatePayload: Record<string, string> = { status: params.status };
+    if (params.reviewedByPin) {
+      updatePayload.reviewedByPin = params.reviewedByPin;
+    }
+    await updateDoc(doc(db, 'staff_leaves', newRef.id), updatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1702,6 +1921,9 @@ export function subscribeRosterMode(
         schoolMode:
           data.schoolMode === 'school_holiday' ? 'school_holiday' : 'normal',
         weekendSchool: Boolean(data.weekendSchool),
+        clearedLateKeys: Array.isArray(data.clearedLateKeys)
+          ? data.clearedLateKeys.filter((k): k is string => typeof k === 'string')
+          : [],
         updatedByPin: data.updatedByPin,
         updatedAt: data.updatedAt,
       });
@@ -2147,3 +2369,162 @@ export function subscribeAllHealthLogs(
     }
   );
 }
+
+// --- Manager / Admin Delete, Penalty-Clear & Reset Operations ---
+async function deleteAllDocsInCollection(
+  colName: string,
+  maxDelete = 300
+): Promise<number> {
+  try {
+    const q = query(collection(db, colName), limit(maxDelete));
+    const snap = await getDocs(q);
+    let count = 0;
+    for (const d of snap.docs) {
+      await deleteDoc(doc(db, colName, d.id));
+      count += 1;
+    }
+    return count;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, colName);
+  }
+}
+
+export async function deleteMorningCheckin(id: string): Promise<void> {
+  const path = `morning_checkins/${id}`;
+  try {
+    await deleteDoc(doc(db, 'morning_checkins', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllMorningCheckins(): Promise<number> {
+  return deleteAllDocsInCollection('morning_checkins');
+}
+
+export async function deleteSupplyRequest(id: string): Promise<void> {
+  const path = `supply_requests/${id}`;
+  try {
+    await deleteDoc(doc(db, 'supply_requests', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllSupplyRequests(): Promise<number> {
+  return deleteAllDocsInCollection('supply_requests');
+}
+
+export async function deleteHealthLog(id: string): Promise<void> {
+  const path = `health_logs/${id}`;
+  try {
+    await deleteDoc(doc(db, 'health_logs', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllHealthLogs(): Promise<number> {
+  return deleteAllDocsInCollection('health_logs');
+}
+
+export async function deleteStaffAttendance(id: string): Promise<void> {
+  const path = `staff_attendance/${id}`;
+  try {
+    await deleteDoc(doc(db, 'staff_attendance', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllStaffAttendance(): Promise<number> {
+  return deleteAllDocsInCollection('staff_attendance');
+}
+
+export async function deleteStaffLeaveRecord(
+  leave: StaffLeaveRecord,
+  managerPin: string
+): Promise<void> {
+  const path = `staff_leaves/${leave.id}`;
+  try {
+    if (isAutoLateDeductionLeave(leave)) {
+      const sk = resolveLeaveStaffKey(leave);
+      const cleanDate = (leave.leaveDate || '').slice(0, 10);
+      if (sk && cleanDate) {
+        await markLatePenaltyKeysCleared([`${sk}_${cleanDate}`], managerPin);
+      }
+    }
+    await deleteDoc(doc(db, 'staff_leaves', leave.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllStaffLeaves(
+  leavesToClear: StaffLeaveRecord[],
+  managerPin: string
+): Promise<number> {
+  const lateKeys: string[] = [];
+  for (const lv of leavesToClear) {
+    if (isAutoLateDeductionLeave(lv)) {
+      const sk = resolveLeaveStaffKey(lv);
+      const cleanDate = (lv.leaveDate || '').slice(0, 10);
+      if (sk && cleanDate) {
+        lateKeys.push(`${sk}_${cleanDate}`);
+      }
+    }
+  }
+  if (lateKeys.length > 0) {
+    await markLatePenaltyKeysCleared(lateKeys, managerPin);
+  }
+  return deleteAllDocsInCollection('staff_leaves');
+}
+
+export async function deleteDriverLog(id: string): Promise<void> {
+  const path = `driver_logs/${id}`;
+  try {
+    await deleteDoc(doc(db, 'driver_logs', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllDriverLogs(): Promise<number> {
+  return deleteAllDocsInCollection('driver_logs');
+}
+
+export async function deleteOtRedemption(id: string): Promise<void> {
+  const path = `ot_redemptions/${id}`;
+  try {
+    await deleteDoc(doc(db, 'ot_redemptions', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllOtRedemptions(): Promise<number> {
+  return deleteAllDocsInCollection('ot_redemptions');
+}
+
+export async function clearAllOtLogs(): Promise<number> {
+  return deleteAllDocsInCollection('ot_logs');
+}
+
+export async function clearAllDriverUnavailability(): Promise<number> {
+  return deleteAllDocsInCollection('driver_unavailability');
+}
+
+export async function resetDriverStatusToDefault(pin: string): Promise<void> {
+  await saveDriverStatus(DEFAULT_DRIVER_STATUS, pin);
+}
+
+export async function resetWeatherPinToAuto(pin: string): Promise<void> {
+  await saveWeatherPin({
+    weather: 'clear',
+    tempC: 30,
+    source: 'auto',
+    pinnedByName: 'ระบบอัตโนมัติ (รีเซ็ต)',
+    updatedByPin: pin,
+  });
+}
+

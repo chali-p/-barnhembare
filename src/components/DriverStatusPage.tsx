@@ -13,6 +13,7 @@ import {
   Gift,
   Moon,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Snowflake,
   Sparkles,
@@ -24,7 +25,13 @@ import {
 import {
   DEFAULT_DRIVER_STATUS,
   DEFAULT_WEATHER_PIN,
+  clearAllDriverLogs,
+  clearAllDriverUnavailability,
+  clearAllOtLogs,
+  clearAllOtRedemptions,
+  deleteDriverLog,
   deleteOtLogByAdmin,
+  deleteOtRedemption,
   fetchDriverLogs,
   fetchDriverStatus,
   fetchDriverUnavailability,
@@ -33,7 +40,9 @@ import {
   fetchOtRedemptions,
   fetchThalangOpenMeteoWeather,
   fetchWeatherPin,
+  resetDriverStatusToDefault,
   resetStaleMidnightDriversIfNeeded,
+  resetWeatherPinToAuto,
   reviewOtRedemption,
   saveWeatherPin,
   startDriverSession,
@@ -68,6 +77,7 @@ import { formatThaiDateTime, getTodayDateInput } from '../utils/imageCompress';
 import { formatDateStrLocal, resolveStaffKey } from '../utils/rosterSchedule';
 import { BearAlertBox, BearAvatar } from './BearIcons';
 import { ChangePinButton } from './ChangePinModal';
+import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
 
 interface DriverStatusPageProps {
   user: BarnhemUser;
@@ -225,8 +235,12 @@ export function DriverStatusPage({
   const staffKey = useMemo(() => resolveStaffKey(user), [user]);
   const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
   const isManager = !isMasterAdmin && isManagerUser(user);
+  const canManageDrivers = isMasterAdmin || isManager;
   const canQuickUpdate =
     staffKey === 'kook' || staffKey === 'kik' || isMasterAdmin;
+
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const [targetDriver, setTargetDriver] = useState<'kook' | 'kik'>(
     staffKey === 'kik' ? 'kik' : 'kook'
@@ -644,11 +658,71 @@ export function DriverStatusPage({
   };
 
   const handleToggleDateUnavailability = async (dateStr: string) => {
-    if (!canQuickUpdate) return;
+    if (!canQuickUpdate && !canManageDrivers) return;
     const activeKey: 'kook' | 'kik' = targetDriver;
     const existing = unavailRecords.some(
       (r) => r.staffKey === activeKey && r.date === dateStr
     );
+    const otherKey: 'kook' | 'kik' = activeKey === 'kook' ? 'kik' : 'kook';
+    const otherExisting = unavailRecords.some(
+      (r) => r.staffKey === otherKey && r.date === dateStr
+    );
+
+    if (canManageDrivers && !canQuickUpdate) {
+      const targetToRemove = existing ? activeKey : otherExisting ? otherKey : null;
+      if (!targetToRemove) return;
+      const driverLabel = targetToRemove === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก';
+      setConfirmAction({
+        title: 'ยืนยันลบวันไม่ว่างคนขับรถ',
+        description: `ต้องการลบสถานะ "ไม่ว่าง" วันที่ ${dateStr} ของ ${driverLabel} ออกจากปฏิทินใช่หรือไม่?`,
+        confirmLabel: 'ยืนยันลบวันไม่ว่าง',
+        tone: 'warning',
+        onConfirm: async () => {
+          setTogglingDate(dateStr);
+          try {
+            await toggleDriverUnavailability({
+              staffKey: targetToRemove,
+              nickname: driverLabel,
+              date: dateStr,
+              createdByPin: user.pin,
+              currentlyUnavailable: true,
+            });
+            await loadDriverPanel(false);
+            setStatusMessage(`ลบวันไม่ว่างวันที่ ${dateStr} ของ ${driverLabel} เรียบร้อยแล้ว`);
+          } finally {
+            setTogglingDate('');
+          }
+        },
+      });
+      return;
+    }
+
+    if (existing) {
+      const driverLabel = activeKey === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก';
+      setConfirmAction({
+        title: 'ยืนยันลบวันไม่ว่างคนขับรถ',
+        description: `ต้องการลบสถานะ "ไม่ว่าง" วันที่ ${dateStr} ของ ${driverLabel} ออกจากปฏิทินใช่หรือไม่?`,
+        confirmLabel: 'ยืนยันลบวันไม่ว่าง',
+        tone: 'warning',
+        onConfirm: async () => {
+          setTogglingDate(dateStr);
+          try {
+            await toggleDriverUnavailability({
+              staffKey: activeKey,
+              nickname: driverLabel,
+              date: dateStr,
+              createdByPin: user.pin,
+              currentlyUnavailable: true,
+            });
+            await loadDriverPanel(false);
+          } finally {
+            setTogglingDate('');
+          }
+        },
+      });
+      return;
+    }
+
     setTogglingDate(dateStr);
     setErrorMessage('');
     try {
@@ -657,7 +731,7 @@ export function DriverStatusPage({
         nickname: activeKey === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก',
         date: dateStr,
         createdByPin: user.pin,
-        currentlyUnavailable: existing,
+        currentlyUnavailable: false,
       });
       await loadDriverPanel(false);
     } catch (err) {
@@ -691,20 +765,149 @@ export function DriverStatusPage({
     }
   };
 
-  const handleDeleteOtLog = async (id: string) => {
-    setSavingOtEdit(true);
+  const runConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
     setErrorMessage('');
     try {
-      await deleteOtLogByAdmin(id);
-      await loadDriverPanel(false);
-      setStatusMessage('ลบรายการ OT เรียบร้อยแล้ว');
+      await confirmAction.onConfirm();
+      setConfirmAction(null);
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : 'ไม่สามารถลบรายการ OT ได้'
+        err instanceof Error ? err.message : 'ไม่สามารถลบ/รีเซ็ตข้อมูลได้'
       );
     } finally {
-      setSavingOtEdit(false);
+      setConfirmBusy(false);
     }
+  };
+
+  const handleDeleteOtLog = (log: OtLogRecord) => {
+    setConfirmAction({
+      title: 'ยืนยันลบรอบขับรถ OT',
+      description: `ต้องการลบรายการขับรถ OT ของ ${log.nickname} วันที่ ${log.dateKey} (${
+        log.status === 'active' ? 'กำลังขับอยู่' : `${log.durationMinutes} นาที`
+      }) ออกจากกระปุกดาว OT ใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบรอบ OT',
+      onConfirm: async () => {
+        setSavingOtEdit(true);
+        try {
+          await deleteOtLogByAdmin(log.id);
+          await loadDriverPanel(false);
+          setStatusMessage('ลบรายการ OT เรียบร้อยแล้ว');
+        } finally {
+          setSavingOtEdit(false);
+        }
+      },
+    });
+  };
+
+  const requestResetWeatherPin = () => {
+    setConfirmAction({
+      title: 'ยืนยันรีเซ็ตหมุดสภาพอากาศ',
+      description: 'ต้องการรีเซ็ตหมุดสภาพอากาศกลับเป็นค่าเริ่มต้นอัตโนมัติ (แจ่มใส 30°C) ใช่หรือไม่?',
+      confirmLabel: 'ยืนยันรีเซ็ตหมุดอากาศ',
+      tone: 'warning',
+      onConfirm: async () => {
+        await resetWeatherPinToAuto(user.pin);
+        await loadDriverPanel(false);
+        setStatusMessage('รีเซ็ตหมุดสภาพอากาศกลับเป็นค่าเริ่มต้นเรียบร้อยแล้ว');
+      },
+    });
+  };
+
+  const requestResetDriverStatus = () => {
+    setConfirmAction({
+      title: 'ยืนยันรีเซ็ตสถานะคนขับรถทั้งหมด',
+      description: 'ต้องการรีเซ็ตสถานะของ พี่กุ๊ก (KOOK) และ พี่กิ๊ก (KIK) กลับเป็น "อยู่ที่มูลนิธิ (พร้อมออกรถ)" ใช่หรือไม่?',
+      confirmLabel: 'ยืนยันรีเซ็ตสถานะคนขับ',
+      tone: 'warning',
+      onConfirm: async () => {
+        await resetDriverStatusToDefault(user.pin);
+        await loadDriverPanel(false);
+        setStatusMessage('รีเซ็ตสถานะคนขับรถกลับเป็นค่าเริ่มต้นเรียบร้อยแล้ว');
+      },
+    });
+  };
+
+  const requestClearAllOtLogs = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างกระปุกดาวและรอบ OT ทั้งหมด',
+      description: `ต้องการลบประวัติรอบขับรถ OT ทั้งหมด (${otLogs.length} รายการ) เพื่อรีเซ็ตกระปุกสะสมดาว OT ของพี่กุ๊กและพี่กิ๊กใหม่ทั้งหมดใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างประวัติ OT ทั้งหมด',
+      onConfirm: async () => {
+        const count = await clearAllOtLogs();
+        setOtLogs([]);
+        await loadDriverPanel(false);
+        setStatusMessage(`ล้างประวัติรอบ OT แล้ว ${count} รายการ`);
+      },
+    });
+  };
+
+  const requestDeleteRedemption = (item: OtRedemptionRecord) => {
+    setConfirmAction({
+      title: 'ยืนยันลบประวัติคำขอแลก OT',
+      description: `ต้องการลบรายการขอแลกวันหยุด OT ของ ${item.nickname} วันที่ ${item.targetDate} ออกจากระบบใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบคำขอ',
+      onConfirm: async () => {
+        await deleteOtRedemption(item.id);
+        await loadDriverPanel(false);
+        setStatusMessage(`ลบรายการขอแลก OT ของ ${item.nickname} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestClearAllRedemptions = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างคำขอแลกวันหยุด OT ทั้งหมด',
+      description: `ต้องการลบประวัติคำขอแลกวันหยุด OT ทั้งหมด (${otRedemptions.length} รายการ) ออกจากระบบใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างคำขอทั้งหมด',
+      onConfirm: async () => {
+        const count = await clearAllOtRedemptions();
+        setOtRedemptions([]);
+        await loadDriverPanel(false);
+        setStatusMessage(`ล้างประวัติคำขอแลก OT แล้ว ${count} รายการ`);
+      },
+    });
+  };
+
+  const requestClearAllUnavailability = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างปฏิทินวันไม่ว่างคนขับรถทั้งหมด',
+      description: `ต้องการลบรายการ "ไม่ว่าง" ทั้งหมดบนปฏิทินคนขับรถ (${unavailRecords.length} รายการ) เพื่อรีเซ็ตใหม่ใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างปฏิทินคนขับ',
+      onConfirm: async () => {
+        const count = await clearAllDriverUnavailability();
+        setUnavailRecords([]);
+        await loadDriverPanel(false);
+        setStatusMessage(`ล้างวันไม่ว่างบนปฏิทินคนขับแล้ว ${count} รายการ`);
+      },
+    });
+  };
+
+  const requestDeleteDriverLog = (log: DriverLogRecord) => {
+    setConfirmAction({
+      title: 'ยืนยันลบประวัติการออกรถ',
+      description: `ต้องการลบประวัติ "${log.nickname} (${log.startedAt})" ออกจากรายการล่าสุดใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบประวัติ',
+      onConfirm: async () => {
+        await deleteDriverLog(log.id);
+        setDriverLogs((prev) => prev.filter((item) => item.id !== log.id));
+        setStatusMessage(`ลบประวัติการออกรถของ ${log.nickname} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestClearAllDriverLogs = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างประวัติการออกรถทั้งหมด',
+      description: `ต้องการลบประวัติการออกรถและกลับถึงมูลนิธิทั้งหมด (${driverLogs.length} รายการ) เพื่อรีเซ็ตใหม่ใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างประวัติออกรถทั้งหมด',
+      onConfirm: async () => {
+        const count = await clearAllDriverLogs();
+        setDriverLogs([]);
+        setStatusMessage(`ล้างประวัติการออกรถแล้ว ${count} รายการ`);
+      },
+    });
   };
 
   const monthCells = useMemo(() => {
@@ -1153,7 +1356,7 @@ export function DriverStatusPage({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {canQuickUpdate && (
               <button
                 type="button"
@@ -1163,6 +1366,16 @@ export function DriverStatusPage({
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>ดึงค่าอัตโนมัติ</span>
+              </button>
+            )}
+            {canManageDrivers && (
+              <button
+                type="button"
+                onClick={requestResetWeatherPin}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-xs font-bold text-[#8F2835] inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>รีเซ็ตหมุดอากาศ</span>
               </button>
             )}
             <button
@@ -1203,6 +1416,21 @@ export function DriverStatusPage({
 
       {/* Section 2: Live KOOK & KIK Cards + Controls */}
       <section className="rounded-3xl bg-[#FBFEFD] border-2 border-[#B6E4D4] p-4 sm:p-6 shadow-sm space-y-5">
+        {canManageDrivers && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#D5EFE5]">
+            <span className="text-xs font-bold text-[#287863]">
+              สถานะคนขับรถล่าสุด (KOOK &amp; KIK)
+            </span>
+            <button
+              type="button"
+              onClick={requestResetDriverStatus}
+              className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>รีเซ็ตสถานะคนขับเป็นค่าเริ่มต้น</span>
+            </button>
+          </div>
+        )}
         {!kookIsDriving && !kikIsDriving ? (
           renderIdleTwinCard()
         ) : kookIsDriving && kikIsDriving ? (
@@ -1331,19 +1559,31 @@ export function DriverStatusPage({
               กดเริ่มขับรถ OT เวลาจะนับเข้ากระปุกดาวทันทีแบบเรียลไทม์ (สะสมครบ 8 ชม. แลกวันหยุดได้ 1 วัน)
             </p>
           </div>
-          {isMasterAdmin && (
-            <button
-              type="button"
-              onClick={() => setShowOtManager((v) => !v)}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#5C3A21] inline-flex items-center gap-1.5"
-            >
-              <Edit3 className="w-3.5 h-3.5 text-[#287863]" />
-              <span>
-                {showOtManager
-                  ? 'ซ่อนจัดการรอบ OT (1942)'
-                  : `จัดการ/แก้รอบ OT (${otLogs.length})`}
-              </span>
-            </button>
+          {canManageDrivers && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowOtManager((v) => !v)}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#5C3A21] inline-flex items-center gap-1.5"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-[#287863]" />
+                <span>
+                  {showOtManager
+                    ? 'ซ่อนจัดการรอบ OT'
+                    : `จัดการ/แก้/ลบรอบ OT (${otLogs.length})`}
+                </span>
+              </button>
+              {otLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={requestClearAllOtLogs}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-xs font-bold text-[#8F2835] inline-flex items-center gap-1.5 hover:bg-[#FAD6DC]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>รีเซ็ตกระปุกดาว OT</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -1353,11 +1593,23 @@ export function DriverStatusPage({
           {renderOtStarJarCard('kook')}
         </div>
 
-        {/* Pending Redemptions Queue (Manager 1942 Approval) */}
+        {/* Pending Redemptions Queue (Manager & 1942 Approval) */}
         {otRedemptions.length > 0 && (
           <div className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] p-4 space-y-2.5">
-            <div className="text-xs sm:text-sm font-bold text-[#5C3A21]">
-              คำขอแลกวันหยุดจากเวลา OT ({pendingRedemptions.length} รออนุมัติ)
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs sm:text-sm font-bold text-[#5C3A21]">
+                คำขอแลกวันหยุดจากเวลา OT ({pendingRedemptions.length} รออนุมัติ)
+              </div>
+              {canManageDrivers && (
+                <button
+                  type="button"
+                  onClick={requestClearAllRedemptions}
+                  className="min-h-[34px] px-2.5 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[11px] font-bold text-[#8F2835] inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>ล้างคำขอ OT ทั้งหมด</span>
+                </button>
+              )}
             </div>
             <div className="space-y-2">
               {otRedemptions.slice(0, 8).map((item) => (
@@ -1372,8 +1624,8 @@ export function DriverStatusPage({
                     </div>
                     <div className="text-[#7C5C4C]">{item.note}</div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    {item.status === 'pending' && isMasterAdmin ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {item.status === 'pending' && canManageDrivers ? (
                       <>
                         <button
                           type="button"
@@ -1412,8 +1664,18 @@ export function DriverStatusPage({
                           ? '🟢 อนุมัติแล้ว'
                           : item.status === 'rejected'
                           ? '❌ ไม่อนุมัติ'
-                          : '🟠 รอ 1942 อนุมัติ'}
+                          : '🟠 รอผู้จัดการอนุมัติ'}
                       </span>
+                    )}
+                    {canManageDrivers && (
+                      <button
+                        type="button"
+                        onClick={() => requestDeleteRedemption(item)}
+                        aria-label="ลบคำขอแลก OT"
+                        className="p-1.5 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     )}
                   </div>
                 </div>
@@ -1422,11 +1684,11 @@ export function DriverStatusPage({
           </div>
         )}
 
-        {/* Admin 1942 OT Rounds Editor */}
-        {isMasterAdmin && showOtManager && (
+        {/* Manager & 1942 OT Rounds Editor */}
+        {canManageDrivers && showOtManager && (
           <div className="rounded-2xl bg-white border-2 border-[#B6E4D4] p-4 space-y-2.5">
             <div className="text-xs font-bold text-[#5C3A21]">
-              รายการขับรถ OT ทั้งหมด (สิทธิ์ 1942 แก้ไข/ลบเวลา)
+              รายการขับรถ OT ทั้งหมด (ผู้จัดการ/แอดมิน แก้ไขหรือลบรอบ OT ได้)
             </div>
             {otLogs.length === 0 ? (
               <p className="text-xs text-[#7C5C4C]">ยังไม่มีประวัติรอบขับรถ OT</p>
@@ -1506,7 +1768,7 @@ export function DriverStatusPage({
                           <button
                             type="button"
                             disabled={savingOtEdit}
-                            onClick={() => void handleDeleteOtLog(log.id)}
+                            onClick={() => handleDeleteOtLog(log)}
                             className="p-1.5 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835]"
                             aria-label="ลบรอบ OT"
                           >
@@ -1542,7 +1804,17 @@ export function DriverStatusPage({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {canManageDrivers && unavailRecords.length > 0 && (
+              <button
+                type="button"
+                onClick={requestClearAllUnavailability}
+                className="min-h-[38px] px-3 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>ล้างปฏิทินไม่ว่าง</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -1601,7 +1873,10 @@ export function DriverStatusPage({
               <button
                 key={dateStr}
                 type="button"
-                disabled={!canQuickUpdate || togglingDate === dateStr}
+                disabled={
+                  togglingDate === dateStr ||
+                  (!canQuickUpdate && (!canManageDrivers || (!kookBusy && !kikBusy)))
+                }
                 onClick={() => void handleToggleDateUnavailability(dateStr)}
                 className={`min-h-[60px] rounded-xl border p-1 flex flex-col items-stretch justify-start text-left transition-all disabled:cursor-default ${
                   kookBusy || kikBusy
@@ -1643,8 +1918,20 @@ export function DriverStatusPage({
 
       {/* Section 5: Recent Driver Logs */}
       <section className="rounded-3xl bg-[#FBFEFD] border-2 border-[#B6E4D4] p-4 sm:p-6 shadow-sm space-y-3">
-        <div className="text-sm font-bold text-[#5C3A21]">
-          ประวัติการออกรถและกลับถึงมูลนิธิล่าสุด ({driverLogs.length})
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-bold text-[#5C3A21]">
+            ประวัติการออกรถและกลับถึงมูลนิธิล่าสุด ({driverLogs.length})
+          </div>
+          {canManageDrivers && driverLogs.length > 0 && (
+            <button
+              type="button"
+              onClick={requestClearAllDriverLogs}
+              className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>ล้างประวัติออกรถทั้งหมด</span>
+            </button>
+          )}
         </div>
         {driverLogs.length === 0 ? (
           <p className="text-xs text-[#7C5C4C]">ยังไม่มีประวัติการออกรถในระบบ</p>
@@ -1661,9 +1948,21 @@ export function DriverStatusPage({
                     <span className="font-bold text-[#5C3A21]">
                       {log.nickname} · {badge.label}
                     </span>
-                    <span className="text-[11px] font-semibold text-[#7C5C4C] tabular-nums">
-                      {log.startedAt}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-semibold text-[#7C5C4C] tabular-nums">
+                        {log.startedAt}
+                      </span>
+                      {canManageDrivers && (
+                        <button
+                          type="button"
+                          onClick={() => requestDeleteDriverLog(log)}
+                          aria-label="ลบประวัติออกรถ"
+                          className="p-1 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="text-[#5C3A21]">{log.note || '-'}</div>
                   <div className="text-[11px] text-[#7C5C4C]">
@@ -1675,6 +1974,15 @@ export function DriverStatusPage({
           </div>
         )}
       </section>
+
+      <ConfirmActionModal
+        action={confirmAction}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmAction(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </main>
   );
 }

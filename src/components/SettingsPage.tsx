@@ -11,10 +11,21 @@ import {
   Save,
   SlidersHorizontal,
   TableProperties,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
   DEFAULT_DRIVER_STATUS,
+  clearAllHealthLogs,
+  clearAllMorningCheckins,
+  clearAllStaffAttendance,
+  clearAllStaffLeaves,
+  clearAllSupplyRequests,
+  deleteHealthLog,
+  deleteMorningCheckin,
+  deleteStaffAttendance,
+  deleteStaffLeaveRecord,
+  deleteSupplyRequest,
   fetchAllReports,
   fetchDriverStatus,
   fetchDriverWeatherAssets,
@@ -59,8 +70,10 @@ import {
   downloadCsv,
   formatThaiDateTime,
 } from '../utils/imageCompress';
+import { isAutoLateDeductionLeave } from '../utils/rosterSchedule';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { ChangePinButton } from './ChangePinModal';
+import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
 
 interface SettingsPageProps {
   user: BarnhemUser;
@@ -144,6 +157,8 @@ export function SettingsPage({
   const [attendances, setAttendances] = useState<StaffAttendanceRecord[]>([]);
   const [leaves, setLeaves] = useState<StaffLeaveRecord[]>([]);
   const [previewPhoto, setPreviewPhoto] = useState<string>('');
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const loadDriverPanel = async () => {
     setLoadingDrivers(true);
@@ -266,7 +281,7 @@ export function SettingsPage({
     }
   };
 
-  const handleResetDriverSeasonSlot = async (slotId: DriverWeatherSlotId) => {
+  const executeResetDriverSeasonSlot = async (slotId: DriverWeatherSlotId) => {
     setSavingWeatherSlot(slotId);
     setStatusMessage('');
     setErrorMessage('');
@@ -285,6 +300,16 @@ export function SettingsPage({
     } finally {
       setSavingWeatherSlot('');
     }
+  };
+
+  const handleResetDriverSeasonSlot = (slotId: DriverWeatherSlotId) => {
+    setConfirmAction({
+      title: 'ยืนยันลบรูปการ์ตูนคนขับรถเฉพาะฤดู',
+      description: `ต้องการลบรูปการ์ตูนช่อง "${slotId}" เพื่อกลับไปใช้รูปหลักเริ่มต้นใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบรูป',
+      tone: 'warning',
+      onConfirm: () => executeResetDriverSeasonSlot(slotId),
+    });
   };
 
   const loadReports = async () => {
@@ -463,7 +488,7 @@ export function SettingsPage({
     }
   };
 
-  const handleResetTheme = async () => {
+  const executeResetTheme = async () => {
     setSavingTheme(true);
     setStatusMessage('');
     setErrorMessage('');
@@ -486,6 +511,202 @@ export function SettingsPage({
     } finally {
       setSavingTheme(false);
     }
+  };
+
+  const handleResetTheme = () => {
+    setConfirmAction({
+      title: 'ยืนยันรีเซ็ตธีมหน้าหลัก',
+      description: 'ต้องการลบรูปภาพธีมเทศกาลที่ตั้งค่าไว้ และรีเซ็ตกลับเป็นภาพเริ่มต้นของ BARNHEM ใช่หรือไม่?',
+      confirmLabel: 'ยืนยันรีเซ็ตธีม',
+      tone: 'warning',
+      onConfirm: executeResetTheme,
+    });
+  };
+
+  const runConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    setErrorMessage('');
+    try {
+      await confirmAction.onConfirm();
+      setConfirmAction(null);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถลบ/รีเซ็ตข้อมูลได้'
+      );
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const requestDeleteWakeupRow = (row: MorningCheckinRecord) => {
+    const name =
+      row.role === 'kid'
+        ? formatKidDisplayName(row.nickname, row.userId)
+        : row.nickname;
+    setConfirmAction({
+      title: 'ยืนยันลบประวัติเช็กอินตื่นเช้า',
+      description: `ต้องการลบรายการเช็กอินตื่นเช้าของ "${name}" วันที่ ${row.checkedInDate} ออกจากฐานข้อมูลจริงหรือไม่?`,
+      confirmLabel: 'ยืนยันลบข้อมูลจริงๆ',
+      onConfirm: async () => {
+        await deleteMorningCheckin(row.id);
+        setWakeups((prev) => prev.filter((item) => item.id !== row.id));
+        setStatusMessage(`ลบข้อมูลเช็กอินตื่นเช้าของ ${name} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestDeleteSupplyRow = (row: SupplyRequestRecord) => {
+    const name =
+      row.role === 'kid'
+        ? formatKidDisplayName(row.nickname, row.userId)
+        : row.nickname;
+    setConfirmAction({
+      title: 'ยืนยันลบรายการเบิกของใช้',
+      description: `ต้องการลบรายการ "${row.itemName}" ของ ${name} ออกจากประวัติการเบิกใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบข้อมูลจริงๆ',
+      onConfirm: async () => {
+        await deleteSupplyRequest(row.id);
+        setSupplies((prev) => prev.filter((item) => item.id !== row.id));
+        setStatusMessage(`ลบรายการเบิกของใช้ "${row.itemName}" เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestDeleteHealthRow = (row: HealthLogRecord) => {
+    const name =
+      row.role === 'kid'
+        ? formatKidDisplayName(row.nickname, row.userId)
+        : row.nickname;
+    setConfirmAction({
+      title: 'ยืนยันลบข้อมูลสุขภาพ',
+      description: `ต้องการลบข้อมูลสุขภาพเดือน ${row.monthKey} ของ "${name}" ออกจากระบบใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบข้อมูลจริงๆ',
+      onConfirm: async () => {
+        await deleteHealthLog(row.id);
+        setHealths((prev) => prev.filter((item) => item.id !== row.id));
+        setStatusMessage(`ลบข้อมูลสุขภาพของ ${name} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestDeleteAttendanceRow = (row: StaffAttendanceRecord) => {
+    setConfirmAction({
+      title: 'ยืนยันลบประวัติเข้า-ออกงาน',
+      description: `ต้องการลบรายการลงเวลา "${getAttendanceActionLabel(row.actionType)}" ของ ${row.nickname} (${formatThaiDateTime(row.createdAt)}) ใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบข้อมูลจริงๆ',
+      onConfirm: async () => {
+        await deleteStaffAttendance(row.id);
+        setAttendances((prev) => prev.filter((item) => item.id !== row.id));
+        setStatusMessage(`ลบประวัติลงเวลาของ ${row.nickname} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestDeleteLeaveRow = (row: StaffLeaveRecord) => {
+    const isAutoLate = isAutoLateDeductionLeave(row);
+    setConfirmAction({
+      title: isAutoLate
+        ? 'ยืนยันเคลียร์บทลงโทษเข้าสายเกิน 30 นาที'
+        : 'ยืนยันลบประวัติวันลา / แลกกะ',
+      description: isAutoLate
+        ? `ต้องการเคลียร์บทลงโทษ "มาสายเกิน 30 นาที" วันที่ ${row.leaveDate} ของ ${row.nickname} และคืนโควตาวันลา 1 วันใช่หรือไม่? (ระบบจะไม่หักวันลาซ้ำในวันนี้)`
+        : `ต้องการลบประวัติ "${getLeaveTypeLabel(row)}" วันที่ ${row.leaveDate} ของ ${row.nickname} ออกจากระบบใช่หรือไม่?`,
+      confirmLabel: isAutoLate ? 'ยืนยันเคลียร์บทลงโทษ' : 'ยืนยันลบข้อมูลจริงๆ',
+      tone: isAutoLate ? 'warning' : 'danger',
+      onConfirm: async () => {
+        await deleteStaffLeaveRecord(row, user.pin);
+        setLeaves((prev) => prev.filter((item) => item.id !== row.id));
+        setStatusMessage(
+          isAutoLate
+            ? `เคลียร์บทลงโทษเข้าสายวันที่ ${row.leaveDate} ของ ${row.nickname} และคืนโควตา 1 วันเรียบร้อยแล้ว`
+            : `ลบประวัติวันลาของ ${row.nickname} เรียบร้อยแล้ว`
+        );
+      },
+    });
+  };
+
+  const requestResetCurrentCategory = () => {
+    if (reportCategory === 'wakeup') {
+      setConfirmAction({
+        title: 'ยืนยันล้างประวัติเช็กอินตื่นเช้าทั้งหมด',
+        description: `ต้องการลบประวัติเช็กอินตื่นเช้าทั้งหมด (${wakeups.length} รายการ) เพื่อรีเซ็ตใหม่ทั้งหมดใช่หรือไม่?`,
+        confirmLabel: 'ยืนยันล้างข้อมูลทั้งหมด',
+        onConfirm: async () => {
+          const count = await clearAllMorningCheckins();
+          setWakeups([]);
+          setStatusMessage(`ล้างประวัติเช็กอินตื่นเช้าแล้ว ${count} รายการ`);
+        },
+      });
+    } else if (reportCategory === 'shopping') {
+      setConfirmAction({
+        title: 'ยืนยันล้างประวัติเบิกของใช้ทั้งหมด',
+        description: `ต้องการลบประวัติเบิกรายการซื้อของใช้ทั้งหมด (${supplies.length} รายการ) เพื่อรีเซ็ตใหม่ใช่หรือไม่?`,
+        confirmLabel: 'ยืนยันล้างข้อมูลทั้งหมด',
+        onConfirm: async () => {
+          const count = await clearAllSupplyRequests();
+          setSupplies([]);
+          setStatusMessage(`ล้างประวัติเบิกของใช้แล้ว ${count} รายการ`);
+        },
+      });
+    } else if (reportCategory === 'health') {
+      setConfirmAction({
+        title: 'ยืนยันล้างประวัติข้อมูลสุขภาพทั้งหมด',
+        description: `ต้องการลบประวัติข้อมูลสุขภาพประจำเดือนทั้งหมด (${healths.length} รายการ) เพื่อรีเซ็ตใหม่ใช่หรือไม่?`,
+        confirmLabel: 'ยืนยันล้างข้อมูลทั้งหมด',
+        onConfirm: async () => {
+          const count = await clearAllHealthLogs();
+          setHealths([]);
+          setStatusMessage(`ล้างข้อมูลสุขภาพแล้ว ${count} รายการ`);
+        },
+      });
+    } else if (reportCategory === 'attendance') {
+      setConfirmAction({
+        title: 'ยืนยันล้างประวัติเข้า-ออกงานทั้งหมด',
+        description: `ต้องการลบประวัติการลงเวลาเข้า-ออกงานทั้งหมด (${attendances.length} รายการ) เพื่อรีเซ็ตใหม่ใช่หรือไม่?`,
+        confirmLabel: 'ยืนยันล้างข้อมูลทั้งหมด',
+        onConfirm: async () => {
+          const count = await clearAllStaffAttendance();
+          setAttendances([]);
+          setStatusMessage(`ล้างประวัติเข้า-ออกงานแล้ว ${count} รายการ`);
+        },
+      });
+    } else if (reportCategory === 'leave') {
+      setConfirmAction({
+        title: 'ยืนยันล้างประวัติวันลาและบทลงโทษทั้งหมด',
+        description: `ต้องการลบประวัติแจ้งลางาน แลกกะ และบทลงโทษเข้าสายทั้งหมด (${leaves.length} รายการ) เพื่อรีเซ็ตโควตาวันลาใหม่ใช่หรือไม่?`,
+        confirmLabel: 'ยืนยันล้างข้อมูลทั้งหมด',
+        onConfirm: async () => {
+          const count = await clearAllStaffLeaves(leaves, user.pin);
+          setLeaves([]);
+          setStatusMessage(`ล้างประวัติวันลาและบทลงโทษแล้ว ${count} รายการ`);
+        },
+      });
+    }
+  };
+
+  const requestResetAllModulesData = () => {
+    setConfirmAction({
+      title: 'ยืนยันรีเซ็ตข้อมูลประวัติทุกหมวดทั้งหมด',
+      description:
+        'คำเตือน: ระบบจะลบข้อมูลประวัติจากทั้ง 5 หมวด (เช็กอินตื่นเช้า, เบิกของใช้, สุขภาพ, เข้า-ออกงาน, แจ้งลางานและบทลงโทษเข้าสาย) ออกจากฐานข้อมูลเพื่อเริ่มต้นใหม่ทั้งหมด ยืนยันดำเนินการต่อหรือไม่?',
+      confirmLabel: 'ยืนยันรีเซ็ตข้อมูลทุกหมวด',
+      onConfirm: async () => {
+        await Promise.all([
+          clearAllMorningCheckins(),
+          clearAllSupplyRequests(),
+          clearAllHealthLogs(),
+          clearAllStaffAttendance(),
+          clearAllStaffLeaves(leaves, user.pin),
+        ]);
+        setWakeups([]);
+        setSupplies([]);
+        setHealths([]);
+        setAttendances([]);
+        setLeaves([]);
+        setStatusMessage('รีเซ็ตประวัติข้อมูลทุกหมวดทั้ง 5 ระบบเรียบร้อยแล้ว');
+      },
+    });
   };
 
   const handleSupplyStatus = async (
@@ -550,6 +771,9 @@ export function SettingsPage({
   };
 
   const getLeaveTypeLabel = (row: StaffLeaveRecord) => {
+    if (isAutoLateDeductionLeave(row)) {
+      return 'มาสายเกิน 30 นาที (ตัดวันลา 1 วัน)';
+    }
     if (row.requestType === 'swap' || row.leaveType === 'swap') {
       return `แลกกะ (${row.swapWithName || '-'})`;
     }
@@ -1399,6 +1623,24 @@ export function SettingsPage({
                 <Download className="w-3.5 h-3.5" />
                 <span>ดาวน์โหลด CSV / Excel</span>
               </button>
+              {reportCategory !== 'directory' && (
+                <button
+                  type="button"
+                  onClick={requestResetCurrentCategory}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold flex items-center gap-1.5 hover:bg-[#FAD6DC]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>ล้างข้อมูลหมวดนี้</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={requestResetAllModulesData}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#C93B4D] text-white text-xs font-bold flex items-center gap-1.5 hover:bg-[#AC2F3F]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>รีเซ็ตข้อมูลทุกหมวด</span>
+              </button>
             </div>
           </div>
 
@@ -1418,12 +1660,13 @@ export function SettingsPage({
                       <th className="p-3 font-bold">วันที่เช็กอิน</th>
                       <th className="p-3 font-bold">เวลาบันทึก</th>
                       <th className="p-3 font-bold">หมายเหตุ</th>
+                      <th className="p-3 font-bold text-right">จัดการ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F2E4D8]">
                     {wakeups.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="p-6 text-center text-[#7C5C4C]">
+                        <td colSpan={6} className="p-6 text-center text-[#7C5C4C]">
                           ยังไม่มีข้อมูลเช็กอินตื่นเช้า
                         </td>
                       </tr>
@@ -1459,6 +1702,16 @@ export function SettingsPage({
                             {formatThaiDateTime(row.createdAt)}
                           </td>
                           <td className="p-3 text-[#7C5C4C]">{row.note || '-'}</td>
+                          <td className="p-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => requestDeleteWakeupRow(row)}
+                              className="px-2.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>ลบ</span>
+                            </button>
+                          </td>
                         </tr>
                       ))
                     )}
@@ -1478,12 +1731,13 @@ export function SettingsPage({
                       <th className="p-3 font-bold">รูป/ใบเสร็จ</th>
                       <th className="p-3 font-bold">สถานะ</th>
                       <th className="p-3 font-bold">เวลา</th>
+                      <th className="p-3 font-bold text-right">จัดการ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F2E4D8]">
                     {supplies.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="p-6 text-center text-[#7C5C4C]">
+                        <td colSpan={8} className="p-6 text-center text-[#7C5C4C]">
                           ยังไม่มีรายการเบิกซื้อของใช้
                         </td>
                       </tr>
@@ -1534,44 +1788,36 @@ export function SettingsPage({
                             )}
                           </td>
                           <td className="p-3">
-                            {isManager ? (
-                              <span
-                                className={`inline-block rounded-xl border px-2.5 py-1 text-xs font-bold ${
-                                  row.status === 'purchased'
-                                    ? 'bg-[#D8F2E8] border-[#62B59E] text-[#1E6B53]'
-                                    : row.status === 'approved'
-                                    ? 'bg-[#DBEEFC] border-[#A9D4F5] text-[#2E6FA3]'
-                                    : 'bg-[#FFF0E0] border-[#F6B26B] text-[#B85000]'
-                                }`}
-                              >
-                                {row.status === 'purchased'
-                                  ? 'ซื้อเรียบร้อย'
-                                  : row.status === 'approved'
-                                  ? 'อนุมัติแล้ว'
-                                  : 'รอดำเนินการ'}
-                              </span>
-                            ) : (
-                              <select
-                                value={row.status}
-                                onChange={(e) =>
-                                  handleSupplyStatus(
-                                    row.id,
-                                    e.target.value as
-                                      | 'pending'
-                                      | 'approved'
-                                      | 'purchased'
-                                  )
-                                }
-                                className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20]"
-                              >
-                                <option value="pending">รอดำเนินการ</option>
-                                <option value="approved">อนุมัติแล้ว</option>
-                                <option value="purchased">ซื้อเรียบร้อย</option>
-                              </select>
-                            )}
+                            <select
+                              value={row.status}
+                              onChange={(e) =>
+                                handleSupplyStatus(
+                                  row.id,
+                                  e.target.value as
+                                    | 'pending'
+                                    | 'approved'
+                                    | 'purchased'
+                                )
+                              }
+                              className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20]"
+                            >
+                              <option value="pending">รอดำเนินการ</option>
+                              <option value="approved">อนุมัติแล้ว</option>
+                              <option value="purchased">ซื้อเรียบร้อย</option>
+                            </select>
                           </td>
                           <td className="p-3 tabular-nums text-[#7C5C4C]">
                             {formatThaiDateTime(row.createdAt)}
+                          </td>
+                          <td className="p-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => requestDeleteSupplyRow(row)}
+                              className="px-2.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>ลบ</span>
+                            </button>
                           </td>
                         </tr>
                       ))
@@ -1594,12 +1840,13 @@ export function SettingsPage({
                       <th className="p-3 font-bold">สุขภาพ/อาการ</th>
                       <th className="p-3 font-bold">รูป</th>
                       <th className="p-3 font-bold">หมายเหตุ</th>
+                      <th className="p-3 font-bold text-right">จัดการ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F2E4D8]">
                     {healths.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="p-6 text-center text-[#7C5C4C]">
+                        <td colSpan={10} className="p-6 text-center text-[#7C5C4C]">
                           ยังไม่มีข้อมูลสุขภาพประจำเดือน
                         </td>
                       </tr>
@@ -1658,6 +1905,16 @@ export function SettingsPage({
                             <td className="p-3 text-[#7C5C4C]">
                               {row.note || '-'}
                             </td>
+                            <td className="p-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => requestDeleteHealthRow(row)}
+                                className="px-2.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>ลบ</span>
+                              </button>
+                            </td>
                           </tr>
                         );
                       })
@@ -1676,12 +1933,13 @@ export function SettingsPage({
                       <th className="p-3 font-bold">ประเภท</th>
                       <th className="p-3 font-bold">หมายเหตุ</th>
                       <th className="p-3 font-bold">เวลาบันทึก</th>
+                      <th className="p-3 font-bold text-right">จัดการ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F2E4D8]">
                     {attendances.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="p-6 text-center text-[#7C5C4C]">
+                        <td colSpan={6} className="p-6 text-center text-[#7C5C4C]">
                           ยังไม่มีข้อมูลเข้า-ออกงาน
                         </td>
                       </tr>
@@ -1722,6 +1980,16 @@ export function SettingsPage({
                           <td className="p-3 tabular-nums text-[#7C5C4C]">
                             {formatThaiDateTime(row.createdAt)}
                           </td>
+                          <td className="p-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => requestDeleteAttendanceRow(row)}
+                              className="px-2.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>ลบ</span>
+                            </button>
+                          </td>
                         </tr>
                       ))
                     )}
@@ -1740,22 +2008,30 @@ export function SettingsPage({
                       <th className="p-3 font-bold">เหตุผล / เอกสาร</th>
                       <th className="p-3 font-bold">สถานะ</th>
                       <th className="p-3 font-bold">เวลาส่ง</th>
+                      <th className="p-3 font-bold text-right">จัดการ / ลบบทลงโทษ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F2E4D8]">
                     {leaves.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="p-6 text-center text-[#7C5C4C]">
+                        <td colSpan={7} className="p-6 text-center text-[#7C5C4C]">
                           ยังไม่มีรายการแจ้งลางานหรือขอแลกกะ
                         </td>
                       </tr>
                     ) : (
-                      leaves.map((row) => (
+                      leaves.map((row) => {
+                        const isAutoLate = isAutoLateDeductionLeave(row);
+                        return (
                         <tr key={row.id} className="hover:bg-[#FFFDF9]">
                           <td className="p-3 font-bold text-[#4A2E20]">
                             {row.nickname}
                           </td>
-                          <td className="p-3 font-semibold text-[#287863]">
+                          <td
+                            className={`p-3 font-semibold ${
+                              isAutoLate ? 'text-[#8F2835]' : 'text-[#287863]'
+                            }`}
+                          >
+                            {isAutoLate ? '⏱️ ' : ''}
                             {getLeaveTypeLabel(row)}
                           </td>
                           <td className="p-3 tabular-nums text-[#7C5C4C]">
@@ -1823,8 +2099,23 @@ export function SettingsPage({
                           <td className="p-3 tabular-nums text-[#7C5C4C]">
                             {formatThaiDateTime(row.createdAt)}
                           </td>
+                          <td className="p-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => requestDeleteLeaveRow(row)}
+                              className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                                isAutoLate
+                                  ? 'bg-[#FEF6E0] border-[#F0D395] text-[#9A4300] hover:bg-[#FCEBBF]'
+                                  : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]'
+                              }`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{isAutoLate ? 'เคลียร์สาย' : 'ลบ'}</span>
+                            </button>
+                          </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1922,6 +2213,14 @@ export function SettingsPage({
           </div>
         </div>
       )}
+      <ConfirmActionModal
+        action={confirmAction}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmAction(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </main>
   );
 }

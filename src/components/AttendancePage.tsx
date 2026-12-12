@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarClock,
   Car,
   Clock,
@@ -7,14 +8,20 @@ import {
   LogIn,
   LogOut,
   Moon,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
+  Trash2,
   Unlock,
   Zap,
 } from 'lucide-react';
 import {
   DEFAULT_DRIVER_STATUS,
   DEFAULT_ROSTER_MODE,
+  clearAllStaffAttendance,
+  deleteStaffAttendance,
+  deleteStaffLeaveRecord,
+  recordAutoLateLeaveDeduction,
   saveRosterMode,
   startDriverSession,
   stopDriverSession,
@@ -33,6 +40,7 @@ import {
   RosterModeConfig,
   StaffAttendanceRecord,
   StaffLeaveRecord,
+  isManagerUser,
 } from '../types';
 import {
   formatThaiDateTime,
@@ -40,15 +48,23 @@ import {
   stampDiagonalWatermark,
 } from '../utils/imageCompress';
 import {
+  ANNUAL_LEAVE_QUOTA,
   computeRosterForDate,
+  countLeaveDaysUsedInYear,
+  evaluateLateStaffForDate,
   formatStaffList,
   getPersonalDutyForDate,
+  getShiftDeadlineMsForDate,
   getStaffDisplayName,
+  isAutoLateDeductionLeave,
+  isDateInLeaveRange,
+  resolveLeaveStaffKey,
   resolveStaffKey,
 } from '../utils/rosterSchedule';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { CameraCapture } from './CameraCapture';
 import { ChangePinButton } from './ChangePinModal';
+import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
 
 interface AttendancePageProps {
   user: BarnhemUser;
@@ -95,6 +111,8 @@ export function AttendancePage({
 }: AttendancePageProps) {
   const staffKey = useMemo(() => resolveStaffKey(user), [user]);
   const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
+  const isManager = !isMasterAdmin && isManagerUser(user);
+  const canManage = isMasterAdmin || isManager;
   const isKookOrKik = staffKey === 'kook' || staffKey === 'kik';
   const isKedOrAke = staffKey === 'ked' || staffKey === 'ake';
 
@@ -104,6 +122,9 @@ export function AttendancePage({
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [manageStatusMsg, setManageStatusMsg] = useState('');
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const [rosterMode, setRosterMode] =
     useState<RosterModeConfig>(DEFAULT_ROSTER_MODE);
@@ -120,8 +141,11 @@ export function AttendancePage({
   const [otStepMode, setOtStepMode] = useState<'start' | 'stop'>('start');
 
   const [loadingRoster, setLoadingRoster] = useState(true);
+  const [subscriptionsReady, setSubscriptionsReady] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [adminTestUnlock, setAdminTestUnlock] = useState(false);
+  const [autoLateSyncError, setAutoLateSyncError] = useState('');
+  const processedLateKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -136,10 +160,14 @@ export function AttendancePage({
 
   useEffect(() => {
     setLoadingRoster(true);
-    let readyCount = 0;
-    const markReady = () => {
-      readyCount += 1;
-      if (readyCount >= 2) setLoadingRoster(false);
+    setSubscriptionsReady(false);
+    const readyFlags = { mode: false, leaves: false, att: false };
+    const markReady = (key: 'mode' | 'leaves' | 'att') => {
+      readyFlags[key] = true;
+      if (readyFlags.mode && readyFlags.leaves && readyFlags.att) {
+        setLoadingRoster(false);
+        setSubscriptionsReady(true);
+      }
     };
     const handleSubErr = (err: Error) => {
       setErrorMsg(err.message || 'ไม่สามารถโหลดข้อมูลตารางเวรได้');
@@ -148,20 +176,24 @@ export function AttendancePage({
 
     const unsubMode = subscribeRosterMode((mode) => {
       setRosterMode(mode);
-      markReady();
+      markReady('mode');
     }, handleSubErr);
     const unsubLeaves = subscribeAllStaffLeaves(
       100,
       (leaves) => {
         setAllLeaves(leaves);
-        markReady();
+        markReady('leaves');
       },
       handleSubErr
     );
     const unsubAtt = subscribeStaffAttendanceHistory(
       120,
-      (att) => setHistory(att),
-      handleSubErr
+      (att) => {
+        setHistory(att);
+        markReady('att');
+      },
+      handleSubErr,
+      !isMasterAdmin
     );
     const unsubDriver = subscribeDriverStatus(
       (dStatus) => setDriverStatus(dStatus),
@@ -230,7 +262,10 @@ export function AttendancePage({
 
   const activeClockInMs = useMemo(() => {
     const todayRecords = myRecords
-      .map((r) => ({ r, ms: getRecordTimestampMs(r.createdAt) }))
+      .map((r) => ({
+        r,
+        ms: r.createdAt === null ? nowMs : getRecordTimestampMs(r.createdAt),
+      }))
       .filter((x) => x.ms > 0 && getLocalDateKey(x.ms) === todayStr)
       .sort((a, b) => b.ms - a.ms);
 
@@ -244,7 +279,120 @@ export function AttendancePage({
       return latestShiftBoundary.ms;
     }
     return null;
-  }, [myRecords, todayStr]);
+  }, [myRecords, todayStr, nowMs]);
+
+  const hasClockedInAnyToday = useMemo(() => {
+    return myRecords.some((r) => {
+      if (
+        r.actionType !== 'clock_in' &&
+        r.actionType !== 'clock_out' &&
+        r.actionType !== 'emergency_leave'
+      ) {
+        return false;
+      }
+      const ms =
+        r.createdAt === null ? nowMs : getRecordTimestampMs(r.createdAt);
+      if (!ms) return false;
+      return getLocalDateKey(ms) === todayStr;
+    });
+  }, [myRecords, todayStr, nowMs]);
+
+  const lateCheckBucket = Math.floor(nowMs / 15000);
+
+  useEffect(() => {
+    if (!subscriptionsReady) return;
+    const currentNow = Date.now();
+    const lateList = evaluateLateStaffForDate({
+      dateStr: todayStr,
+      nowMs: currentNow,
+      rosterMode,
+      allLeaves,
+      attendanceRecords: history,
+    });
+    if (lateList.length === 0) return;
+
+    for (const lateItem of lateList) {
+      const dedupKey = `${lateItem.staffKey}_${todayStr}`;
+      if (processedLateKeysRef.current.has(dedupKey)) continue;
+      processedLateKeysRef.current.add(dedupKey);
+      void recordAutoLateLeaveDeduction({
+        staffKey: lateItem.staffKey,
+        nickname: lateItem.nickname,
+        dateStr: todayStr,
+        shiftCode: lateItem.shiftCode,
+        startTimeStr: lateItem.startLabel,
+        deadlineTimeStr: lateItem.deadlineLabel,
+      }).then((res) => {
+        if (res.error) {
+          setAutoLateSyncError(res.error);
+        } else {
+          setAutoLateSyncError('');
+        }
+      });
+    }
+  }, [
+    subscriptionsReady,
+    todayStr,
+    lateCheckBucket,
+    rosterMode,
+    allLeaves,
+    history,
+  ]);
+
+  const ownShiftTiming = useMemo(() => {
+    if (!personalDuty || personalDuty.shiftCode === 'OFF') return null;
+    return getShiftDeadlineMsForDate(todayStr, personalDuty.shiftCode, rosterMode);
+  }, [personalDuty, todayStr, rosterMode]);
+
+  const ownAutoLateTodayDoc = useMemo(() => {
+    if (!staffKey) return undefined;
+    return allLeaves.find(
+      (lv) => lv.id === `late_${staffKey}_${todayStr}` && lv.status !== 'rejected'
+    );
+  }, [allLeaves, staffKey, todayStr]);
+
+  const hasOwnPlannedLeaveToday = useMemo(() => {
+    if (!staffKey) return false;
+    return allLeaves.some(
+      (lv) =>
+        (lv.status === 'submitted' || lv.status === 'approved') &&
+        !isAutoLateDeductionLeave(lv) &&
+        resolveLeaveStaffKey(lv) === staffKey &&
+        isDateInLeaveRange(todayStr, lv)
+    );
+  }, [allLeaves, staffKey, todayStr]);
+
+  const isConfirmedAutoLateToday = Boolean(ownAutoLateTodayDoc);
+
+  const isPast30MinDeadlineNoCheckin = useMemo(() => {
+    if (isConfirmedAutoLateToday) return false;
+    if (!subscriptionsReady || !ownShiftTiming) return false;
+    if (hasClockedInAnyToday || hasOwnPlannedLeaveToday) return false;
+    return nowMs > ownShiftTiming.deadlineMs;
+  }, [
+    isConfirmedAutoLateToday,
+    subscriptionsReady,
+    ownShiftTiming,
+    hasClockedInAnyToday,
+    hasOwnPlannedLeaveToday,
+    nowMs,
+  ]);
+
+  const myQuotaUsed = useMemo(() => {
+    if (!staffKey) return 0;
+    return countLeaveDaysUsedInYear(allLeaves, staffKey, currentYear);
+  }, [allLeaves, staffKey, currentYear]);
+
+  const myQuotaRemaining = Math.max(0, ANNUAL_LEAVE_QUOTA - myQuotaUsed);
+
+  const todayAutoLateList = useMemo(() => {
+    return allLeaves.filter(
+      (lv) =>
+        lv.leaveDate === todayStr &&
+        lv.status !== 'rejected' &&
+        isAutoLateDeductionLeave(lv)
+    );
+  }, [allLeaves, todayStr]);
 
   const elapsedSinceClockInMs = activeClockInMs
     ? Math.max(0, nowMs - activeClockInMs)
@@ -458,6 +606,71 @@ export function AttendancePage({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const runConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    setErrorMsg('');
+    try {
+      await confirmAction.onConfirm();
+      setConfirmAction(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถลบ/รีเซ็ตข้อมูลได้'
+      );
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const autoLatePenaltyRecords = useMemo(
+    () => allLeaves.filter((lv) => isAutoLateDeductionLeave(lv)),
+    [allLeaves]
+  );
+
+  const requestClearAutoLatePenalty = (lv: StaffLeaveRecord) => {
+    setConfirmAction({
+      title: 'ยืนยันเคลียร์บทลงโทษเข้าสายเกิน 30 นาที',
+      description: `ต้องการเคลียร์บทลงโทษ "มาสายเกิน 30 นาที" วันที่ ${lv.leaveDate} ของ ${lv.nickname} และคืนโควตาวันลา 1 วันใช่หรือไม่? (เหมาะสำหรับกรณีพนักงานลืมลงชื่อเข้างาน ระบบจะไม่หักซ้ำในวันนี้)`,
+      confirmLabel: 'ยืนยันเคลียร์บทลงโทษ',
+      tone: 'warning',
+      onConfirm: async () => {
+        await deleteStaffLeaveRecord(lv, user.pin);
+        setAllLeaves((prev) => prev.filter((item) => item.id !== lv.id));
+        setManageStatusMsg(
+          `เคลียร์บทลงโทษเข้าสายวันที่ ${lv.leaveDate} ของ ${lv.nickname} และคืนวันลา 1 วันแล้ว`
+        );
+      },
+    });
+  };
+
+  const requestDeleteAttendanceRecord = (rec: StaffAttendanceRecord) => {
+    setConfirmAction({
+      title: 'ยืนยันลบประวัติเข้า-ออกงาน',
+      description: `ต้องการลบรายการลงเวลาของ ${rec.nickname} (${formatThaiDateTime(
+        rec.createdAt
+      )}) ออกจากฐานข้อมูลใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบข้อมูลจริงๆ',
+      onConfirm: async () => {
+        await deleteStaffAttendance(rec.id);
+        setHistory((prev) => prev.filter((item) => item.id !== rec.id));
+        setManageStatusMsg(`ลบรายการลงเวลาของ ${rec.nickname} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestClearAllAttendance = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างประวัติเข้า-ออกงานทั้งหมด',
+      description: `ต้องการลบประวัติการลงเวลาเข้า-ออกงานทั้งหมด (${history.length} รายการ) เพื่อรีเซ็ตใหม่ทั้งหมดใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างประวัติทั้งหมด',
+      onConfirm: async () => {
+        const count = await clearAllStaffAttendance();
+        setHistory([]);
+        setManageStatusMsg(`ล้างประวัติเข้า-ออกงานแล้ว ${count} รายการ`);
+      },
+    });
   };
 
   const availableActions: {
@@ -678,10 +891,83 @@ export function AttendancePage({
                   {personalDuty && (
                     <div className="text-xs text-[#5C3A21] space-y-0.5">
                       <p>• {personalDuty.nightWatchText}</p>
+                      {ownShiftTiming && !hasOwnPlannedLeaveToday && (
+                        <p>
+                          • เข้ากะเวลา {ownShiftTiming.startLabel} น. (เช็คอินได้ไม่เกิน{' '}
+                          <span className="font-bold text-[#287863]">
+                            {ownShiftTiming.deadlineLabel} น.
+                          </span>
+                          )
+                        </p>
+                      )}
+                      {staffKey && (
+                        <p className="tabular-nums">
+                          • วันลาคงเหลือปีนี้:{' '}
+                          <span className="font-bold text-[#287863]">
+                            {myQuotaRemaining}/{ANNUAL_LEAVE_QUOTA} วัน
+                          </span>{' '}
+                          (ใช้ไป {myQuotaUsed} วัน)
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>
               </div>
+
+              {isConfirmedAutoLateToday && (
+                <div className="rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] px-3 py-2.5 flex items-start gap-2 text-xs text-[#8F2835]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">
+                      มาสายเกิน 30 นาทีแล้วยังไม่ได้เช็คอินเข้างาน
+                      {ownShiftTiming
+                        ? ` (เกิน ${ownShiftTiming.deadlineLabel} น.)`
+                        : ''}
+                    </p>
+                    <p className="mt-0.5">
+                      ระบบได้บันทึกตัดวันลาทันที 1 วันอัตโนมัติลงฐานข้อมูลเรียบร้อยแล้ว (ผู้จัดการสามารถตรวจดูได้ในหน้าวันลา)
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {isPast30MinDeadlineNoCheckin && ownShiftTiming && (
+                <div className="rounded-xl bg-[#FFF0E0] border border-[#F6B26B] px-3 py-2.5 flex items-start gap-2 text-xs text-[#9A4300]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">
+                      เลยกำหนดเช็คอิน 30 นาทีแล้ว (เกิน {ownShiftTiming.deadlineLabel} น.)
+                    </p>
+                    <p className="mt-0.5">
+                      {autoLateSyncError
+                        ? `ไม่สามารถบันทึกตัดวันลาอัตโนมัติลง Firestore ได้: ${autoLateSyncError}`
+                        : 'กำลังบันทึกตัดวันลาอัตโนมัติ 1 วันลงฐานข้อมูล...'}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {!isConfirmedAutoLateToday &&
+                !isPast30MinDeadlineNoCheckin &&
+                ownShiftTiming &&
+                !hasClockedInAnyToday &&
+                !hasOwnPlannedLeaveToday && (
+                  <div className="rounded-xl bg-[#FFF6E5] border border-[#EFC780] px-3 py-2 text-[11px] font-semibold text-[#8A5300]">
+                    ⏱️ สำหรับใครที่มาสายเกิน 30 นาที (หลัง {ownShiftTiming.deadlineLabel} น.) แล้วยังไม่ได้เช็คอินเข้างาน ระบบจะตัดวันลาทันที 1 วันอัตโนมัติ
+                    {nowMs <= ownShiftTiming.deadlineMs && (
+                      <span className="ml-1.5 font-bold tabular-nums text-[#B85000]">
+                        (เหลือเวลา {formatCountdown(ownShiftTiming.deadlineMs - nowMs)})
+                      </span>
+                    )}
+                  </div>
+                )}
+
+              {todayAutoLateList.length > 0 && (
+                <div className="rounded-xl bg-[#FFF0E0] border border-[#F6B26B] px-3 py-2 text-[11px] text-[#9A4300]">
+                  <span className="font-bold">รายการตัดวันลาอัตโนมัติวันนี้ (มาสายเกิน 30 นาที): </span>
+                  {todayAutoLateList.map((lv) => lv.nickname).join(', ')}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-[#B6E4D4]/70 text-[11px] text-[#5C3A21]">
                 {effectiveRoster.shiftA.length > 0 && (
@@ -735,6 +1021,10 @@ export function AttendancePage({
                   </div>
                 </div>
               </div>
+
+              <p className="text-[11px] text-[#7C5C4C]">
+                * กฎการเข้างาน: สำหรับใครที่มาสายเกิน 30 นาที แล้วยังไม่ได้เช็คอินเข้างาน ระบบจะตัดวันลาทันที 1 วันอัตโนมัติ
+              </p>
             </>
           )}
         </section>
@@ -919,7 +1209,7 @@ export function AttendancePage({
             >
               {actionType === 'emergency_leave'
                 ? 'เหตุผลการลาด่วนฉุกเฉิน (บังคับกรอก) *'
-                : 'หมายเหตุ (เช่น เส้นทางขับรถ OT / รายละเอียดกะ)'}
+                : 'หมายเหตุ รายละเอียดกะ'}
             </label>
             <input
               id="att-note"
@@ -931,7 +1221,7 @@ export function AttendancePage({
               placeholder={
                 actionType === 'emergency_leave'
                   ? 'ระบุเหตุผลจำเป็นเร่งด่วน...'
-                  : 'เช่น ส่งน้องไปโรงเรียน / รับส่งคลินิก / เวรไนท์วอช'
+                  : 'ระบุรายละเอียดกะหรือหมายเหตุ (ถ้ามี)'
               }
               className="w-full min-h-[48px] rounded-2xl bg-[#F6FCF9] border-2 border-[#C1E8DA] px-4 py-2.5 text-sm text-[#5C3A21] placeholder:text-[#8DA79D] focus:outline-none focus:border-[#3B947C]"
             />
@@ -988,7 +1278,128 @@ export function AttendancePage({
             </div>
           </div>
         )}
+
+        {canManage && (
+          <section className="pt-5 border-t-2 border-[#D5EFE5] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-[#5C3A21]">
+                  🛡️ จัดการประวัติเข้า-ออกงาน &amp; เคลียร์บทลงโทษเข้าสาย
+                </h2>
+                <p className="text-[11px] text-[#7C5C4C]">
+                  ผู้จัดการสามารถลบประวัติลงเวลาหรือเคลียร์บทลงโทษเข้าสายเกิน 30 นาทีให้พนักงานได้
+                </p>
+              </div>
+              {history.length > 0 && (
+                <button
+                  type="button"
+                  onClick={requestClearAllAttendance}
+                  className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>ล้างประวัติเข้า-ออกงานทั้งหมด</span>
+                </button>
+              )}
+            </div>
+
+            {manageStatusMsg && (
+              <BearAlertBox variant="success">
+                <p className="font-semibold text-xs">{manageStatusMsg}</p>
+              </BearAlertBox>
+            )}
+
+            {autoLatePenaltyRecords.length > 0 && (
+              <div className="rounded-2xl bg-[#FEF6E0] border border-[#F0D395] p-3.5 space-y-2">
+                <div className="text-xs font-bold text-[#9A4300]">
+                  ⏱️ บทลงโทษเข้าสายเกิน 30 นาทีในระบบ ({autoLatePenaltyRecords.length} รายการ)
+                </div>
+                <div className="space-y-1.5">
+                  {autoLatePenaltyRecords.slice(0, 10).map((lv) => (
+                    <div
+                      key={lv.id}
+                      className="rounded-xl bg-white border border-[#F0D395] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-bold text-[#5C3A21]">
+                          {lv.nickname} · วันที่ {lv.leaveDate}
+                        </span>
+                        <p className="text-[11px] text-[#7C5C4C]">{lv.reason}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => requestClearAutoLatePenalty(lv)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>เคลียร์บทลงโทษ (คืนวันลา)</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {history.length === 0 ? (
+              <p className="text-xs text-[#7C5C4C] text-center py-3 bg-[#EEF9F4] rounded-2xl border border-[#C1E8DA]">
+                ยังไม่มีประวัติการลงเวลาเข้า-ออกงานในระบบ
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                {history.slice(0, 20).map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="flex items-center gap-2.5 rounded-xl bg-[#EEF9F4] border border-[#C1E8DA] p-2.5 text-xs"
+                  >
+                    {rec.photoDataUrl && (
+                      <img
+                        src={rec.photoDataUrl}
+                        alt={rec.nickname}
+                        className="w-10 h-10 rounded-lg object-cover border border-[#B6E4D4] shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-[#5C3A21] truncate">
+                        {rec.nickname} ·{' '}
+                        {rec.actionType === 'clock_in'
+                          ? 'เข้างาน'
+                          : rec.actionType === 'clock_out'
+                          ? 'ออกงาน'
+                          : rec.actionType === 'night_watch'
+                          ? 'ไนท์วอช'
+                          : rec.actionType === 'emergency_leave'
+                          ? 'ลาด่วน'
+                          : 'ขับรถ OT'}
+                      </div>
+                      <div className="text-[11px] text-[#7C5C4C] truncate">
+                        {formatThaiDateTime(rec.createdAt)}
+                        {rec.note ? ` · ${rec.note}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => requestDeleteAttendanceRecord(rec)}
+                      aria-label="ลบประวัติเข้า-ออกงาน"
+                      className="px-2 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-[11px] font-bold inline-flex items-center gap-1 shrink-0 hover:bg-[#FAD6DC]"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>ลบ</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
       </div>
+
+      <ConfirmActionModal
+        action={confirmAction}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmAction(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </main>
   );
 }

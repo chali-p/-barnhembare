@@ -272,6 +272,7 @@ export default function App() {
           isLineDeepLink={isLineDeepLink}
           isHome={currentPage === 'home'}
           onBackHome={() => navigateTo('home', false)}
+          onOpenOverview={() => navigateTo('settings', false)}
         />
 
         <div className="flex-1">{renderPage()}</div>

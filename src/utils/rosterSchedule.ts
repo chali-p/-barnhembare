@@ -3,6 +3,7 @@ import {
   CORE_STAFF_MEMBERS,
   CoreStaffKey,
   RosterModeConfig,
+  StaffAttendanceRecord,
   StaffLeaveRecord,
 } from '../types';
 
@@ -55,7 +56,7 @@ export const NORMAL_WEEKLY_ROSTER: Record<number, RawDaySchedule> = {
     shiftA: ['kook'],
     shiftC: ['ake'],
     shiftD: ['ked'],
-    off: ['kik'],
+    off: [],
     nightWatch: 'ake',
     driverMorning: ['kook'],
     driverEvening: ['kik'],
@@ -65,7 +66,7 @@ export const NORMAL_WEEKLY_ROSTER: Record<number, RawDaySchedule> = {
     shiftA: ['ake'],
     shiftC: ['ked'],
     shiftD: ['kook'],
-    off: ['kik'],
+    off: [],
     nightWatch: 'ked',
     driverMorning: [],
     driverEvening: ['kook', 'kik'],
@@ -75,7 +76,7 @@ export const NORMAL_WEEKLY_ROSTER: Record<number, RawDaySchedule> = {
     shiftA: ['ked'],
     shiftC: ['ake'],
     shiftD: ['kook'],
-    off: ['kik'],
+    off: [],
     nightWatch: 'kik',
     driverMorning: [],
     driverEvening: ['kook', 'kik'],
@@ -369,6 +370,27 @@ export const SUBSTITUTION_ROSTERS: Record<
   },
 };
 
+const STAFF_NICKNAME_ALIASES: Record<CoreStaffKey, string[]> = {
+  kook: ['พี่กุ๊ก', 'กุ๊ก', 'kook'],
+  kik: ['พี่กิ๊ก', 'กิ๊ก', 'kik'],
+  ked: ['พี่เกด', 'เกด', 'ked'],
+  ake: ['พี่เอก', 'เอก', 'ake'],
+};
+
+function matchStaffKeyByName(rawName?: string | null): CoreStaffKey | null {
+  const clean = (rawName || '').trim().toLowerCase();
+  if (!clean) return null;
+  for (const [key, aliases] of Object.entries(STAFF_NICKNAME_ALIASES) as [
+    CoreStaffKey,
+    string[],
+  ][]) {
+    if (aliases.some((alias) => alias.toLowerCase() === clean)) {
+      return key;
+    }
+  }
+  return null;
+}
+
 export function resolveStaffKey(
   user?: Pick<BarnhemUser, 'staffKey' | 'nickname' | 'pin'> | null
 ): CoreStaffKey | null {
@@ -381,14 +403,14 @@ export function resolveStaffKey(
   ) {
     return user.staffKey;
   }
-  const byNick = CORE_STAFF_MEMBERS.find((m) => m.nickname === user.nickname);
-  if (byNick) return byNick.staffKey;
+  const byAlias = matchStaffKeyByName(user.nickname);
+  if (byAlias) return byAlias;
   const byPin = CORE_STAFF_MEMBERS.find((m) => m.defaultPin === user.pin);
   return byPin ? byPin.staffKey : null;
 }
 
 export function resolveLeaveStaffKey(
-  leave: Pick<StaffLeaveRecord, 'staffKey' | 'nickname'>
+  leave: Pick<StaffLeaveRecord, 'staffKey' | 'nickname' | 'userId'>
 ): CoreStaffKey | null {
   if (
     leave.staffKey === 'kook' ||
@@ -398,10 +420,10 @@ export function resolveLeaveStaffKey(
   ) {
     return leave.staffKey;
   }
-  return (
-    CORE_STAFF_MEMBERS.find((m) => m.nickname === leave.nickname)?.staffKey ||
-    null
-  );
+  const byAlias = matchStaffKeyByName(leave.nickname);
+  if (byAlias) return byAlias;
+  const byPin = CORE_STAFF_MEMBERS.find((m) => m.defaultPin === leave.userId);
+  return byPin ? byPin.staffKey : null;
 }
 
 export function getStaffDisplayName(key: CoreStaffKey): string {
@@ -484,7 +506,7 @@ export function isDateInLeaveRange(
 
 /**
  * Weekly fixed off-days (auto-locked without quota deduction):
- * พี่กิ๊ก (kik): Mon–Wed (1,2,3) | พี่เกด (ked): Thu (4) | พี่กุ๊ก (kook): Sat (6) | พี่เอก (ake): Sun (0)
+ * พี่กิ๊ก (kik): Fri (5) | พี่เกด (ked): Thu (4) | พี่กุ๊ก (kook): Sat (6) | พี่เอก (ake): Sun (0)
  */
 export function isWeeklyOffDay(
   staffKey: CoreStaffKey | null,
@@ -520,6 +542,9 @@ export function getSmartShiftLockForDate(params: {
   const activeOthers = params.allLeaves.filter(
     (lv) =>
       (lv.status === 'submitted' || lv.status === 'approved') &&
+      !isAutoLateDeductionLeave(lv) &&
+      lv.requestType !== 'swap' &&
+      lv.leaveType !== 'swap' &&
       isDateInLeaveRange(params.dateStr, lv)
   );
 
@@ -561,8 +586,20 @@ export function countLeaveDaysUsedInYear(
   const uniqueDates = new Set<string>();
   const yearPrefix = `${year}-`;
   for (const lv of leaves) {
-    if (lv.status !== 'submitted' && lv.status !== 'approved') continue;
-    if (lv.leaveType === 'ot_holiday' || lv.leaveType === 'swap') continue;
+    if (
+      lv.status !== 'submitted' &&
+      lv.status !== 'approved' &&
+      lv.status !== 'acknowledged'
+    ) {
+      continue;
+    }
+    if (
+      lv.leaveType === 'ot_holiday' ||
+      lv.leaveType === 'swap' ||
+      lv.requestType === 'swap'
+    ) {
+      continue;
+    }
     const lvKey = resolveLeaveStaffKey(lv);
     if (lvKey !== staffKey) continue;
     for (const d of getLeaveDatesList(lv)) {
@@ -572,6 +609,81 @@ export function countLeaveDaysUsedInYear(
     }
   }
   return uniqueDates.size;
+}
+
+export function getLeaveBreakdownInYear(
+  leaves: StaffLeaveRecord[],
+  staffKey: CoreStaffKey,
+  year: number
+): {
+  totalUsed: number;
+  approvedDays: number;
+  pendingDays: number;
+  autoLateDays: number;
+} {
+  const dateStatus = new Map<
+    string,
+    { status: 'approved' | 'pending'; isAutoLate: boolean }
+  >();
+  const yearPrefix = `${year}-`;
+
+  for (const lv of leaves) {
+    if (
+      lv.status !== 'submitted' &&
+      lv.status !== 'approved' &&
+      lv.status !== 'acknowledged'
+    ) {
+      continue;
+    }
+    if (
+      lv.leaveType === 'ot_holiday' ||
+      lv.leaveType === 'swap' ||
+      lv.requestType === 'swap'
+    ) {
+      continue;
+    }
+    const lvKey = resolveLeaveStaffKey(lv);
+    if (lvKey !== staffKey) continue;
+
+    const isApproved =
+      lv.status === 'approved' || lv.status === 'acknowledged';
+    const isAutoLate = isAutoLateDeductionLeave(lv);
+
+    for (const d of getLeaveDatesList(lv)) {
+      if (!d.startsWith(yearPrefix) || isWeeklyOffDay(staffKey, d)) continue;
+      const existing = dateStatus.get(d);
+      if (!existing) {
+        dateStatus.set(d, {
+          status: isApproved ? 'approved' : 'pending',
+          isAutoLate,
+        });
+      } else {
+        dateStatus.set(d, {
+          status:
+            existing.status === 'approved' || isApproved
+              ? 'approved'
+              : 'pending',
+          isAutoLate: existing.isAutoLate || isAutoLate,
+        });
+      }
+    }
+  }
+
+  let approvedDays = 0;
+  let pendingDays = 0;
+  let autoLateDays = 0;
+  for (const item of dateStatus.values()) {
+    if (item.status === 'approved') approvedDays += 1;
+    else pendingDays += 1;
+    if (item.isAutoLate) autoLateDays += 1;
+  }
+
+  return {
+    totalUsed: dateStatus.size,
+    approvedDays,
+    pendingDays,
+    autoLateDays,
+  };
 }
 
 function swapKeysInArray(
@@ -704,6 +816,11 @@ export function getPersonalDutyForDate(
     shiftCode !== normalShiftCode &&
     shiftCode !== 'OFF';
 
+  const isWeeklyOff = roster.off.includes(staffKey);
+  if (shiftCode === 'OFF' && !isWeeklyOff) {
+    shiftLabel = 'ขับรถรับ-ส่ง / เวรประจำวัน';
+  }
+
   const absentName = roster.absentStaffKey
     ? getStaffDisplayName(roster.absentStaffKey)
     : '';
@@ -714,7 +831,9 @@ export function getPersonalDutyForDate(
   } else if (isSubstituting) {
     headline = `วันนี้คุณเข้าแทน${shiftLabel} แทน${absentName}`;
   } else if (shiftCode === 'OFF') {
-    headline = `วันนี้เป็นวันหยุดประจำสัปดาห์ของคุณ`;
+    headline = isWeeklyOff
+      ? `วันนี้เป็นวันหยุดประจำสัปดาห์ของคุณ`
+      : `วันนี้คุณปฏิบัติงานรับ-ส่ง / เวรประจำวัน (ไม่ได้ประจำกะดูแลน้อง)`;
   }
 
   const isMyNightWatch = roster.nightWatch === staffKey;
@@ -729,4 +848,222 @@ export function getPersonalDutyForDate(
     isSubstituting,
     nightWatchText,
   };
+}
+
+export const LATE_GRACE_MINUTES = 30;
+
+export function isAutoLateDeductionLeave(
+  leave: Pick<StaffLeaveRecord, 'id' | 'reason'>
+): boolean {
+  return (
+    leave.id.startsWith('late_') ||
+    (leave.reason || '').includes('ตัดวันลาอัตโนมัติ') ||
+    (leave.reason || '').includes('ตัดวันลาทันที 1 วัน')
+  );
+}
+
+export function getShiftStartTimeInfo(
+  shiftCode: 'A' | 'B' | 'C' | 'D',
+  dayOfWeek: number,
+  rosterMode: Pick<RosterModeConfig, 'schoolMode' | 'weekendSchool'>
+): { hour: number; minute: number; startLabel: string; deadlineLabel: string } {
+  const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+  let hour = 9;
+  let minute = 0;
+
+  if (shiftCode === 'A') {
+    if (rosterMode.schoolMode === 'school_holiday') {
+      hour = 7;
+      minute = 0;
+    } else {
+      hour = 5;
+      minute = 30;
+    }
+  } else if (shiftCode === 'B') {
+    if (isWeekend && rosterMode.weekendSchool) {
+      hour = 5;
+      minute = 30;
+    } else {
+      hour = 7;
+      minute = 0;
+    }
+  } else if (shiftCode === 'C') {
+    hour = 9;
+    minute = 0;
+  } else if (shiftCode === 'D') {
+    hour = 15;
+    minute = 0;
+  }
+
+  const startLabel = `${String(hour).padStart(2, '0')}:${String(minute).padStart(
+    2,
+    '0'
+  )}`;
+  const deadlineObj = new Date(2000, 0, 1, hour, minute + LATE_GRACE_MINUTES);
+  const deadlineLabel = `${String(deadlineObj.getHours()).padStart(
+    2,
+    '0'
+  )}:${String(deadlineObj.getMinutes()).padStart(2, '0')}`;
+
+  return { hour, minute, startLabel, deadlineLabel };
+}
+
+export function getShiftDeadlineMsForDate(
+  dateStr: string,
+  shiftCode: 'A' | 'B' | 'C' | 'D',
+  rosterMode: Pick<RosterModeConfig, 'schoolMode' | 'weekendSchool'>
+): {
+  startMs: number;
+  deadlineMs: number;
+  startLabel: string;
+  deadlineLabel: string;
+} {
+  const d = parseDateLocal(dateStr);
+  const info = getShiftStartTimeInfo(shiftCode, d.getDay(), rosterMode);
+  const startMs = new Date(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate(),
+    info.hour,
+    info.minute,
+    0,
+    0
+  ).getTime();
+  const deadlineMs = startMs + LATE_GRACE_MINUTES * 60 * 1000;
+  return {
+    startMs,
+    deadlineMs,
+    startLabel: info.startLabel,
+    deadlineLabel: info.deadlineLabel,
+  };
+}
+
+function getAttendanceTimestampMs(
+  createdAt: StaffAttendanceRecord['createdAt'],
+  fallbackDateStr: string
+): number {
+  if (!createdAt) {
+    // Optimistic local write before serverTimestamp resolves counts as today
+    const todayNow = formatDateStrLocal(new Date());
+    return fallbackDateStr === todayNow ? Date.now() : 0;
+  }
+  if (createdAt instanceof Date) return createdAt.getTime();
+  if (typeof createdAt === 'object' && typeof createdAt.seconds === 'number') {
+    return createdAt.seconds * 1000;
+  }
+  return 0;
+}
+
+export interface LateStaffEvaluation {
+  staffKey: CoreStaffKey;
+  nickname: string;
+  shiftCode: 'A' | 'B' | 'C' | 'D';
+  shiftLabel: string;
+  startMs: number;
+  deadlineMs: number;
+  startLabel: string;
+  deadlineLabel: string;
+  minutesLate: number;
+}
+
+export function evaluateLateStaffForDate(params: {
+  dateStr: string;
+  nowMs: number;
+  rosterMode: Pick<
+    RosterModeConfig,
+    'schoolMode' | 'weekendSchool' | 'clearedLateKeys'
+  >;
+  allLeaves: StaffLeaveRecord[];
+  attendanceRecords: StaffAttendanceRecord[];
+}): LateStaffEvaluation[] {
+  const { dateStr, nowMs, rosterMode, allLeaves, attendanceRecords } = params;
+  const clearedSet = new Set(rosterMode.clearedLateKeys || []);
+  const normalRoster = computeRosterForDate({
+    dateStr,
+    rosterMode,
+    absentStaffKey: null,
+  });
+  const effectiveRoster = computeRosterForDate({
+    dateStr,
+    rosterMode,
+    approvedLeaves: allLeaves,
+  });
+
+  const results: LateStaffEvaluation[] = [];
+
+  for (const member of CORE_STAFF_MEMBERS) {
+    const staffKey = member.staffKey;
+    if (clearedSet.has(`${staffKey}_${dateStr}`)) continue;
+    const duty = getPersonalDutyForDate(
+      staffKey,
+      effectiveRoster,
+      normalRoster
+    );
+    if (duty.shiftCode === 'OFF') continue;
+
+    const { startMs, deadlineMs, startLabel, deadlineLabel } =
+      getShiftDeadlineMsForDate(dateStr, duty.shiftCode, rosterMode);
+
+    if (nowMs <= deadlineMs) continue;
+
+    // Check if an auto-late doc already exists for this staffKey & dateStr (even if rejected/waived)
+    const lateDocId = `late_${staffKey}_${dateStr}`;
+    const hasAutoLateDoc = allLeaves.some((lv) => lv.id === lateDocId);
+    if (hasAutoLateDoc) continue;
+
+    // Check if staff already has submitted/approved leave covering dateStr
+    const hasLeaveToday = allLeaves.some(
+      (lv) =>
+        (lv.status === 'submitted' || lv.status === 'approved') &&
+        resolveLeaveStaffKey(lv) === staffKey &&
+        isDateInLeaveRange(dateStr, lv)
+    );
+    if (hasLeaveToday) continue;
+
+    // Check if staff has clocked in (or clocked out / emergency leave) on dateStr
+    const hasClockedInToday = attendanceRecords.some((rec) => {
+      if (
+        rec.actionType !== 'clock_in' &&
+        rec.actionType !== 'clock_out' &&
+        rec.actionType !== 'emergency_leave'
+      ) {
+        return false;
+      }
+      const recKey =
+        rec.staffKey === 'kook' ||
+        rec.staffKey === 'kik' ||
+        rec.staffKey === 'ked' ||
+        rec.staffKey === 'ake'
+          ? rec.staffKey
+          : resolveStaffKey({
+              staffKey: '',
+              nickname: rec.nickname,
+              pin: rec.userId,
+            });
+      if (recKey !== staffKey) return false;
+      const ms = getAttendanceTimestampMs(rec.createdAt, dateStr);
+      if (!ms) return false;
+      return formatDateStrLocal(new Date(ms)) === dateStr;
+    });
+    if (hasClockedInToday) continue;
+
+    const minutesLate = Math.max(
+      LATE_GRACE_MINUTES + 1,
+      Math.floor((nowMs - startMs) / 60000)
+    );
+
+    results.push({
+      staffKey,
+      nickname: member.nickname,
+      shiftCode: duty.shiftCode,
+      shiftLabel: duty.shiftLabel,
+      startMs,
+      deadlineMs,
+      startLabel,
+      deadlineLabel,
+      minutesLate,
+    });
+  }
+
+  return results;
 }

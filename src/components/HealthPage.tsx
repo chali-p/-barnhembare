@@ -7,13 +7,18 @@ import {
   Minus,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
 import {
+  clearAllHealthLogs,
+  deleteHealthLog,
+  fetchAllReports,
   fetchUserHealthLogs,
   submitHealthLog,
+  subscribeAllHealthLogs,
   subscribeUserHealthLogs,
 } from '../firebase';
 import {
@@ -24,6 +29,7 @@ import {
   SHOE_SIZES,
   SystemConfig,
   formatKidDisplayName,
+  isManagerUser,
 } from '../types';
 import {
   compressImageFile,
@@ -31,6 +37,7 @@ import {
   getCurrentMonthKey,
 } from '../utils/imageCompress';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
+import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
 
 interface HealthPageProps {
   user: BarnhemUser;
@@ -45,7 +52,13 @@ export function HealthPage({
   systemConfig,
   onSuccess,
 }: HealthPageProps) {
-  const [activeTab, setActiveTab] = useState<HealthTab>('form');
+  const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
+  const isManager = !isMasterAdmin && isManagerUser(user);
+  const canManage = isMasterAdmin || isManager;
+
+  const [activeTab, setActiveTab] = useState<HealthTab>(() =>
+    canManage && user.role !== 'kid' ? 'history' : 'form'
+  );
   const [weightKg, setWeightKg] = useState('');
   const [heightCm, setHeightCm] = useState('');
   const [shirtSize, setShirtSize] = useState<string>('M');
@@ -62,7 +75,10 @@ export function HealthPage({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
   const [previewPhoto, setPreviewPhoto] = useState('');
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const displayChildName =
     user.role === 'kid'
@@ -72,10 +88,12 @@ export function HealthPage({
   const loadHealthLogs = useCallback(async () => {
     setLoadingHistory(true);
     try {
-      const logs = await fetchUserHealthLogs(user.pin);
+      const logs = canManage
+        ? (await fetchAllReports(100)).healths
+        : await fetchUserHealthLogs(user.pin);
       setHistoryLogs(logs);
 
-      if (logs.length > 0) {
+      if (!canManage && logs.length > 0) {
         const currentMonth = getCurrentMonthKey();
         const priorMonthLog =
           logs.find((item) => item.monthKey !== currentMonth) || logs[0];
@@ -108,10 +126,31 @@ export function HealthPage({
     } finally {
       setLoadingHistory(false);
     }
-  }, [user.pin]);
+  }, [canManage, user.pin]);
 
   useEffect(() => {
     setLoadingHistory(true);
+    const onErr = (err: Error) => {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถโหลดข้อมูลสุขภาพย้อนหลังได้'
+      );
+      setLoadingHistory(false);
+    };
+
+    if (canManage) {
+      const unsubscribe = subscribeAllHealthLogs(
+        100,
+        (logs) => {
+          setHistoryLogs(logs);
+          setLoadingHistory(false);
+        },
+        onErr
+      );
+      return unsubscribe;
+    }
+
     const unsubscribe = subscribeUserHealthLogs(
       user.pin,
       (logs) => {
@@ -142,17 +181,10 @@ export function HealthPage({
           );
         }
       },
-      (err) => {
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : 'ไม่สามารถโหลดข้อมูลสุขภาพย้อนหลังได้'
-        );
-        setLoadingHistory(false);
-      }
+      onErr
     );
     return unsubscribe;
-  }, [user.pin]);
+  }, [canManage, user.pin]);
 
   const adjustMetric = (
     setter: React.Dispatch<React.SetStateAction<string>>,
@@ -246,6 +278,52 @@ export function HealthPage({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const runConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    setErrorMsg('');
+    try {
+      await confirmAction.onConfirm();
+      setConfirmAction(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถลบ/รีเซ็ตข้อมูลได้'
+      );
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const requestDeleteHealthLog = (row: HealthLogRecord) => {
+    const label =
+      row.role === 'kid'
+        ? formatKidDisplayName(row.nickname, row.userId)
+        : row.nickname;
+    setConfirmAction({
+      title: 'ยืนยันลบข้อมูลสุขภาพ',
+      description: `ต้องการลบข้อมูลสุขภาพเดือน ${row.monthKey} ของ "${label}" ออกจากระบบใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบข้อมูลจริงๆ',
+      onConfirm: async () => {
+        await deleteHealthLog(row.id);
+        setHistoryLogs((prev) => prev.filter((item) => item.id !== row.id));
+        setStatusMsg(`ลบข้อมูลสุขภาพของ ${label} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestClearAllHealthLogs = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างประวัติข้อมูลสุขภาพทั้งหมด',
+      description: `ต้องการลบประวัติข้อมูลสุขภาพรายเดือนทั้งหมด (${historyLogs.length} รายการ) เพื่อรีเซ็ตใหม่ทั้งหมดใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างข้อมูลทั้งหมด',
+      onConfirm: async () => {
+        const count = await clearAllHealthLogs();
+        setHistoryLogs([]);
+        setStatusMsg(`ล้างประวัติข้อมูลสุขภาพทั้งหมด (${count} รายการ) เรียบร้อยแล้ว`);
+      },
+    });
   };
 
   return (
@@ -594,22 +672,39 @@ export function HealthPage({
         ) : (
           /* Monthly Health History Tab */
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            {statusMsg && (
+              <BearAlertBox variant="success">
+                <p className="font-semibold text-xs">{statusMsg}</p>
+              </BearAlertBox>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold text-[#5C3A21]">
                 <History className="w-4 h-4 text-[#C8544D]" />
                 <span>ประวัติสุขภาพรายเดือน ({historyLogs.length})</span>
               </div>
-              <button
-                type="button"
-                onClick={() => void loadHealthLogs()}
-                disabled={loadingHistory}
-                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCE3DF] border border-[#F3C5BD] text-xs font-bold text-[#5C3A21] inline-flex items-center gap-1.5"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${loadingHistory ? 'animate-spin' : ''}`}
-                />
-                <span>รีเฟรช</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {canManage && historyLogs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={requestClearAllHealthLogs}
+                    className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-xs font-bold text-[#8F2835] inline-flex items-center gap-1.5 hover:bg-[#FAD6DC]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>ล้างประวัติทั้งหมด</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void loadHealthLogs()}
+                  disabled={loadingHistory}
+                  className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCE3DF] border border-[#F3C5BD] text-xs font-bold text-[#5C3A21] inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${loadingHistory ? 'animate-spin' : ''}`}
+                  />
+                  <span>รีเฟรช</span>
+                </button>
+              </div>
             </div>
 
             {loadingHistory ? (
@@ -629,6 +724,10 @@ export function HealthPage({
                           row.weightKg / Math.pow(row.heightCm / 100, 2)
                         ).toFixed(1)
                       : '-';
+                  const rowOwner =
+                    row.role === 'kid'
+                      ? formatKidDisplayName(row.nickname, row.userId)
+                      : row.nickname;
                   return (
                     <div
                       key={row.id}
@@ -650,11 +749,23 @@ export function HealthPage({
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-sm text-[#5C3A21]">
-                            เดือน {row.monthKey}
+                            {canManage ? `${rowOwner} · ` : ''}เดือน {row.monthKey}
                           </span>
-                          <span className="text-[11px] text-[#8C645D]">
-                            {formatThaiDateTime(row.createdAt)}
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] text-[#8C645D]">
+                              {formatThaiDateTime(row.createdAt)}
+                            </span>
+                            {canManage && (
+                              <button
+                                type="button"
+                                onClick={() => requestDeleteHealthLog(row)}
+                                aria-label="ลบข้อมูลสุขภาพ"
+                                className="p-1.5 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="text-xs font-semibold text-[#5C3A21] tabular-nums">
                           หนัก {row.weightKg} กก. · สูง {row.heightCm} ซม. · BMI{' '}
@@ -705,6 +816,15 @@ export function HealthPage({
           </div>
         </div>
       )}
+
+      <ConfirmActionModal
+        action={confirmAction}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmAction(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </main>
   );
 }

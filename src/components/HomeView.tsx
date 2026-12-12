@@ -183,35 +183,48 @@ export function HomeView({
 
         {/* Image 2: BARNHEM Register New User Banner */}
         <section className="lg:col-span-5" aria-label="ลงทะเบียนผู้ใช้ใหม่">
-          <button
-            type="button"
-            onClick={onSelectRegister}
-            aria-label="กดที่นี่เพื่อลงทะเบียนผู้ใช้ใหม่และตั้งรหัส PIN 4 หลัก"
-            className="group relative w-full overflow-hidden rounded-3xl border-2 border-[#EDD8C7] bg-[#FFFDF9] shadow-sm transition-all duration-150 hover:scale-[1.015] active:scale-[0.98] hover:ring-4 hover:ring-[#D98A36]/45 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#D98A36] cursor-pointer block"
-          >
+          <div className="relative w-full overflow-hidden rounded-3xl border-2 border-[#EDD8C7] bg-[#FFFDF9] shadow-sm">
             {!bannerImgError ? (
-              <img
-                src={bannerSrc}
-                alt="BARNHEM ลงทะเบียนผู้ใช้ใหม่ สำหรับเด็กและผู้ใหญ่ที่ยังไม่มีรหัส 4 หลัก"
-                referrerPolicy="no-referrer"
-                onError={() => setBannerImgError(true)}
-                className="w-full h-auto block select-none"
-              />
+              <>
+                <img
+                  src={bannerSrc}
+                  alt="BARNHEM ลงทะเบียนผู้ใช้ใหม่ สำหรับเด็กและผู้ใหญ่ที่ยังไม่มีรหัส 4 หลัก"
+                  referrerPolicy="no-referrer"
+                  onError={() => setBannerImgError(true)}
+                  className="w-full h-auto block select-none"
+                />
+                <button
+                  type="button"
+                  onClick={onSelectRegister}
+                  aria-label="กดที่นี่เพื่อลงทะเบียนผู้ใช้ใหม่และตั้งรหัส PIN 4 หลัก"
+                  title="ลงทะเบียนผู้ใช้ใหม่"
+                  className="absolute left-[16%] right-[16%] top-[67.5%] bottom-[3.8%] rounded-2xl sm:rounded-3xl bg-transparent transition-all duration-150 hover:scale-[1.015] active:scale-[0.97] hover:bg-white/15 hover:ring-4 hover:ring-[#D98A36]/55 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#D98A36] cursor-pointer"
+                />
+              </>
             ) : (
-              <div className="aspect-square w-full bg-[#FCE8EB] p-8 flex flex-col items-center justify-center text-center">
-                <BearAvatar className="w-28 h-28 mb-4" />
-                <div className="text-2xl font-bold text-[#4A2E20] font-display">
-                  BARNHEM
+              <div className="aspect-square w-full bg-[#FCE8EB] p-8 flex flex-col items-center justify-between text-center">
+                <div className="flex-1 flex flex-col items-center justify-center">
+                  <BearAvatar className="w-28 h-28 mb-4" />
+                  <div className="text-2xl font-bold text-[#4A2E20] font-display">
+                    BARNHEM
+                  </div>
                 </div>
-                <div className="mt-2 text-lg font-bold text-[#4A2E20]">
-                  ลงทะเบียนผู้ใช้ใหม่
-                </div>
-                <div className="mt-1 text-sm text-[#7C5C4C]">
-                  กดที่นี่เพื่อลงทะเบียนและตั้งรหัส PIN 4 หลัก
-                </div>
+                <button
+                  type="button"
+                  onClick={onSelectRegister}
+                  aria-label="กดที่นี่เพื่อลงทะเบียนผู้ใช้ใหม่และตั้งรหัส PIN 4 หลัก"
+                  className="w-full max-w-[78%] rounded-2xl bg-[#FFFDF9] border-2 border-[#EFAFB7] px-4 py-3 shadow-xs transition-all duration-150 hover:scale-[1.015] active:scale-[0.97] hover:ring-4 hover:ring-[#D98A36]/55 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#D98A36] cursor-pointer"
+                >
+                  <div className="text-lg font-bold text-[#4A2E20]">
+                    ลงทะเบียนผู้ใช้ใหม่
+                  </div>
+                  <div className="mt-0.5 text-xs text-[#7C5C4C]">
+                    กดที่นี่เพื่อลงทะเบียนและตั้งรหัส PIN 4 หลัก
+                  </div>
+                </button>
               </div>
             )}
-          </button>
+          </div>
         </section>
       </div>
 

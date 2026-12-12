@@ -5,14 +5,18 @@ import {
   FolderOpen,
   Lock,
   RefreshCw,
+  RotateCcw,
   ShoppingBag,
   Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
 import {
+  clearAllSupplyRequests,
+  deleteSupplyRequest,
   fetchUserSupplyRequests,
   submitSupplyRequest,
+  subscribeAllSupplies,
   subscribeUserSupplyRequests,
 } from '../firebase';
 import {
@@ -21,10 +25,12 @@ import {
   SupplyRequestRecord,
   SystemConfig,
   formatKidDisplayName,
+  isManagerUser,
 } from '../types';
 import { compressImageFile, formatThaiDateTime } from '../utils/imageCompress';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { CameraCapture } from './CameraCapture';
+import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
 
 interface ShoppingPageProps {
   user: BarnhemUser;
@@ -62,9 +68,14 @@ export function ShoppingPage({
   systemConfig,
   onSuccess,
 }: ShoppingPageProps) {
-  const [activeTab, setActiveTab] = useState<ShoppingTab>('form');
   const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
-  const isAllowedKid = user.role === 'kid' || isMasterAdmin;
+  const isManager = !isMasterAdmin && isManagerUser(user);
+  const canManage = isMasterAdmin || isManager;
+  const isAllowedKid = user.role === 'kid' || canManage;
+
+  const [activeTab, setActiveTab] = useState<ShoppingTab>(() =>
+    canManage && user.role !== 'kid' ? 'history' : 'form'
+  );
 
   const [category, setCategory] = useState<string>(SUPPLY_CATEGORIES[0]);
   const [itemName, setItemName] = useState('');
@@ -75,6 +86,9 @@ export function ShoppingPage({
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // History tab state
   const [historyList, setHistoryList] = useState<SupplyRequestRecord[]>([]);
@@ -87,7 +101,9 @@ export function ShoppingPage({
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
     try {
-      const items = await fetchUserSupplyRequests(user);
+      const items = await fetchUserSupplyRequests(
+        canManage ? { ...user, isMasterAdmin: true } : user
+      );
       setHistoryList(items);
     } catch (err) {
       setErrorMsg(
@@ -96,26 +112,36 @@ export function ShoppingPage({
     } finally {
       setLoadingHistory(false);
     }
-  }, [user]);
+  }, [canManage, user]);
 
   useEffect(() => {
     if (activeTab !== 'history') return;
     setLoadingHistory(true);
-    const unsubscribe = subscribeUserSupplyRequests(
-      user.pin,
-      (items) => {
-        setHistoryList(items);
-        setLoadingHistory(false);
-      },
-      (err) => {
-        setErrorMsg(
-          err instanceof Error ? err.message : 'ไม่สามารถโหลดประวัติรายการได้'
+    const onErr = (err: Error) => {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถโหลดประวัติรายการได้'
+      );
+      setLoadingHistory(false);
+    };
+    const unsubscribe = canManage
+      ? subscribeAllSupplies(
+          100,
+          (items) => {
+            setHistoryList(items);
+            setLoadingHistory(false);
+          },
+          onErr
+        )
+      : subscribeUserSupplyRequests(
+          user.pin,
+          (items) => {
+            setHistoryList(items);
+            setLoadingHistory(false);
+          },
+          onErr
         );
-        setLoadingHistory(false);
-      }
-    );
     return unsubscribe;
-  }, [activeTab, user.pin]);
+  }, [activeTab, canManage, user.pin]);
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -185,6 +211,51 @@ export function ShoppingPage({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const runConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    setErrorMsg('');
+    try {
+      await confirmAction.onConfirm();
+      setConfirmAction(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถลบ/รีเซ็ตข้อมูลได้'
+      );
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const requestDeleteSupply = (row: SupplyRequestRecord) => {
+    setConfirmAction({
+      title: 'ยืนยันลบรายการเบิกของใช้',
+      description: `ต้องการลบรายการ "${row.itemName}" ของ ${formatKidDisplayName(
+        row.nickname,
+        row.userId
+      )} ออกจากระบบใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบข้อมูลจริงๆ',
+      onConfirm: async () => {
+        await deleteSupplyRequest(row.id);
+        setHistoryList((prev) => prev.filter((item) => item.id !== row.id));
+        setStatusMsg(`ลบรายการ "${row.itemName}" เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestClearAllSupplies = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างประวัติเบิกของใช้ทั้งหมด',
+      description: `ต้องการลบประวัติเบิกซื้อของใช้ทั้งหมด (${historyList.length} รายการ) เพื่อรีเซ็ตใหม่ทั้งหมดใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างข้อมูลทั้งหมด',
+      onConfirm: async () => {
+        const count = await clearAllSupplyRequests();
+        setHistoryList([]);
+        setStatusMsg(`ล้างประวัติเบิกของใช้ทั้งหมด (${count} รายการ) เรียบร้อยแล้ว`);
+      },
+    });
   };
 
   if (!isAllowedKid) {
@@ -470,22 +541,39 @@ export function ShoppingPage({
         ) : (
           /* History Tab */
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            {statusMsg && (
+              <BearAlertBox variant="success">
+                <p className="font-semibold text-xs">{statusMsg}</p>
+              </BearAlertBox>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold text-[#5C3A21]">
                 <ClipboardList className="w-4 h-4 text-[#BD4665]" />
                 <span>รายการที่บันทึกไว้ ({historyList.length})</span>
               </div>
-              <button
-                type="button"
-                onClick={() => void loadHistory()}
-                disabled={loadingHistory}
-                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCEBF0] border border-[#F2CAD4] text-xs font-bold text-[#5C3A21] inline-flex items-center gap-1.5"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${loadingHistory ? 'animate-spin' : ''}`}
-                />
-                <span>รีเฟรช</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {canManage && historyList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={requestClearAllSupplies}
+                    className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-xs font-bold text-[#8F2835] inline-flex items-center gap-1.5 hover:bg-[#FAD6DC]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>ล้างประวัติทั้งหมด</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void loadHistory()}
+                  disabled={loadingHistory}
+                  className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCEBF0] border border-[#F2CAD4] text-xs font-bold text-[#5C3A21] inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${loadingHistory ? 'animate-spin' : ''}`}
+                  />
+                  <span>รีเฟรช</span>
+                </button>
+              </div>
             </div>
 
             {loadingHistory ? (
@@ -523,11 +611,23 @@ export function ShoppingPage({
                           <div className="font-bold text-sm text-[#5C3A21]">
                             {row.itemName}
                           </div>
-                          <span
-                            className={`shrink-0 px-2 py-0.5 rounded-lg border text-[11px] font-bold ${statusBadge.className}`}
-                          >
-                            {statusBadge.label}
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span
+                              className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold ${statusBadge.className}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                            {canManage && (
+                              <button
+                                type="button"
+                                onClick={() => requestDeleteSupply(row)}
+                                aria-label="ลบรายการเบิกของใช้"
+                                className="p-1.5 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="text-xs text-[#8C5B69] font-semibold">
                           {row.category || 'ค่าของใช้ส่วนตัว'} ·{' '}
@@ -578,6 +678,15 @@ export function ShoppingPage({
           </div>
         </div>
       )}
+
+      <ConfirmActionModal
+        action={confirmAction}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmAction(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </main>
   );
 }

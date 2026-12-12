@@ -84,19 +84,20 @@ export function PinPadScreen({
         triggerError('ไม่พบรหัสนี้ กรุณากดลงทะเบียนใช้งานครั้งแรก', true);
         return;
       }
+      const isManager = isManagerUser(user);
+      if (targetPage === 'settings' && !isManager) {
+        triggerError(
+          'หน้าภาพรวมส่วนตัวนี้สำหรับผู้จัดการและผู้ดูแลระบบเท่านั้นค่ะ',
+          false
+        );
+        return;
+      }
       if (user.role === 'kid' && isStaffTarget) {
         triggerError('หน้านี้สำหรับพี่เลี้ยงเท่านั้นนะ', false);
         return;
       }
-      if (user.role !== 'kid' && isKidOnlyTarget) {
+      if (user.role !== 'kid' && isKidOnlyTarget && !isManager) {
         triggerError('เมนูเบิกรายการซื้อของใช้ สำหรับน้องๆ (เด็ก) เท่านั้นนะ', false);
-        return;
-      }
-      if (isManagerUser(user) && targetPage === 'attendance') {
-        triggerError(
-          'สิทธิ์ผู้จัดการสามารถดูข้อมูลสรุปทั้งหมดและอนุมัติวันลาพนักงานได้เท่านั้นค่ะ',
-          false
-        );
         return;
       }
       setUnlockedUser(user);
@@ -154,7 +155,9 @@ export function PinPadScreen({
           <div className="space-y-3.5">
             <div className="text-center">
               <p className={`text-xs font-bold ${theme.accentText}`}>
-                {isStaffTarget
+                {targetPage === 'settings'
+                  ? 'สำหรับผู้จัดการ & ผู้ดูแลระบบ'
+                  : isStaffTarget
                   ? 'สำหรับผู้ใหญ่ / พี่เลี้ยง'
                   : isKidOnlyTarget
                   ? 'สำหรับเด็ก (Kids) เท่านั้น'

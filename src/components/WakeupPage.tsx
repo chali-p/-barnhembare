@@ -3,30 +3,42 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  RotateCcw,
   ShieldCheck,
   Smartphone,
   Sun,
+  Trash2,
   Unlock,
   Users,
+  X,
 } from 'lucide-react';
-import { submitMorningCheckin } from '../firebase';
+import {
+  clearAllMorningCheckins,
+  deleteMorningCheckin,
+  submitMorningCheckin,
+  subscribeMorningCheckins,
+} from '../firebase';
 import {
   BUILT_IN_KIDS,
   BarnhemDirectoryUser,
   BarnhemUser,
   DeviceMode,
+  MorningCheckinRecord,
   SystemConfig,
   UserPosition,
   formatKidDisplayName,
   hasMobilePhone,
+  isManagerUser,
 } from '../types';
 import {
+  formatThaiDateTime,
   getTodayDateInput,
   isSundayWakeupWindowOpen,
   stampDiagonalWatermark,
 } from '../utils/imageCompress';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { CameraCapture } from './CameraCapture';
+import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
 
 interface WakeupPageProps {
   user: BarnhemUser;
@@ -51,8 +63,15 @@ export function WakeupPage({
   const [testUnlock, setTestUnlock] = useState(false);
   const [simulateSunday, setSimulateSunday] = useState(false);
   const [now, setNow] = useState(() => new Date());
+  const [recentWakeups, setRecentWakeups] = useState<MorningCheckinRecord[]>([]);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [previewPhoto, setPreviewPhoto] = useState('');
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
+  const isManager = !isMasterAdmin && isManagerUser(user);
+  const canManage = isMasterAdmin || isManager;
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -60,6 +79,16 @@ export function WakeupPage({
     }, 15000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!canManage) return;
+    const unsub = subscribeMorningCheckins(
+      50,
+      (items) => setRecentWakeups(items),
+      (err) => setErrorMsg(err.message || 'ไม่สามารถโหลดประวัติเช็กอินตื่นเช้าได้')
+    );
+    return unsub;
+  }, [canManage]);
 
   const isRealSunday = now.getDay() === 0;
   const isSundayDisplay = isRealSunday || (isMasterAdmin && simulateSunday);
@@ -190,6 +219,52 @@ export function WakeupPage({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const runConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    setErrorMsg('');
+    try {
+      await confirmAction.onConfirm();
+      setConfirmAction(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถลบ/รีเซ็ตข้อมูลได้'
+      );
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const requestDeleteWakeup = (row: MorningCheckinRecord) => {
+    const label =
+      row.role === 'kid'
+        ? formatKidDisplayName(row.nickname, row.userId)
+        : row.nickname;
+    setConfirmAction({
+      title: 'ยืนยันลบประวัติเช็กอินตื่นเช้า',
+      description: `ต้องการลบข้อมูลเช็กอินตื่นเช้าของ "${label}" วันที่ ${row.checkedInDate} ออกจากฐานข้อมูลจริงหรือไม่?`,
+      confirmLabel: 'ยืนยันลบข้อมูลจริงๆ',
+      onConfirm: async () => {
+        await deleteMorningCheckin(row.id);
+        setRecentWakeups((prev) => prev.filter((item) => item.id !== row.id));
+        setStatusMsg(`ลบข้อมูลเช็กอินตื่นเช้าของ ${label} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestClearAllWakeups = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างประวัติเช็กอินตื่นเช้าทั้งหมด',
+      description: `ต้องการลบประวัติเช็กอินตื่นเช้าทั้งหมด (${recentWakeups.length} รายการ) เพื่อรีเซ็ตใหม่ทั้งหมดใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างข้อมูลทั้งหมด',
+      onConfirm: async () => {
+        const count = await clearAllMorningCheckins();
+        setRecentWakeups([]);
+        setStatusMsg(`ล้างประวัติเช็กอินตื่นเช้าทั้งหมด (${count} รายการ) เรียบร้อยแล้ว`);
+      },
+    });
   };
 
   const greetingName =
@@ -425,7 +500,121 @@ export function WakeupPage({
             </button>
           </form>
         )}
+
+        {canManage && (
+          <section className="pt-4 border-t border-[#F7DEC9] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs sm:text-sm font-bold text-[#5C3A21]">
+                จัดการประวัติเช็กอินตื่นเช้าล่าสุด ({recentWakeups.length})
+              </span>
+              {recentWakeups.length > 0 && (
+                <button
+                  type="button"
+                  onClick={requestClearAllWakeups}
+                  className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>รีเซ็ตประวัติตื่นเช้าทั้งหมด</span>
+                </button>
+              )}
+            </div>
+
+            {statusMsg && (
+              <BearAlertBox variant="success">
+                <p className="font-semibold text-xs">{statusMsg}</p>
+              </BearAlertBox>
+            )}
+
+            {recentWakeups.length === 0 ? (
+              <p className="text-xs text-[#7C5C4C] text-center py-3 bg-[#FFF9F4] rounded-2xl border border-[#F4CEB7]">
+                ยังไม่มีประวัติเช็กอินตื่นเช้าในระบบ
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {recentWakeups.map((row) => {
+                  const displayName =
+                    row.role === 'kid'
+                      ? formatKidDisplayName(row.nickname, row.userId)
+                      : row.nickname;
+                  return (
+                    <div
+                      key={row.id}
+                      className="rounded-2xl bg-[#FFF9F4] border border-[#F4CEB7] p-2.5 flex items-center gap-2.5 text-xs"
+                    >
+                      {row.photoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewPhoto(row.photoDataUrl)}
+                          className="w-11 h-11 rounded-xl overflow-hidden border border-[#EAD5C3] shrink-0"
+                        >
+                          <img
+                            src={row.photoDataUrl}
+                            alt={displayName}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-[#5C3A21] truncate">
+                          {displayName} · {row.checkedInDate}
+                        </div>
+                        <div className="text-[11px] text-[#7C5C4C] truncate">
+                          {formatThaiDateTime(row.createdAt)}
+                          {row.note ? ` · ${row.note}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => requestDeleteWakeup(row)}
+                        aria-label="ลบประวัติเช็กอินตื่นเช้า"
+                        className="px-2.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 shrink-0 hover:bg-[#FAD6DC]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>ลบ</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
       </div>
+
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewPhoto('')}
+        >
+          <div
+            className="relative max-w-lg w-full rounded-3xl overflow-hidden bg-white p-2 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewPhoto('')}
+              aria-label="ปิดภาพขยาย"
+              className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/90 text-[#4A2E20] flex items-center justify-center shadow-md"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={previewPhoto}
+              alt="ภาพเช็กอินตื่นเช้า"
+              className="w-full max-h-[80vh] object-contain rounded-2xl"
+            />
+          </div>
+        </div>
+      )}
+
+      <ConfirmActionModal
+        action={confirmAction}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmAction(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </main>
   );
 }

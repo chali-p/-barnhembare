@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarDays,
   CheckCircle2,
   ChevronLeft,
@@ -7,6 +8,7 @@ import {
   FileImage,
   History,
   Lock,
+  RotateCcw,
   Send,
   Trash2,
   X,
@@ -14,12 +16,17 @@ import {
 } from 'lucide-react';
 import {
   cancelOwnStaffLeaveDate,
+  clearAllStaffLeaves,
   DEFAULT_ROSTER_MODE,
+  deleteStaffLeaveRecord,
   fetchAllStaffLeaves,
   fetchRosterMode,
+  recordAutoLateLeaveDeduction,
+  reviewSingleLeaveDate,
   submitStaffLeave,
   subscribeAllStaffLeaves,
   subscribeRosterMode,
+  subscribeStaffAttendanceHistory,
   updateStaffLeaveStatus,
 } from '../firebase';
 import {
@@ -27,6 +34,7 @@ import {
   CORE_STAFF_MEMBERS,
   CoreStaffKey,
   RosterModeConfig,
+  StaffAttendanceRecord,
   StaffLeaveRecord,
   StaffLeaveType,
   isManagerUser,
@@ -38,13 +46,17 @@ import {
 } from '../utils/imageCompress';
 import {
   ANNUAL_LEAVE_QUOTA,
+  SmartShiftLockInfo,
   computeRosterForDate,
   countLeaveDaysUsedInYear,
+  evaluateLateStaffForDate,
   formatDateStrLocal,
   formatStaffList,
+  getLeaveBreakdownInYear,
   getLeaveDatesList,
   getSmartShiftLockForDate,
   getStaffDisplayName,
+  isAutoLateDeductionLeave,
   isDateInLeaveRange,
   isWeeklyOffDay,
   parseDateLocal,
@@ -53,6 +65,7 @@ import {
 } from '../utils/rosterSchedule';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { ChangePinButton } from './ChangePinModal';
+import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
 
 interface LeavePageProps {
   user: BarnhemUser;
@@ -149,13 +162,34 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
   const [rosterMode, setRosterMode] =
     useState<RosterModeConfig>(DEFAULT_ROSTER_MODE);
   const [leaves, setLeaves] = useState<StaffLeaveRecord[]>([]);
+  const [attendanceHistory, setAttendanceHistory] = useState<
+    StaffAttendanceRecord[]
+  >([]);
+  const [subsReady, setSubsReady] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [reviewingId, setReviewingId] = useState('');
   const [cancelingKey, setCancelingKey] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+  const [calendarNotice, setCalendarNotice] = useState<{
+    variant: 'warning' | 'info' | 'error' | 'success';
+    message: string;
+  } | null>(null);
   const [previewPhoto, setPreviewPhoto] = useState('');
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [lateCheckBucket, setLateCheckBucket] = useState(() =>
+    Math.floor(Date.now() / 15000)
+  );
+  const processedLateKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setLateCheckBucket(Math.floor(Date.now() / 15000));
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const loadLeaveData = async () => {
     setLoadingList(true);
@@ -177,12 +211,23 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
 
   useEffect(() => {
     setLoadingList(true);
+    setSubsReady(false);
+    const flags = { mode: false, leaves: false, att: false };
+    const markReady = (k: 'mode' | 'leaves' | 'att') => {
+      flags[k] = true;
+      if (flags.mode && flags.leaves && flags.att) {
+        setSubsReady(true);
+      }
+    };
     const handleSubErr = (err: Error) => {
       setErrorMsg(err.message || 'ไม่สามารถโหลดข้อมูลการลาได้');
       setLoadingList(false);
     };
     const unsubMode = subscribeRosterMode(
-      (mode) => setRosterMode(mode),
+      (mode) => {
+        setRosterMode(mode);
+        markReady('mode');
+      },
       handleSubErr
     );
     const unsubLeaves = subscribeAllStaffLeaves(
@@ -190,14 +235,54 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
       (allLeaves) => {
         setLeaves(allLeaves);
         setLoadingList(false);
+        markReady('leaves');
+      },
+      handleSubErr
+    );
+    const unsubAtt = subscribeStaffAttendanceHistory(
+      120,
+      (att) => {
+        setAttendanceHistory(att);
+        markReady('att');
       },
       handleSubErr
     );
     return () => {
       unsubMode();
       unsubLeaves();
+      unsubAtt();
     };
   }, []);
+
+  useEffect(() => {
+    if (!subsReady) return;
+    const lateList = evaluateLateStaffForDate({
+      dateStr: todayStr,
+      nowMs: Date.now(),
+      rosterMode,
+      allLeaves: leaves,
+      attendanceRecords: attendanceHistory,
+    });
+    for (const lateItem of lateList) {
+      const dedupKey = `${lateItem.staffKey}_${todayStr}`;
+      if (processedLateKeysRef.current.has(dedupKey)) continue;
+      processedLateKeysRef.current.add(dedupKey);
+      void recordAutoLateLeaveDeduction({
+        staffKey: lateItem.staffKey,
+        nickname: lateItem.nickname,
+        dateStr: todayStr,
+        shiftCode: lateItem.shiftCode,
+        startTimeStr: lateItem.startLabel,
+        deadlineTimeStr: lateItem.deadlineLabel,
+      }).then((res) => {
+        if (res.error) {
+          setErrorMsg(
+            `ไม่สามารถบันทึกตัดวันลาอัตโนมัติลง Firestore ได้: ${res.error}`
+          );
+        }
+      });
+    }
+  }, [subsReady, todayStr, lateCheckBucket, rosterMode, leaves, attendanceHistory]);
 
   const currentYear = calMonth.year;
 
@@ -239,12 +324,13 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     [leaves]
   );
 
-  // Own pending (Orange) leave on focusedDate for self-cancellation
+  // Own pending (Orange) leave on focusedDate for self-cancellation (excludes auto late deductions)
   const myPendingLeavesOnFocused = useMemo(() => {
     if (!effectiveRequesterKey) return [];
     return leaves.filter(
       (lv) =>
         lv.status === 'submitted' &&
+        !isAutoLateDeductionLeave(lv) &&
         resolveLeaveStaffKey(lv) === effectiveRequesterKey &&
         isDateInLeaveRange(focusedDate, lv)
     );
@@ -256,10 +342,18 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     const leavesOnDay = activeTeamLeaves.filter((lv) =>
       isDateInLeaveRange(targetDate, lv)
     );
+    const realLeaveEntries = leavesOnDay.filter(
+      (lv) =>
+        !isAutoLateDeductionLeave(lv) &&
+        lv.requestType !== 'swap' &&
+        lv.leaveType !== 'swap'
+    );
 
     let absentKey: CoreStaffKey | null = null;
-    const approvedEntry = leavesOnDay.find((lv) => lv.status === 'approved');
-    const submittedEntry = leavesOnDay.find((lv) => lv.status === 'submitted');
+    const approvedEntry = realLeaveEntries.find((lv) => lv.status === 'approved');
+    const submittedEntry = realLeaveEntries.find(
+      (lv) => lv.status === 'submitted'
+    );
     if (approvedEntry) {
       absentKey = resolveLeaveStaffKey(approvedEntry);
     } else if (submittedEntry) {
@@ -305,6 +399,22 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     [leaves]
   );
 
+  const pendingLeavesOnFocused = useMemo(() => {
+    if (!canApproveLeave || !focusedDate) return [];
+    return leaves.filter(
+      (lv) =>
+        lv.status === 'submitted' && isDateInLeaveRange(focusedDate, lv)
+    );
+  }, [canApproveLeave, focusedDate, leaves]);
+
+  const otherLeavesOnFocused = useMemo(() => {
+    if (!canApproveLeave || !focusedDate) return [];
+    return leaves.filter(
+      (lv) =>
+        lv.status !== 'submitted' && isDateInLeaveRange(focusedDate, lv)
+    );
+  }, [canApproveLeave, focusedDate, leaves]);
+
   const handlePrevMonth = () => {
     setCalMonth((prev) =>
       prev.month === 0
@@ -321,29 +431,81 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     );
   };
 
+  const lockedMorningDatesInMonth = useMemo(() => {
+    if (isManager || !effectiveRequesterKey) return [];
+    const items: {
+      dateStr: string;
+      dayNum: number;
+      weeklyOff: boolean;
+      lockInfo: SmartShiftLockInfo;
+    }[] = [];
+    for (const dateStr of monthCells) {
+      if (!dateStr) continue;
+      const lockInfo = getSmartShiftLockForDate({
+        dateStr,
+        myStaffKey: effectiveRequesterKey,
+        allLeaves: leaves,
+      });
+      if (!lockInfo) continue;
+      items.push({
+        dateStr,
+        dayNum: Number(dateStr.split('-')[2]),
+        weeklyOff: isWeeklyOffDay(effectiveRequesterKey, dateStr),
+        lockInfo,
+      });
+    }
+    return items;
+  }, [isManager, effectiveRequesterKey, monthCells, leaves]);
+
   const handleCellClick = (dateStr: string) => {
     setFocusedDate(dateStr);
     setErrorMsg('');
     setInfoMsg('');
+    setCalendarNotice(null);
 
     if (isManager) return;
-
-    const weeklyOff = isWeeklyOffDay(effectiveRequesterKey, dateStr);
-    if (weeklyOff) return;
 
     const smartLock = getSmartShiftLockForDate({
       dateStr,
       myStaffKey: effectiveRequesterKey,
       allLeaves: leaves,
     });
-    if (smartLock) return;
+    const weeklyOff = isWeeklyOffDay(effectiveRequesterKey, dateStr);
+
+    if (weeklyOff) {
+      if (smartLock) {
+        const statusLabel =
+          smartLock.leaveStatus === 'approved' ? 'อนุมัติแล้ว' : 'รออนุมัติ';
+        const msg = `⚠️ แจ้งเตือนติดแทนกะเช้า: ${smartLock.absentNickname} ได้ระบุขอลาหยุดในวันที่ ${dateStr} (${statusLabel}) โดยตารางแทนกะกำหนดให้คุณเข้าแทน ${smartLock.shiftLabel} ค่ะ (และวันดังกล่าวตรงกับวันหยุดประจำสัปดาห์ของคุณอยู่แล้ว)`;
+        setErrorMsg(msg);
+        setCalendarNotice({ variant: 'warning', message: msg });
+      } else {
+        const msg = `วันที่ ${dateStr} เป็นวันหยุดประจำสัปดาห์ของคุณอยู่แล้ว ไม่ต้องขอลาค่ะ (วันอื่นที่ยังไม่มีผู้ขอลาสามารถเลือกได้ตามปกติ)`;
+        setInfoMsg(msg);
+        setCalendarNotice({ variant: 'info', message: msg });
+      }
+      return;
+    }
+
+    if (smartLock) {
+      const statusLabel =
+        smartLock.leaveStatus === 'approved' ? 'อนุมัติแล้ว' : 'รออนุมัติ';
+      const msg = `⚠️ แจ้งเตือน: ${smartLock.absentNickname} ได้ระบุขอลาหยุดในวันที่ ${dateStr} (${statusLabel}) แล้ว คุณต้องเข้าแทน ${smartLock.shiftLabel} จึงไม่สามารถขอลาตรงกันได้ค่ะ (วันที่ยังไม่มีผู้ขอลาสามารถเลือกได้ตามปกติ)`;
+      setErrorMsg(msg);
+      setCalendarNotice({ variant: 'warning', message: msg });
+      return;
+    }
 
     const hasOwnLeaveOnDay = activeTeamLeaves.some(
       (lv) =>
+        !isAutoLateDeductionLeave(lv) &&
         resolveLeaveStaffKey(lv) === effectiveRequesterKey &&
         isDateInLeaveRange(dateStr, lv)
     );
     if (hasOwnLeaveOnDay) {
+      const msg = `วันที่ ${dateStr} คุณได้ยื่นขอลาหยุดไว้แล้วค่ะ`;
+      setInfoMsg(msg);
+      setCalendarNotice({ variant: 'info', message: msg });
       return;
     }
 
@@ -377,35 +539,123 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     }
   };
 
-  const handleCancelOwnPendingDate = async (
+  const runConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    setErrorMsg('');
+    try {
+      await confirmAction.onConfirm();
+      setConfirmAction(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถดำเนินการลบ/รีเซ็ตข้อมูลได้'
+      );
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const handleCancelOwnPendingDate = (
     leave: StaffLeaveRecord,
     targetDate: string
   ) => {
-    setCancelingKey(`${leave.id}_${targetDate}`);
-    setErrorMsg('');
-    setInfoMsg('');
-    try {
-      await cancelOwnStaffLeaveDate({ leave, targetDate });
-      await loadLeaveData();
-      setInfoMsg(
-        `ยกเลิกวันลา ${targetDate} เรียบร้อยแล้ว คืนโควตาวันลาและปลดล็อกตารางแทนกะแล้ว`
-      );
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'ไม่สามารถยกเลิกคำขอลาได้'
-      );
-    } finally {
-      setCancelingKey('');
-    }
+    setConfirmAction({
+      title: 'ยืนยันยกเลิกคำขอลา',
+      description: `ต้องการยกเลิกคำขอ "${getLeaveTypeDisplayLabel(
+        leave.leaveType
+      )}" วันที่ ${targetDate} และคืนโควตาวันลาใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันยกเลิกวันลา',
+      tone: 'warning',
+      onConfirm: async () => {
+        setCancelingKey(`${leave.id}_${targetDate}`);
+        setErrorMsg('');
+        setInfoMsg('');
+        try {
+          await cancelOwnStaffLeaveDate({ leave, targetDate });
+          await loadLeaveData();
+          setInfoMsg(
+            `ยกเลิกวันลา ${targetDate} เรียบร้อยแล้ว คืนโควตาวันลาและปลดล็อกตารางแทนกะแล้ว`
+          );
+        } finally {
+          setCancelingKey('');
+        }
+      },
+    });
+  };
+
+  const requestDeleteLeaveRecord = (row: StaffLeaveRecord) => {
+    const isAutoLate = isAutoLateDeductionLeave(row);
+    const dates = getLeaveDatesList(row);
+    setConfirmAction({
+      title: isAutoLate
+        ? 'ยืนยันเคลียร์บทลงโทษเข้าสายเกิน 30 นาที'
+        : 'ยืนยันลบประวัติวันลา',
+      description: isAutoLate
+        ? `ต้องการเคลียร์บทลงโทษ "มาสายเกิน 30 นาที" วันที่ ${row.leaveDate} ของ ${row.nickname} และคืนโควตาวันลา 1 วันใช่หรือไม่? (เหมาะสำหรับกรณีพนักงานลืมลงชื่อเข้างาน ระบบจะไม่หักซ้ำในวันนี้)`
+        : `ต้องการลบรายการ "${getLeaveTypeDisplayLabel(row.leaveType)}" ของ ${row.nickname} (${dates.join(', ')}) ออกจากปฏิทินและฐานข้อมูลใช่หรือไม่?`,
+      confirmLabel: isAutoLate ? 'ยืนยันเคลียร์บทลงโทษ' : 'ยืนยันลบข้อมูลจริงๆ',
+      tone: isAutoLate ? 'warning' : 'danger',
+      onConfirm: async () => {
+        await deleteStaffLeaveRecord(row, user.pin);
+        await loadLeaveData();
+        const msg = isAutoLate
+          ? `เคลียร์บทลงโทษเข้าสายวันที่ ${row.leaveDate} ของ ${row.nickname} และคืนโควตา 1 วันเรียบร้อยแล้ว`
+          : `ลบประวัติวันลาของ ${row.nickname} เรียบร้อยแล้ว`;
+        setInfoMsg(msg);
+        setCalendarNotice({ variant: 'success', message: msg });
+      },
+    });
+  };
+
+  const requestClearAllLeaves = () => {
+    setConfirmAction({
+      title: 'ยืนยันล้างประวัติวันลาและบทลงโทษทั้งหมด',
+      description: `ต้องการลบประวัติการแจ้งลา คำขอแลกกะ และบทลงโทษเข้าสายทั้งหมด (${leaves.length} รายการ) เพื่อรีเซ็ตโควตาวันลาและปฏิทินใหม่ทั้งหมดใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างประวัติทั้งหมด',
+      onConfirm: async () => {
+        const count = await clearAllStaffLeaves(leaves, user.pin);
+        setLeaves([]);
+        const msg = `ล้างประวัติวันลาและบทลงโทษทั้งหมด (${count} รายการ) เรียบร้อยแล้ว`;
+        setInfoMsg(msg);
+        setCalendarNotice({ variant: 'success', message: msg });
+      },
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setInfoMsg('');
+    setCalendarNotice(null);
 
     if (selectedDates.length === 0) {
       setErrorMsg('กรุณาจิ้มเลือกวันที่ต้องการลาบนปฏิทินอย่างน้อย 1 วัน');
+      return;
+    }
+
+    const conflictedEntries = selectedDates
+      .map((d) => ({
+        dateStr: d,
+        lock: getSmartShiftLockForDate({
+          dateStr: d,
+          myStaffKey: effectiveRequesterKey,
+          allLeaves: leaves,
+        }),
+      }))
+      .filter(
+        (item): item is { dateStr: string; lock: SmartShiftLockInfo } =>
+          Boolean(item.lock)
+      );
+
+    if (conflictedEntries.length > 0) {
+      const lockedSet = new Set(conflictedEntries.map((c) => c.dateStr));
+      setSelectedDates((prev) => prev.filter((d) => !lockedSet.has(d)));
+      const detail = conflictedEntries
+        .map((c) => `${c.dateStr} (${c.lock.absentNickname} ขอลาแล้ว)`)
+        .join(', ');
+      const msg = `⚠️ ไม่สามารถส่งคำขอลาได้ เนื่องจากมีผู้ขอลาตรงกับวันแทนกะเช้าของคุณแล้ว: ${detail} กรุณาเลือกวันอื่นที่ยังไม่มีผู้ขอลาค่ะ`;
+      setErrorMsg(msg);
+      setCalendarNotice({ variant: 'warning', message: msg });
       return;
     }
 
@@ -479,6 +729,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     setReviewingId(id);
     setErrorMsg('');
     setInfoMsg('');
+    setCalendarNotice(null);
     try {
       await updateStaffLeaveStatus(id, status, user.pin);
       setLeaves((prev) =>
@@ -488,15 +739,56 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
             : item
         )
       );
-      setInfoMsg(
+      const msg =
         status === 'approved'
           ? 'อนุมัติใบลาแล้ว ปฏิทินเปลี่ยนเป็นสีเขียวและอัปเดตเวรเข้า-ออกงานอัตโนมัติ'
-          : 'บันทึกไม่อนุมัติคำขอลาเรียบร้อยแล้ว'
-      );
+          : 'บันทึกไม่อนุมัติคำขอลาเรียบร้อยแล้ว';
+      setInfoMsg(msg);
+      setCalendarNotice({
+        variant: status === 'approved' ? 'success' : 'info',
+        message: msg,
+      });
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'ไม่สามารถอัปเดตสถานะได้'
-      );
+      const errMsg =
+        err instanceof Error ? err.message : 'ไม่สามารถอัปเดตสถานะได้';
+      setErrorMsg(errMsg);
+      setCalendarNotice({ variant: 'error', message: errMsg });
+    } finally {
+      setReviewingId('');
+    }
+  };
+
+  const handleAdminReviewSingleDate = async (
+    leave: StaffLeaveRecord,
+    targetDate: string,
+    status: 'approved' | 'rejected'
+  ) => {
+    setReviewingId(`${leave.id}_${targetDate}`);
+    setErrorMsg('');
+    setInfoMsg('');
+    setCalendarNotice(null);
+    try {
+      await reviewSingleLeaveDate({
+        leave,
+        targetDate,
+        status,
+        reviewedByPin: user.pin,
+      });
+      await loadLeaveData();
+      const msg =
+        status === 'approved'
+          ? `อนุมัติวันลาวันที่ ${targetDate} ของ ${leave.nickname} แล้ว (เปลี่ยนเป็นสีเขียวและอัปเดตเวรอัตโนมัติ)`
+          : `บันทึกไม่อนุมัติวันลาวันที่ ${targetDate} ของ ${leave.nickname} แล้ว`;
+      setInfoMsg(msg);
+      setCalendarNotice({
+        variant: status === 'approved' ? 'success' : 'info',
+        message: msg,
+      });
+    } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : 'ไม่สามารถอัปเดตสถานะได้';
+      setErrorMsg(errMsg);
+      setCalendarNotice({ variant: 'error', message: errMsg });
     } finally {
       setReviewingId('');
     }
@@ -625,20 +917,45 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                   {CORE_STAFF_MEMBERS.map((m) => {
-                    const used = countLeaveDaysUsedInYear(
+                    const breakdown = getLeaveBreakdownInYear(
                       leaves,
                       m.staffKey,
                       currentYear
                     );
-                    const rem = Math.max(0, ANNUAL_LEAVE_QUOTA - used);
+                    const rem = Math.max(
+                      0,
+                      ANNUAL_LEAVE_QUOTA - breakdown.totalUsed
+                    );
                     return (
                       <div
                         key={m.staffKey}
-                        className="rounded-xl bg-white border border-[#C1E8DA] px-2.5 py-2"
+                        className={`rounded-xl bg-white border px-2.5 py-2 space-y-0.5 ${
+                          breakdown.autoLateDays > 0
+                            ? 'border-[#EFAFB7]'
+                            : breakdown.totalUsed > 0
+                            ? 'border-[#F6B26B]'
+                            : 'border-[#C1E8DA]'
+                        }`}
                       >
-                        <div className="font-bold text-[#5C3A21]">{m.nickname}</div>
-                        <div className="text-[#287863] font-semibold tabular-nums">
+                        <div className="font-bold text-[#5C3A21]">
+                          {m.nickname}
+                        </div>
+                        <div
+                          className={`font-bold tabular-nums ${
+                            rem < ANNUAL_LEAVE_QUOTA
+                              ? 'text-[#B85000]'
+                              : 'text-[#287863]'
+                          }`}
+                        >
                           เหลือ {rem}/{ANNUAL_LEAVE_QUOTA} วัน
+                        </div>
+                        <div className="text-[10px] text-[#7C5C4C] tabular-nums">
+                          ใช้ไป {breakdown.totalUsed} วัน
+                          {breakdown.autoLateDays > 0
+                            ? ` (สาย>30น. ${breakdown.autoLateDays})`
+                            : breakdown.pendingDays > 0
+                            ? ` (รออนุมัติ ${breakdown.pendingDays})`
+                            : ''}
                         </div>
                       </div>
                     );
@@ -691,8 +1008,8 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                     {THAI_MONTHS[calMonth.month]} {calMonth.year + 543}
                   </div>
                   <div className="text-[11px] text-[#7C5C4C]">
-                    {isManager
-                      ? 'แตะที่วันที่บนปฏิทินเพื่อดูรายละเอียดวันลาและตารางแทนกะอัตโนมัติ'
+                    {canApproveLeave
+                      ? 'จิ้มที่ช่องที่มีตัวอักษรสีส้ม (🟠) บนปฏิทินเพื่ออนุมัติ/ไม่อนุมัติได้ทันที'
                       : 'จิ้มเลือกวันที่ต้องการลาบนปฏิทิน (เลือกได้หลายวัน)'}
                   </div>
                 </div>
@@ -722,6 +1039,33 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                 </span>
               </div>
 
+              {!isManager && lockedMorningDatesInMonth.length > 0 && (
+                <div className="rounded-2xl bg-[#FEF6E0] border-2 border-[#F0D395] px-3.5 py-3 text-xs text-[#6B4416] space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold text-[#9A4300]">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>
+                      แจ้งเตือนติดแทนกะเช้า ({THAI_MONTHS[calMonth.month]}{' '}
+                      {calMonth.year + 543})
+                    </span>
+                  </div>
+                  <p className="leading-relaxed">
+                    มีเพื่อนร่วมงานระบุขอลาหยุดแล้วในวันที่{' '}
+                    <span className="font-bold">
+                      {lockedMorningDatesInMonth
+                        .map(
+                          (item) =>
+                            `${item.dayNum} (${item.lockInfo.absentNickname}${
+                              item.weeklyOff ? ' · ตรงวันหยุดคุณ' : ''
+                            })`
+                        )
+                        .join(', ')}
+                    </span>{' '}
+                    คุณต้องเข้าแทนกะเช้าจึงไม่สามารถเลือกวันลาตรงกันได้
+                    (วันอื่นที่ยังไม่มีผู้ขอลาสามารถเลือกวันลาได้ตามปกติค่ะ)
+                  </p>
+                </div>
+              )}
+
               {/* Weekday Headers */}
               <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-[#287863]">
                 {THAI_WEEKDAYS.map((w) => (
@@ -750,11 +1094,18 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                   const dayLeaves = activeTeamLeaves.filter((lv) =>
                     isDateInLeaveRange(dateStr, lv)
                   );
+                  const hasPendingOnDay = dayLeaves.some(
+                    (lv) => lv.status === 'submitted'
+                  );
                   const isSelected = selectedDates.includes(dateStr);
                   const isFocused = focusedDate === dateStr;
                   const isToday = dateStr === todayStr;
 
                   let cellBg = 'bg-[#FBFEFD] border-[#C1E8DA] hover:border-[#3B947C]';
+                  if (canApproveLeave && hasPendingOnDay) {
+                    cellBg =
+                      'bg-[#FFFDF9] border-[#F6B26B] hover:border-[#D97706]';
+                  }
                   if (weeklyOff || smartLock) {
                     cellBg = 'bg-[#ECEFED] border-[#CFD6D3] text-[#6E7774]';
                   }
@@ -768,7 +1119,11 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                       type="button"
                       onClick={() => handleCellClick(dateStr)}
                       className={`min-h-[72px] sm:min-h-[82px] rounded-xl border p-1 sm:p-1.5 flex flex-col items-stretch justify-start text-left transition-all ${cellBg} ${
-                        isFocused ? 'outline-2 outline-[#5C3A21]/60' : ''
+                        isFocused
+                          ? canApproveLeave && hasPendingOnDay
+                            ? 'ring-2 ring-[#F6B26B] outline-2 outline-[#B85000]/70'
+                            : 'outline-2 outline-[#5C3A21]/60'
+                          : ''
                       }`}
                     >
                       <div className="flex items-center justify-between gap-0.5">
@@ -792,24 +1147,36 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                             🔒 หยุด
                           </div>
                         )}
+                        {weeklyOff && smartLock && (
+                          <div className="rounded px-1 py-0.5 bg-[#FEF6E0] border border-[#F0D395] text-[#8A4600] text-[9px] font-bold leading-tight">
+                            ⚠️ แทนกะเช้า ({smartLock.absentNickname})
+                          </div>
+                        )}
                         {!weeklyOff && smartLock && (
-                          <div className="rounded px-1 py-0.5 bg-[#E2E6E4] text-[#5C3A21] text-[9px] font-bold leading-tight">
+                          <div className="rounded px-1 py-0.5 bg-[#FEF6E0] border border-[#F0D395] text-[#8A4600] text-[9px] font-bold leading-tight">
                             🔒 ติดแทนกะเช้า ({smartLock.absentNickname})
                           </div>
                         )}
                         {dayLeaves.map((lv) => {
                           const isGreen = lv.status === 'approved';
+                          const isAutoLate = isAutoLateDeductionLeave(lv);
                           return (
                             <div
                               key={lv.id}
                               className={`rounded border px-1 py-0.5 text-[9px] sm:text-[10px] font-bold leading-tight truncate ${
                                 isGreen
                                   ? 'bg-[#D8F2E8] border-[#62B59E] text-[#1E6B53]'
+                                  : isAutoLate
+                                  ? 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
                                   : 'bg-[#FFF0E0] border-[#F6B26B] text-[#B85000]'
                               }`}
                             >
-                              {isGreen ? '🟢' : '🟠'} {lv.nickname}
-                              {lv.leaveType === 'ot_holiday' ? ' (OT)' : ''}
+                              {isAutoLate ? '⏱️' : isGreen ? '🟢' : '🟠'} {lv.nickname}
+                              {isAutoLate
+                                ? ' (สาย>30น.)'
+                                : lv.leaveType === 'ot_holiday'
+                                ? ' (OT)'
+                                : ''}
                             </div>
                           );
                         })}
@@ -818,6 +1185,238 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                   );
                 })}
               </div>
+
+              {calendarNotice && (
+                <BearAlertBox variant={calendarNotice.variant}>
+                  <p className="font-semibold text-xs sm:text-sm">
+                    {calendarNotice.message}
+                  </p>
+                </BearAlertBox>
+              )}
+
+              {canApproveLeave && pendingLeavesOnFocused.length > 0 && (
+                <div className="rounded-2xl bg-[#FFF0E0] border-2 border-[#F6B26B] p-3.5 sm:p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs sm:text-sm font-bold text-[#9A4300]">
+                      🟠 อนุมัติคำขอลาวันที่ {focusedDate} (
+                      {pendingLeavesOnFocused.length} รายการ)
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#7C5C4C]">
+                      จิ้มเลือกวันสีส้มบนปฏิทินแล้วกดอนุมัติได้ทันที
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {pendingLeavesOnFocused.map((row) => {
+                      const dates = getLeaveDatesList(row);
+                      const isAutoLate = isAutoLateDeductionLeave(row);
+                      const isMultiDay = !isAutoLate && dates.length > 1;
+                      const singleActionKey = `${row.id}_${focusedDate}`;
+                      const isBusy =
+                        reviewingId === row.id ||
+                        reviewingId === singleActionKey;
+
+                      return (
+                        <div
+                          key={row.id}
+                          className="rounded-xl bg-white border border-[#F6B26B] p-3 space-y-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-[#5C3A21]">
+                              {row.nickname} ·{' '}
+                              {isAutoLate
+                                ? '⏱️ มาสายเกิน 30 นาที (ตัดวันลา 1 วัน)'
+                                : getLeaveTypeDisplayLabel(row.leaveType)}
+                            </span>
+                            {isMultiDay && (
+                              <span className="font-bold text-[#B85000] tabular-nums">
+                                ขอลา {dates.length} วัน ({dates.join(', ')})
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[#5C3A21]">{row.reason}</p>
+                          {row.attachmentImage && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewPhoto(row.attachmentImage || '')
+                              }
+                              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#287863] hover:underline"
+                            >
+                              <FileImage className="w-3.5 h-3.5" />
+                              <span>ดูรูปใบรับรองแพทย์ / เอกสารแนบ</span>
+                            </button>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2">
+                            {isMultiDay ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleAdminReviewSingleDate(
+                                      row,
+                                      focusedDate,
+                                      'approved'
+                                    )
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#3B947C] text-white font-bold inline-flex items-center gap-1 hover:bg-[#2F7D68] disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>อนุมัติเฉพาะวันที่ {focusedDate}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleAdminReview(row.id, 'approved')
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#D8F2E8] border border-[#62B59E] text-[#1E6B53] font-bold inline-flex items-center gap-1 hover:bg-[#C4EAD9] disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>อนุมัติทั้งหมด ({dates.length} วัน)</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleAdminReviewSingleDate(
+                                      row,
+                                      focusedDate,
+                                      'rejected'
+                                    )
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC] disabled:opacity-50"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>ไม่อนุมัติเฉพาะวันนี้</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleAdminReview(row.id, 'rejected')
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#EFAFB7] text-[#8F2835] font-bold inline-flex items-center gap-1 hover:bg-[#FCE8EB] disabled:opacity-50"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>ไม่อนุมัติทั้งหมด</span>
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleAdminReview(row.id, 'approved')
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#3B947C] text-white font-bold inline-flex items-center gap-1 hover:bg-[#2F7D68] disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isAutoLate
+                                      ? 'ยืนยันหักวันลา 1 วัน'
+                                      : 'อนุมัติ (เปลี่ยนเป็นสีเขียว)'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleAdminReview(row.id, 'rejected')
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC] disabled:opacity-50"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isAutoLate
+                                      ? 'ยกเว้น (คืนวันลา)'
+                                      : 'ไม่อนุมัติ'}
+                                  </span>
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => requestDeleteLeaveRecord(row)}
+                              className={`min-h-[38px] px-3 py-1.5 rounded-xl border font-bold inline-flex items-center gap-1 disabled:opacity-50 ${
+                                isAutoLate
+                                  ? 'bg-[#FEF6E0] border-[#F0D395] text-[#9A4300] hover:bg-[#FCEBBF]'
+                                  : 'bg-white border-[#EFAFB7] text-[#8F2835] hover:bg-[#FCE8EB]'
+                              }`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>
+                                {isAutoLate ? 'เคลียร์บทลงโทษเข้าสาย' : 'ลบรายการนี้'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {canApproveLeave && otherLeavesOnFocused.length > 0 && (
+                <div className="rounded-2xl bg-[#EEF9F4] border-2 border-[#B6E4D4] p-3.5 sm:p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs sm:text-sm font-bold text-[#287863]">
+                      📋 รายการวันลา / บทลงโทษในวันที่ {focusedDate} (
+                      {otherLeavesOnFocused.length} รายการ)
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#7C5C4C]">
+                      ผู้จัดการสามารถลบประวัติหรือเคลียร์บทลงโทษเข้าสายได้ทันที
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {otherLeavesOnFocused.map((row) => {
+                      const isAutoLate = isAutoLateDeductionLeave(row);
+                      const badge = getStatusBadge(row.status);
+                      return (
+                        <div
+                          key={row.id}
+                          className="rounded-xl bg-white border border-[#C1E8DA] p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="space-y-0.5 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-[#5C3A21]">
+                              <span>
+                                {row.nickname} ·{' '}
+                                {isAutoLate
+                                  ? '⏱️ มาสายเกิน 30 นาที (ตัดวันลา 1 วัน)'
+                                  : getLeaveTypeDisplayLabel(row.leaveType)}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold ${badge.cls}`}
+                              >
+                                {badge.text}
+                              </span>
+                            </div>
+                            <p className="text-[#7C5C4C]">{row.reason}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => requestDeleteLeaveRecord(row)}
+                            className={`min-h-[38px] px-3 py-1.5 rounded-xl border font-bold inline-flex items-center gap-1 shrink-0 ${
+                              isAutoLate
+                                ? 'bg-[#FEF6E0] border-[#F0D395] text-[#9A4300] hover:bg-[#FCEBBF]'
+                                : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]'
+                            }`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>
+                              {isAutoLate
+                                ? 'เคลียร์บทลงโทษ (คืนวันลา)'
+                                : 'ลบข้อมูลวันนี้'}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </section>
 
             {/* Self-Cancellation Banner for Own Orange (submitted) Leave */}
@@ -961,7 +1560,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
 
               {selectedDates.length === 0 ? (
                 <div className="rounded-xl bg-white border border-dashed border-[#8FD0B9] px-3 py-2.5 text-xs text-[#7C5C4C]">
-                  ยังไม่ได้เลือกวัน — กรุณาจิ้มเลือกวันบนปฏิทินด้านบน (ช่องที่ขึ้น 🔒 หยุด หรือ 🔒 ติดแทนกะเช้า จะไม่สามารถเลือกได้)
+                  ยังไม่ได้เลือกวัน — กรุณาจิ้มเลือกวันบนปฏิทินด้านบน (เลือกได้ทุกวันยกเว้นวันหยุดประจำสัปดาห์ หรือวันที่มีเพื่อนขอลาแล้วและคุณติดแทนกะเช้า)
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
@@ -1110,7 +1709,10 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-bold text-[#5C3A21]">
-                          {row.nickname} · {getLeaveTypeDisplayLabel(row.leaveType)}
+                          {row.nickname} ·{' '}
+                          {isAutoLateDeductionLeave(row)
+                            ? '⏱️ มาสายเกิน 30 นาที (ตัดวันลา 1 วัน)'
+                            : getLeaveTypeDisplayLabel(row.leaveType)}
                         </span>
                         <span className="font-bold text-[#B85000] tabular-nums">
                           {getLeaveDatesList(row).join(', ')}
@@ -1137,7 +1739,11 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                           className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#3B947C] text-white font-bold inline-flex items-center gap-1 hover:bg-[#2F7D68] disabled:opacity-50"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>อนุมัติ (เปลี่ยนเป็นสีเขียว)</span>
+                          <span>
+                            {isAutoLateDeductionLeave(row)
+                              ? 'ยืนยันหักวันลา 1 วัน'
+                              : 'อนุมัติ (เปลี่ยนเป็นสีเขียว)'}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -1148,7 +1754,28 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                           className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC] disabled:opacity-50"
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          <span>ไม่อนุมัติ</span>
+                          <span>
+                            {isAutoLateDeductionLeave(row)
+                              ? 'ยกเว้น (คืนวันลา)'
+                              : 'ไม่อนุมัติ'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewingId === row.id}
+                          onClick={() => requestDeleteLeaveRecord(row)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-xl border font-bold inline-flex items-center gap-1 disabled:opacity-50 ${
+                            isAutoLateDeductionLeave(row)
+                              ? 'bg-[#FEF6E0] border-[#F0D395] text-[#9A4300] hover:bg-[#FCEBBF]'
+                              : 'bg-white border-[#EFAFB7] text-[#8F2835] hover:bg-[#FCE8EB]'
+                          }`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>
+                            {isAutoLateDeductionLeave(row)
+                              ? 'เคลียร์บทลงโทษเข้าสาย'
+                              : 'ลบรายการ'}
+                          </span>
                         </button>
                       </div>
                     </div>
@@ -1166,6 +1793,21 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
 
         {activeTab === 'history' && (
           <div className="space-y-3">
+            {canApproveLeave && leaves.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-3">
+                <span className="text-xs font-bold text-[#5C3A21]">
+                  จัดการประวัติวันลาและบทลงโทษ ({leaves.length} รายการ)
+                </span>
+                <button
+                  type="button"
+                  onClick={requestClearAllLeaves}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#FAD6DC]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>ล้างประวัติวันลาและบทลงโทษทั้งหมด</span>
+                </button>
+              </div>
+            )}
             {loadingList ? (
               <p className="py-8 text-center text-xs text-[#7C5C4C]">
                 กำลังโหลดประวัติคำขอลา...
@@ -1178,21 +1820,31 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
               leaves.map((row) => {
                 const badge = getStatusBadge(row.status);
                 const dates = getLeaveDatesList(row);
+                const isAutoLate = isAutoLateDeductionLeave(row);
                 const isOwnPending =
                   row.status === 'submitted' &&
+                  !isAutoLate &&
                   effectiveRequesterKey &&
                   resolveLeaveStaffKey(row) === effectiveRequesterKey;
 
                 return (
                   <div
                     key={row.id}
-                    className="rounded-2xl bg-white border border-[#C1E8DA] p-4 space-y-2.5"
+                    className={`rounded-2xl bg-white border p-4 space-y-2.5 ${
+                      isAutoLate ? 'border-[#EFAFB7]' : 'border-[#C1E8DA]'
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-bold text-sm text-[#5C3A21]">
                         {row.nickname} ·{' '}
-                        <span className="text-[#287863]">
-                          {getLeaveTypeDisplayLabel(row.leaveType)}
+                        <span
+                          className={
+                            isAutoLate ? 'text-[#8F2835]' : 'text-[#287863]'
+                          }
+                        >
+                          {isAutoLate
+                            ? '⏱️ มาสายเกิน 30 นาที (ตัดวันลาอัตโนมัติ 1 วัน)'
+                            : getLeaveTypeDisplayLabel(row.leaveType)}
                         </span>
                       </div>
                       <span
@@ -1227,22 +1879,26 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                         <button
                           type="button"
                           disabled={cancelingKey === `${row.id}_all`}
-                          onClick={async () => {
-                            setCancelingKey(`${row.id}_all`);
-                            try {
-                              await cancelOwnStaffLeaveDate({ leave: row });
-                              await loadLeaveData();
-                              setInfoMsg('ยกเลิกคำขอลาและคืนโควตาแล้ว');
-                            } catch (err) {
-                              setErrorMsg(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'ไม่สามารถยกเลิกคำขอลาได้'
-                              );
-                            } finally {
-                              setCancelingKey('');
-                            }
-                          }}
+                          onClick={() =>
+                            setConfirmAction({
+                              title: 'ยืนยันยกเลิกคำขอลาของฉัน',
+                              description: `ต้องการยกเลิกคำขอ "${getLeaveTypeDisplayLabel(
+                                row.leaveType
+                              )}" วันที่ ${dates.join(', ')} และคืนโควตาวันลาใช่หรือไม่?`,
+                              confirmLabel: 'ยืนยันยกเลิกวันลา',
+                              tone: 'warning',
+                              onConfirm: async () => {
+                                setCancelingKey(`${row.id}_all`);
+                                try {
+                                  await cancelOwnStaffLeaveDate({ leave: row });
+                                  await loadLeaveData();
+                                  setInfoMsg('ยกเลิกคำขอลาและคืนโควตาแล้ว');
+                                } finally {
+                                  setCancelingKey('');
+                                }
+                              },
+                            })
+                          }
                           className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1251,29 +1907,49 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                       </div>
                     )}
 
-                    {canApproveLeave && row.status === 'submitted' && (
+                    {canApproveLeave && (
                       <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#D5EFE5]">
+                        {row.status === 'submitted' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={reviewingId === row.id}
+                              onClick={() =>
+                                void handleAdminReview(row.id, 'approved')
+                              }
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#3B947C] text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-[#2F7D68] disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>อนุมัติ (ปรับเวรอัตโนมัติ)</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={reviewingId === row.id}
+                              onClick={() =>
+                                void handleAdminReview(row.id, 'rejected')
+                              }
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC] disabled:opacity-50"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>ไม่อนุมัติ</span>
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
-                          disabled={reviewingId === row.id}
-                          onClick={() =>
-                            void handleAdminReview(row.id, 'approved')
-                          }
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#3B947C] text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-[#2F7D68] disabled:opacity-50"
+                          onClick={() => requestDeleteLeaveRecord(row)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1 ${
+                            isAutoLate
+                              ? 'bg-[#FEF6E0] border-[#F0D395] text-[#9A4300] hover:bg-[#FCEBBF]'
+                              : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]'
+                          }`}
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>อนุมัติ (ปรับเวรอัตโนมัติ)</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={reviewingId === row.id}
-                          onClick={() =>
-                            void handleAdminReview(row.id, 'rejected')
-                          }
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC] disabled:opacity-50"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>ไม่อนุมัติ</span>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>
+                            {isAutoLate
+                              ? 'เคลียร์บทลงโทษเข้าสาย (คืนวันลา)'
+                              : 'ลบรายการนี้'}
+                          </span>
                         </button>
                       </div>
                     )}
@@ -1310,6 +1986,15 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
           </div>
         </div>
       )}
+
+      <ConfirmActionModal
+        action={confirmAction}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmAction(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
     </main>
   );
 }
