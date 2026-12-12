@@ -23,6 +23,14 @@ import {
   saveDriverWeatherAsset,
   saveSystemConfig,
   saveSystemThemeAssets,
+  subscribeAllHealthLogs,
+  subscribeAllStaffLeaves,
+  subscribeAllSupplies,
+  subscribeDriverStatus,
+  subscribeDriverWeatherAssets,
+  subscribeMorningCheckins,
+  subscribeStaffAttendanceHistory,
+  syncBuiltInUsersToFirestore,
   updateStaffLeaveStatus,
   updateSupplyRequestStatus,
 } from '../firebase';
@@ -44,6 +52,7 @@ import {
   SystemConfig,
   SystemThemeAssets,
   formatKidDisplayName,
+  isManagerUser,
 } from '../types';
 import {
   compressImageFile,
@@ -79,7 +88,14 @@ export function SettingsPage({
   onThemeUpdated,
   onUserUpdated,
 }: SettingsPageProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('controls');
+  const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
+  const isManager = !isMasterAdmin && isManagerUser(user);
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
+    !Boolean(user.isMasterAdmin || user.pin === '1942') && isManagerUser(user)
+      ? 'reports'
+      : 'controls'
+  );
 
   // Tab 1: Controls & Theme state
   const [allowWakeupDaily, setAllowWakeupDaily] = useState(
@@ -103,8 +119,6 @@ export function SettingsPage({
   const [errorMessage, setErrorMessage] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
 
-  const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
-
   // Driver Status (KOOK & KIK) & 4-Season Cartoons state
   const [driverStatus, setDriverStatus] = useState<DriverStatusConfig>(
     DEFAULT_DRIVER_STATUS
@@ -122,6 +136,8 @@ export function SettingsPage({
   const [reportCategory, setReportCategory] =
     useState<ReportCategory>('wakeup');
   const [loadingReports, setLoadingReports] = useState(false);
+  const [reviewingLeaveId, setReviewingLeaveId] = useState('');
+  const [syncingUsers, setSyncingUsers] = useState(false);
   const [wakeups, setWakeups] = useState<MorningCheckinRecord[]>([]);
   const [supplies, setSupplies] = useState<SupplyRequestRecord[]>([]);
   const [healths, setHealths] = useState<HealthLogRecord[]>([]);
@@ -152,8 +168,36 @@ export function SettingsPage({
   };
 
   useEffect(() => {
-    void loadDriverPanel();
-  }, []);
+    if (isManager && activeTab !== 'reports') {
+      setActiveTab('reports');
+    }
+  }, [isManager, activeTab]);
+
+  useEffect(() => {
+    if (isManager || activeTab !== 'controls') return;
+    const handleSubErr = (err: Error) => {
+      setErrorMessage(err.message || 'ไม่สามารถเชื่อมต่อข้อมูลคนขับรถแบบเรียลไทม์ได้');
+    };
+    const unsubStatus = subscribeDriverStatus(
+      (data) => setDriverStatus(data),
+      handleSubErr
+    );
+    const unsubAtt = subscribeStaffAttendanceHistory(
+      10,
+      (logs) => setRecentDriverLogs(logs),
+      handleSubErr,
+      true
+    );
+    const unsubAssets = subscribeDriverWeatherAssets(
+      (imgs) => setDriverWeatherAssets(imgs),
+      handleSubErr
+    );
+    return () => {
+      unsubStatus();
+      unsubAtt();
+      unsubAssets();
+    };
+  }, [isManager, activeTab]);
 
   const handleSaveDriverStatus = async () => {
     setSavingDriverStatus(true);
@@ -265,10 +309,88 @@ export function SettingsPage({
   };
 
   useEffect(() => {
-    if (activeTab === 'reports') {
-      void loadReports();
+    if (!isManager && activeTab !== 'reports') return;
+    setLoadingReports(true);
+    let readyCount = 0;
+    const markReady = () => {
+      readyCount += 1;
+      if (readyCount >= 5) setLoadingReports(false);
+    };
+    const handleSubErr = (err: Error) => {
+      setErrorMessage(err.message || 'ไม่สามารถเชื่อมต่อข้อมูลรายงานแบบเรียลไทม์ได้');
+      setLoadingReports(false);
+    };
+
+    const unsubWakeups = subscribeMorningCheckins(
+      100,
+      (items) => {
+        setWakeups(items);
+        markReady();
+      },
+      handleSubErr
+    );
+    const unsubSupplies = subscribeAllSupplies(
+      100,
+      (items) => {
+        setSupplies(items);
+        markReady();
+      },
+      handleSubErr
+    );
+    const unsubHealths = subscribeAllHealthLogs(
+      100,
+      (items) => {
+        setHealths(items);
+        markReady();
+      },
+      handleSubErr
+    );
+    const unsubAtt = subscribeStaffAttendanceHistory(
+      100,
+      (items) => {
+        setAttendances(items);
+        markReady();
+      },
+      handleSubErr,
+      true
+    );
+    const unsubLeaves = subscribeAllStaffLeaves(
+      100,
+      (items) => {
+        setLeaves(items);
+        markReady();
+      },
+      handleSubErr
+    );
+
+    return () => {
+      unsubWakeups();
+      unsubSupplies();
+      unsubHealths();
+      unsubAtt();
+      unsubLeaves();
+    };
+  }, [activeTab, isManager]);
+
+  const handleSyncBuiltInUsers = async () => {
+    setSyncingUsers(true);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      const count = await syncBuiltInUsersToFirestore();
+      setStatusMessage(
+        count > 0
+          ? `ซิงค์รายชื่อผู้ใช้ใหม่เข้า Firestore จำนวน ${count} คนเรียบร้อยแล้ว`
+          : 'รายชื่อผู้ใช้ทั้งหมด 21 คนซิงค์อยู่ใน Firestore ครบถ้วนแล้ว'
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถซิงค์รายชื่อเข้า Firestore ได้'
+      );
+    } finally {
+      setSyncingUsers(false);
     }
-  }, [activeTab]);
+  };
 
   const handleSaveControls = async () => {
     setSavingConfig(true);
@@ -386,15 +508,27 @@ export function SettingsPage({
     id: string,
     status: StaffLeaveRecord['status']
   ) => {
+    setReviewingLeaveId(id);
+    setStatusMessage('');
+    setErrorMessage('');
     try {
       await updateStaffLeaveStatus(id, status, user.pin);
       setLeaves((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, status } : item))
+        prev.map((item) =>
+          item.id === id ? { ...item, status, reviewedByPin: user.pin } : item
+        )
       );
+      if (status === 'approved') {
+        setStatusMessage('อนุมัติวันลาพนักงานเรียบร้อยแล้ว');
+      } else if (status === 'rejected') {
+        setStatusMessage('บันทึกไม่อนุมัติคำขอลาเรียบร้อยแล้ว');
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'อัปเดตสถานะไม่สำเร็จ'
       );
+    } finally {
+      setReviewingLeaveId('');
     }
   };
 
@@ -576,43 +710,48 @@ export function SettingsPage({
           <div>
             <p className="text-sm font-bold text-[#388575]">
               สวัสดี {user.isMasterAdmin ? 'ทีมงาน BARNHEM' : user.nickname}
+              {isManager ? ' · ผู้จัดการ' : ''}
             </p>
             <h1 className="text-xl sm:text-2xl font-bold text-[#4A2E20] font-display">
-              ตั้งค่าปุ่มคำสั่งเด็ก &amp; สรุปข้อมูล
+              {isManager
+                ? 'สรุปข้อมูลทั้งหมด & อนุมัติวันลา'
+                : 'ตั้งค่าปุ่มคำสั่งเด็ก & สรุปข้อมูล'}
             </h1>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <ChangePinButton user={user} onPinChanged={onUserUpdated} />
-          {/* Main 2-Tab Switcher */}
-          <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-[#FFF3E8] border border-[#EAD5C3]">
-            <button
-              type="button"
-              onClick={() => setActiveTab('controls')}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'controls'
-                  ? 'bg-white text-[#4A2E20] shadow-xs'
-                  : 'text-[#7C5C4C] hover:text-[#4A2E20]'
-              }`}
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-              <span>ตั้งค่า &amp; รูปธีม</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('reports')}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'reports'
-                  ? 'bg-white text-[#4A2E20] shadow-xs'
-                  : 'text-[#7C5C4C] hover:text-[#4A2E20]'
-              }`}
-            >
-              <TableProperties className="w-4 h-4" />
-              <span>ดูสรุปข้อมูลทั้งหมด</span>
-            </button>
+        {!isManager && (
+          <div className="flex flex-wrap items-center gap-2">
+            <ChangePinButton user={user} onPinChanged={onUserUpdated} />
+            {/* Main 2-Tab Switcher */}
+            <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-[#FFF3E8] border border-[#EAD5C3]">
+              <button
+                type="button"
+                onClick={() => setActiveTab('controls')}
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                  activeTab === 'controls'
+                    ? 'bg-white text-[#4A2E20] shadow-xs'
+                    : 'text-[#7C5C4C] hover:text-[#4A2E20]'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                <span>ตั้งค่า &amp; รูปธีม</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('reports')}
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                  activeTab === 'reports'
+                    ? 'bg-white text-[#4A2E20] shadow-xs'
+                    : 'text-[#7C5C4C] hover:text-[#4A2E20]'
+                }`}
+              >
+                <TableProperties className="w-4 h-4" />
+                <span>ดูสรุปข้อมูลทั้งหมด</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {statusMessage && (
@@ -627,7 +766,7 @@ export function SettingsPage({
       )}
 
       {/* TAB 1: Controls, Driver Status & Seasonal Theme Uploader */}
-      {activeTab === 'controls' && (
+      {!isManager && activeTab === 'controls' && (
         <div className="space-y-5">
           {/* Driver Status Card (KOOK & KIK) inside ตั้งค่าปุ่มคำสั่งเด็ก */}
           <section className="rounded-3xl bg-white border-2 border-[#B6E4D4] p-5 sm:p-6 shadow-sm space-y-5">
@@ -1196,7 +1335,7 @@ export function SettingsPage({
       )}
 
       {/* TAB 2: All Reports Summary & CSV Export */}
-      {activeTab === 'reports' && (
+      {(isManager || activeTab === 'reports') && (
         <section className="rounded-3xl bg-white border-2 border-[#EDD8C7] p-4 sm:p-6 shadow-sm space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex flex-wrap gap-1.5">
@@ -1225,7 +1364,22 @@ export function SettingsPage({
               ))}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isMasterAdmin && reportCategory === 'directory' && (
+                <button
+                  type="button"
+                  onClick={() => void handleSyncBuiltInUsers()}
+                  disabled={syncingUsers}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#287863] flex items-center gap-1.5 hover:bg-[#D8F2E8] disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${syncingUsers ? 'animate-spin' : ''}`}
+                  />
+                  <span>
+                    {syncingUsers ? 'กำลังซิงค์รายชื่อ...' : 'ซิงค์รายชื่อเข้า Firestore'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void loadReports()}
@@ -1380,23 +1534,41 @@ export function SettingsPage({
                             )}
                           </td>
                           <td className="p-3">
-                            <select
-                              value={row.status}
-                              onChange={(e) =>
-                                handleSupplyStatus(
-                                  row.id,
-                                  e.target.value as
-                                    | 'pending'
-                                    | 'approved'
-                                    | 'purchased'
-                                )
-                              }
-                              className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20]"
-                            >
-                              <option value="pending">รอดำเนินการ</option>
-                              <option value="approved">อนุมัติแล้ว</option>
-                              <option value="purchased">ซื้อเรียบร้อย</option>
-                            </select>
+                            {isManager ? (
+                              <span
+                                className={`inline-block rounded-xl border px-2.5 py-1 text-xs font-bold ${
+                                  row.status === 'purchased'
+                                    ? 'bg-[#D8F2E8] border-[#62B59E] text-[#1E6B53]'
+                                    : row.status === 'approved'
+                                    ? 'bg-[#DBEEFC] border-[#A9D4F5] text-[#2E6FA3]'
+                                    : 'bg-[#FFF0E0] border-[#F6B26B] text-[#B85000]'
+                                }`}
+                              >
+                                {row.status === 'purchased'
+                                  ? 'ซื้อเรียบร้อย'
+                                  : row.status === 'approved'
+                                  ? 'อนุมัติแล้ว'
+                                  : 'รอดำเนินการ'}
+                              </span>
+                            ) : (
+                              <select
+                                value={row.status}
+                                onChange={(e) =>
+                                  handleSupplyStatus(
+                                    row.id,
+                                    e.target.value as
+                                      | 'pending'
+                                      | 'approved'
+                                      | 'purchased'
+                                  )
+                                }
+                                className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20]"
+                              >
+                                <option value="pending">รอดำเนินการ</option>
+                                <option value="approved">อนุมัติแล้ว</option>
+                                <option value="purchased">ซื้อเรียบร้อย</option>
+                              </select>
+                            )}
                           </td>
                           <td className="p-3 tabular-nums text-[#7C5C4C]">
                             {formatThaiDateTime(row.createdAt)}
@@ -1606,22 +1778,47 @@ export function SettingsPage({
                               </button>
                             )}
                           </td>
-                          <td className="p-3">
+                          <td className="p-3 space-y-1.5">
                             <select
                               value={row.status}
+                              disabled={reviewingLeaveId === row.id}
                               onChange={(e) =>
                                 handleLeaveStatus(
                                   row.id,
                                   e.target.value as StaffLeaveRecord['status']
                                 )
                               }
-                              className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20]"
+                              className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20] disabled:opacity-50"
                             >
                               <option value="submitted">รออนุมัติ</option>
                               <option value="acknowledged">รับทราบแล้ว</option>
                               <option value="approved">อนุมัติแล้ว</option>
                               <option value="rejected">ไม่อนุมัติ</option>
                             </select>
+                            {row.status === 'submitted' && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={reviewingLeaveId === row.id}
+                                  onClick={() =>
+                                    void handleLeaveStatus(row.id, 'approved')
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-[#388575] text-white text-[11px] font-bold hover:bg-[#2E7062] disabled:opacity-50"
+                                >
+                                  อนุมัติ
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={reviewingLeaveId === row.id}
+                                  onClick={() =>
+                                    void handleLeaveStatus(row.id, 'rejected')
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-[11px] font-bold hover:bg-[#FAD6DC] disabled:opacity-50"
+                                >
+                                  ไม่อนุมัติ
+                                </button>
+                              </div>
+                            )}
                           </td>
                           <td className="p-3 tabular-nums text-[#7C5C4C]">
                             {formatThaiDateTime(row.createdAt)}

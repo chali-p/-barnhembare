@@ -249,6 +249,23 @@ export function hasMobilePhone(
   return MOBILE_KID_NAMES.has(cleanName);
 }
 
+export function isManagerUser(
+  user?: {
+    pin?: string;
+    userId?: string;
+    nickname?: string;
+    position?: UserPosition;
+    isMasterAdmin?: boolean;
+  } | null
+): boolean {
+  if (!user || user.isMasterAdmin || user.pin === '1942') return false;
+  if (user.position === 'ผู้จัดการ') return true;
+  const cleanPin = String(user.pin || user.userId || '').trim();
+  if (cleanPin === '9015' || cleanPin === '4382') return true;
+  const cleanName = (user.nickname || '').trim();
+  return cleanName === 'SuSan' || cleanName === 'พี่เหว่า';
+}
+
 export function formatKidDisplayName(
   nickname: string,
   userOrPin?:

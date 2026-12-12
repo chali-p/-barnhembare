@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
+  Unsubscribe,
   addDoc,
   collection,
   deleteDoc,
@@ -10,6 +11,7 @@ import {
   getDocs,
   getFirestore,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -46,7 +48,9 @@ import {
 } from './types';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = firebaseConfig.firestoreDatabaseId
+  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 
 export enum OperationType {
@@ -75,11 +79,11 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(
+export function formatFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
-): never {
+): Error {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -97,8 +101,17 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  const serialized = JSON.stringify(errInfo);
+  console.error('Firestore Error: ', serialized);
+  return new Error(serialized);
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  throw formatFirestoreError(error, operationType, path);
 }
 
 export async function testConnection(): Promise<boolean> {
@@ -175,6 +188,19 @@ export async function getUserByPin(pin: string): Promise<BarnhemUser | null> {
           }
         }
       }
+      // Lazily ensure built-in user document exists in Firestore users/{pin}
+      try {
+        await setDoc(doc(db, 'users', builtIn.pin), {
+          userId: builtIn.pin,
+          nickname: builtIn.nickname,
+          role: builtIn.role,
+          pin: builtIn.pin,
+          staffKey: builtIn.staffKey || '',
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Ignore if rules block auto-create; built-in profile still works seamlessly
+      }
       return {
         userId: builtIn.pin,
         nickname: builtIn.nickname,
@@ -190,6 +216,31 @@ export async function getUserByPin(pin: string): Promise<BarnhemUser | null> {
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
+}
+
+export async function syncBuiltInUsersToFirestore(): Promise<number> {
+  let createdCount = 0;
+  for (const member of BUILT_IN_USERS) {
+    if (member.pin === '1942') continue;
+    const ref = doc(db, 'users', member.pin);
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          userId: member.pin,
+          nickname: member.nickname,
+          role: member.role,
+          pin: member.pin,
+          staffKey: member.staffKey || '',
+          createdAt: serverTimestamp(),
+        });
+        createdCount += 1;
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${member.pin}`);
+    }
+  }
+  return createdCount;
 }
 
 export async function isPinAlreadyInUse(pin: string): Promise<boolean> {
@@ -1568,4 +1619,531 @@ export async function fetchAllReports(maxRows = 100): Promise<{
   ]);
 
   return { wakeups, supplies, healths, attendances, leaves };
+}
+
+// --- Real-time Firestore Subscriptions (onSnapshot) ---
+export function subscribeSystemConfig(
+  onData: (cfg: SystemConfig) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'system_settings/config';
+  return onSnapshot(
+    doc(db, 'system_settings', 'config'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(DEFAULT_SYSTEM_CONFIG);
+        return;
+      }
+      const data = snap.data() as Partial<SystemConfig>;
+      onData({
+        allowWakeupDaily: Boolean(data.allowWakeupDaily),
+        enableShopping:
+          data.enableShopping !== undefined ? Boolean(data.enableShopping) : true,
+        enableHealth:
+          data.enableHealth !== undefined ? Boolean(data.enableHealth) : true,
+        updatedByPin: data.updatedByPin,
+        updatedAt: data.updatedAt,
+      });
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.GET, path));
+    }
+  );
+}
+
+export function subscribeSystemThemeAssets(
+  onData: (assets: SystemThemeAssets) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'system_settings/theme_assets';
+  return onSnapshot(
+    doc(db, 'system_settings', 'theme_assets'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData({
+          menuGridImage: '',
+          registerBannerImage: '',
+          themeLabel: 'ค่าเริ่มต้น',
+        });
+        return;
+      }
+      const data = snap.data() as Partial<SystemThemeAssets>;
+      onData({
+        menuGridImage:
+          typeof data.menuGridImage === 'string' ? data.menuGridImage : '',
+        registerBannerImage:
+          typeof data.registerBannerImage === 'string'
+            ? data.registerBannerImage
+            : '',
+        themeLabel:
+          typeof data.themeLabel === 'string' ? data.themeLabel : 'ค่าเริ่มต้น',
+      });
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.GET, path));
+    }
+  );
+}
+
+export function subscribeRosterMode(
+  onData: (mode: RosterModeConfig) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'system_settings/roster_mode';
+  return onSnapshot(
+    doc(db, 'system_settings', 'roster_mode'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(DEFAULT_ROSTER_MODE);
+        return;
+      }
+      const data = snap.data() as Partial<RosterModeConfig>;
+      onData({
+        schoolMode:
+          data.schoolMode === 'school_holiday' ? 'school_holiday' : 'normal',
+        weekendSchool: Boolean(data.weekendSchool),
+        updatedByPin: data.updatedByPin,
+        updatedAt: data.updatedAt,
+      });
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.GET, path));
+    }
+  );
+}
+
+export function subscribeDriverStatus(
+  onData: (status: DriverStatusConfig) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'system_settings/driver_status';
+  return onSnapshot(
+    doc(db, 'system_settings', 'driver_status'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(DEFAULT_DRIVER_STATUS);
+        return;
+      }
+      const data = snap.data() as Partial<DriverStatusConfig>;
+      onData({
+        kookStatus: data.kookStatus || 'at_foundation',
+        kookNote: typeof data.kookNote === 'string' ? data.kookNote : '',
+        kookStartedAt:
+          typeof data.kookStartedAt === 'string' ? data.kookStartedAt : '',
+        kookStartedAtMs:
+          typeof data.kookStartedAtMs === 'number' ? data.kookStartedAtMs : 0,
+        kookDateKey:
+          typeof data.kookDateKey === 'string' ? data.kookDateKey : '',
+        kikStatus: data.kikStatus || 'at_foundation',
+        kikNote: typeof data.kikNote === 'string' ? data.kikNote : '',
+        kikStartedAt:
+          typeof data.kikStartedAt === 'string' ? data.kikStartedAt : '',
+        kikStartedAtMs:
+          typeof data.kikStartedAtMs === 'number' ? data.kikStartedAtMs : 0,
+        kikDateKey: typeof data.kikDateKey === 'string' ? data.kikDateKey : '',
+        updatedByPin: data.updatedByPin,
+        updatedAt: data.updatedAt ?? null,
+      });
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.GET, path));
+    }
+  );
+}
+
+export function subscribeWeatherPin(
+  onData: (pin: WeatherPinConfig | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'weather_pin/current';
+  return onSnapshot(
+    doc(db, 'weather_pin', 'current'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data() as Partial<WeatherPinConfig>;
+      onData({
+        weather: data.weather || 'clear',
+        tempC: typeof data.tempC === 'number' ? data.tempC : 30,
+        source: data.source === 'manual' ? 'manual' : 'auto',
+        pinnedByName:
+          typeof data.pinnedByName === 'string'
+            ? data.pinnedByName
+            : 'ระบบอัตโนมัติ',
+        updatedByPin: data.updatedByPin,
+        updatedAt: data.updatedAt ?? null,
+      });
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.GET, path));
+    }
+  );
+}
+
+export function subscribeDriverWeatherAssets(
+  onData: (assets: DriverWeatherAssetsMap) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'driver_weather_assets';
+  const q = query(
+    collection(db, colName),
+    where('slotId', 'in', DRIVER_WEATHER_SLOTS),
+    limit(16)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const map: DriverWeatherAssetsMap = {};
+      snap.docs.forEach((d) => {
+        const data = d.data() as { slotId?: DriverWeatherSlotId; imageDataUrl?: string };
+        const slotId = data.slotId || (d.id as DriverWeatherSlotId);
+        if (data.imageDataUrl && DRIVER_WEATHER_SLOTS.includes(slotId)) {
+          map[slotId] = data.imageDataUrl;
+        }
+      });
+      onData(map);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeDriverUnavailability(
+  onData: (records: DriverUnavailabilityRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'driver_unavailability';
+  const q = query(
+    collection(db, colName),
+    where('staffKey', 'in', ['kook', 'kik']),
+    limit(250)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map(
+          (d) =>
+            ({
+              id: d.id,
+              ...(d.data() as Omit<DriverUnavailabilityRecord, 'id'>),
+            })
+        )
+      );
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeOtLogs(
+  maxRows: number,
+  onData: (logs: OtLogRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'ot_logs';
+  const q = query(
+    collection(db, colName),
+    where('staffKey', 'in', ['kook', 'kik']),
+    limit(Math.max(maxRows, 300))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<OtLogRecord, 'id'>) })
+      );
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt, b.startedAtMs || 0) -
+          getCreatedAtSortScore(a.createdAt, a.startedAtMs || 0)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeOtRedemptions(
+  maxRows: number,
+  onData: (items: OtRedemptionRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'ot_redemptions';
+  const q = query(
+    collection(db, colName),
+    where('staffKey', 'in', ['kook', 'kik']),
+    limit(Math.max(maxRows, 250))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<OtRedemptionRecord, 'id'>) })
+      );
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeDriverLogs(
+  maxRows: number,
+  onData: (items: DriverLogRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'driver_logs';
+  const q = query(
+    collection(db, colName),
+    where('staffKey', 'in', ['kook', 'kik']),
+    limit(Math.max(maxRows, 250))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<DriverLogRecord, 'id'>) })
+      );
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeStaffAttendanceHistory(
+  maxRows: number,
+  onData: (items: StaffAttendanceRecord[]) => void,
+  onError?: (err: Error) => void,
+  excludeMasterAdmin = false
+): Unsubscribe {
+  const colName = 'staff_attendance';
+  const q = query(
+    collection(db, colName),
+    where('userId', '>=', '0000'),
+    where('userId', '<=', '9999'),
+    limit(Math.max(maxRows, 300))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      let items = snap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<StaffAttendanceRecord, 'id'>) })
+      );
+      if (excludeMasterAdmin) {
+        items = items.filter(
+          (r) => r.userId !== '1942' && r.nickname !== 'ผู้ดูแลระบบ'
+        );
+      }
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeAllStaffLeaves(
+  maxRows: number,
+  onData: (items: StaffLeaveRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'staff_leaves';
+  const q = query(
+    collection(db, colName),
+    where('userId', '>=', '0000'),
+    where('userId', '<=', '9999'),
+    limit(Math.max(maxRows, 300))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<StaffLeaveRecord, 'id'>) }))
+        .filter((r) => r.userId !== '1942' && r.nickname !== 'ผู้ดูแลระบบ');
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeUserSupplyRequests(
+  pin: string,
+  onData: (items: SupplyRequestRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'supply_requests';
+  const q = query(
+    collection(db, colName),
+    where('userId', '==', pin),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<SupplyRequestRecord, 'id'>) })
+      );
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeUserHealthLogs(
+  pin: string,
+  onData: (items: HealthLogRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'health_logs';
+  const q = query(
+    collection(db, colName),
+    where('userId', '==', pin),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<HealthLogRecord, 'id'>) })
+      );
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeMorningCheckins(
+  maxRows: number,
+  onData: (items: MorningCheckinRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'morning_checkins';
+  const q = query(
+    collection(db, colName),
+    where('userId', '>=', '0000'),
+    where('userId', '<=', '9999'),
+    limit(Math.max(maxRows, 300))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map(
+          (d) =>
+            ({ id: d.id, ...(d.data() as Omit<MorningCheckinRecord, 'id'>) })
+        )
+        .filter((r) => r.userId !== '1942' && r.nickname !== 'ผู้ดูแลระบบ');
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeAllSupplies(
+  maxRows: number,
+  onData: (items: SupplyRequestRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'supply_requests';
+  const q = query(
+    collection(db, colName),
+    where('userId', '>=', '0000'),
+    where('userId', '<=', '9999'),
+    limit(Math.max(maxRows, 300))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map(
+          (d) =>
+            ({ id: d.id, ...(d.data() as Omit<SupplyRequestRecord, 'id'>) })
+        )
+        .filter((r) => r.userId !== '1942' && r.nickname !== 'ผู้ดูแลระบบ');
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export function subscribeAllHealthLogs(
+  maxRows: number,
+  onData: (items: HealthLogRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'health_logs';
+  const q = query(
+    collection(db, colName),
+    where('userId', '>=', '0000'),
+    where('userId', '<=', '9999'),
+    limit(Math.max(maxRows, 300))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<HealthLogRecord, 'id'>) }))
+        .filter((r) => r.userId !== '1942' && r.nickname !== 'ผู้ดูแลระบบ');
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
 }

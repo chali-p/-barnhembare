@@ -15,15 +15,15 @@ import {
 import {
   DEFAULT_DRIVER_STATUS,
   DEFAULT_ROSTER_MODE,
-  fetchAllStaffLeaves,
-  fetchDriverStatus,
-  fetchOtLogs,
-  fetchRosterMode,
-  fetchStaffAttendanceHistory,
   saveRosterMode,
   startDriverSession,
   stopDriverSession,
   submitStaffAttendance,
+  subscribeAllStaffLeaves,
+  subscribeDriverStatus,
+  subscribeOtLogs,
+  subscribeRosterMode,
+  subscribeStaffAttendanceHistory,
 } from '../firebase';
 import {
   BarnhemUser,
@@ -135,38 +135,50 @@ export function AttendancePage({
   }, [staffKey]);
 
   useEffect(() => {
-    let active = true;
-    const loadData = async () => {
-      setLoadingRoster(true);
-      try {
-        const [mode, leaves, att, dStatus, ots] = await Promise.all([
-          fetchRosterMode(),
-          fetchAllStaffLeaves(100),
-          fetchStaffAttendanceHistory(120),
-          fetchDriverStatus(),
-          fetchOtLogs(40),
-        ]);
-        if (!active) return;
-        setRosterMode(mode);
-        setAllLeaves(leaves);
-        setHistory(att);
-        setDriverStatus(dStatus);
-        setOtLogs(ots);
-      } catch (err) {
-        if (active) {
-          setErrorMsg(
-            err instanceof Error
-              ? err.message
-              : 'ไม่สามารถโหลดข้อมูลตารางเวรได้'
-          );
-        }
-      } finally {
-        if (active) setLoadingRoster(false);
-      }
+    setLoadingRoster(true);
+    let readyCount = 0;
+    const markReady = () => {
+      readyCount += 1;
+      if (readyCount >= 2) setLoadingRoster(false);
     };
-    void loadData();
+    const handleSubErr = (err: Error) => {
+      setErrorMsg(err.message || 'ไม่สามารถโหลดข้อมูลตารางเวรได้');
+      setLoadingRoster(false);
+    };
+
+    const unsubMode = subscribeRosterMode((mode) => {
+      setRosterMode(mode);
+      markReady();
+    }, handleSubErr);
+    const unsubLeaves = subscribeAllStaffLeaves(
+      100,
+      (leaves) => {
+        setAllLeaves(leaves);
+        markReady();
+      },
+      handleSubErr
+    );
+    const unsubAtt = subscribeStaffAttendanceHistory(
+      120,
+      (att) => setHistory(att),
+      handleSubErr
+    );
+    const unsubDriver = subscribeDriverStatus(
+      (dStatus) => setDriverStatus(dStatus),
+      handleSubErr
+    );
+    const unsubOt = subscribeOtLogs(
+      40,
+      (ots) => setOtLogs(ots),
+      handleSubErr
+    );
+
     return () => {
-      active = false;
+      unsubMode();
+      unsubLeaves();
+      unsubAtt();
+      unsubDriver();
+      unsubOt();
     };
   }, []);
 

@@ -11,7 +11,11 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { fetchUserHealthLogs, submitHealthLog } from '../firebase';
+import {
+  fetchUserHealthLogs,
+  submitHealthLog,
+  subscribeUserHealthLogs,
+} from '../firebase';
 import {
   BarnhemUser,
   HEALTH_CONDITION_OPTIONS,
@@ -107,8 +111,48 @@ export function HealthPage({
   }, [user.pin]);
 
   useEffect(() => {
-    void loadHealthLogs();
-  }, [loadHealthLogs]);
+    setLoadingHistory(true);
+    const unsubscribe = subscribeUserHealthLogs(
+      user.pin,
+      (logs) => {
+        setHistoryLogs(logs);
+        setLoadingHistory(false);
+
+        if (logs.length > 0) {
+          const currentMonth = getCurrentMonthKey();
+          const priorMonthLog =
+            logs.find((item) => item.monthKey !== currentMonth) || logs[0];
+          setPreviousLog(priorMonthLog);
+
+          if (priorMonthLog.shirtSize) {
+            setShirtSize(priorMonthLog.shirtSize);
+          }
+          if (priorMonthLog.shoeSize && priorMonthLog.shoeSize >= 30) {
+            setShoeSize(priorMonthLog.shoeSize);
+          }
+          setWeightKg((prev) =>
+            prev === '' && priorMonthLog.weightKg
+              ? String(priorMonthLog.weightKg)
+              : prev
+          );
+          setHeightCm((prev) =>
+            prev === '' && priorMonthLog.heightCm
+              ? String(priorMonthLog.heightCm)
+              : prev
+          );
+        }
+      },
+      (err) => {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'ไม่สามารถโหลดข้อมูลสุขภาพย้อนหลังได้'
+        );
+        setLoadingHistory(false);
+      }
+    );
+    return unsubscribe;
+  }, [user.pin]);
 
   const adjustMetric = (
     setter: React.Dispatch<React.SetStateAction<string>>,

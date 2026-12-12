@@ -1,28 +1,24 @@
-import appletFirebaseConfig from '../firebase-applet-config.json';
-
 /**
  * BARNHEM Firebase Configuration
- * แยกไฟล์ตั้งค่าไว้เพื่อให้เปลี่ยนโปรเจกต์ Firebase ใหม่ได้ทันที
- * โดยค่าเริ่มต้นจะดึงจาก firebase-applet-config.json ของโปรเจกต์นี้
+ * เชื่อมต่อกับโปรเจกต์ Firebase จริง: barnhembare-line
  */
 export interface BarnhemFirebaseConfig {
   projectId: string;
   appId: string;
   apiKey: string;
   authDomain: string;
-  firestoreDatabaseId: string;
   storageBucket?: string;
   messagingSenderId?: string;
   measurementId?: string;
+  firestoreDatabaseId?: string;
 }
 
 export const firebaseConfig: BarnhemFirebaseConfig = {
-  projectId: appletFirebaseConfig.projectId,
-  appId: appletFirebaseConfig.appId,
-  apiKey: appletFirebaseConfig.apiKey,
-  authDomain: appletFirebaseConfig.authDomain,
-  firestoreDatabaseId: appletFirebaseConfig.firestoreDatabaseId,
-  storageBucket: appletFirebaseConfig.storageBucket,
-  messagingSenderId: appletFirebaseConfig.messagingSenderId,
-  measurementId: appletFirebaseConfig.measurementId,
+  apiKey: 'AIzaSyApN3chc-80-QMziIausVnQHuEaXoTDcts',
+  authDomain: 'barnhembare-line.firebaseapp.com',
+  projectId: 'barnhembare-line',
+  storageBucket: 'barnhembare-line.firebasestorage.app',
+  messagingSenderId: '540831652490',
+  appId: '1:540831652490:web:29c1161d842a521caa2b73',
+  measurementId: 'G-0KNV89DFY5',
 };

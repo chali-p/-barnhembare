@@ -9,6 +9,7 @@ import {
   MENU_METADATA,
   STAFF_ONLY_PAGES,
   formatKidDisplayName,
+  isManagerUser,
 } from '../types';
 import { AnywhereDoor } from './AnywhereDoor';
 import { BearAlertBox, BearPawIcon } from './BearIcons';
@@ -89,6 +90,13 @@ export function PinPadScreen({
       }
       if (user.role !== 'kid' && isKidOnlyTarget) {
         triggerError('เมนูเบิกรายการซื้อของใช้ สำหรับน้องๆ (เด็ก) เท่านั้นนะ', false);
+        return;
+      }
+      if (isManagerUser(user) && targetPage === 'attendance') {
+        triggerError(
+          'สิทธิ์ผู้จัดการสามารถดูข้อมูลสรุปทั้งหมดและอนุมัติวันลาพนักงานได้เท่านั้นค่ะ',
+          false
+        );
         return;
       }
       setUnlockedUser(user);

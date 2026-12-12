@@ -39,6 +39,13 @@ import {
   startDriverSession,
   stopDriverSession,
   submitOtRedemption,
+  subscribeDriverLogs,
+  subscribeDriverStatus,
+  subscribeDriverUnavailability,
+  subscribeDriverWeatherAssets,
+  subscribeOtLogs,
+  subscribeOtRedemptions,
+  subscribeWeatherPin,
   toggleDriverUnavailability,
   updateOtLogByAdmin,
 } from '../firebase';
@@ -55,6 +62,7 @@ import {
   OtRedemptionRecord,
   WeatherMood,
   WeatherPinConfig,
+  isManagerUser,
 } from '../types';
 import { formatThaiDateTime, getTodayDateInput } from '../utils/imageCompress';
 import { formatDateStrLocal, resolveStaffKey } from '../utils/rosterSchedule';
@@ -216,6 +224,7 @@ export function DriverStatusPage({
 }: DriverStatusPageProps) {
   const staffKey = useMemo(() => resolveStaffKey(user), [user]);
   const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
+  const isManager = !isMasterAdmin && isManagerUser(user);
   const canQuickUpdate =
     staffKey === 'kook' || staffKey === 'kik' || isMasterAdmin;
 
@@ -366,6 +375,51 @@ export function DriverStatusPage({
 
   useEffect(() => {
     void loadDriverPanel(true);
+    const handleSubErr = (err: Error) => {
+      setErrorMessage(err.message || 'ไม่สามารถเชื่อมต่อข้อมูลคนขับรถแบบเรียลไทม์ได้');
+    };
+    const unsubStatus = subscribeDriverStatus(
+      (data) => setDriverStatus(data),
+      handleSubErr
+    );
+    const unsubLogs = subscribeDriverLogs(
+      20,
+      (logs) => setDriverLogs(logs),
+      handleSubErr
+    );
+    const unsubWeather = subscribeWeatherPin((pinData) => {
+      if (pinData) {
+        setWeatherPin(pinData);
+      }
+    }, handleSubErr);
+    const unsubAssets = subscribeDriverWeatherAssets(
+      (assets) => setWeatherAssets(assets),
+      handleSubErr
+    );
+    const unsubUnavail = subscribeDriverUnavailability(
+      (records) => setUnavailRecords(records),
+      handleSubErr
+    );
+    const unsubOt = subscribeOtLogs(
+      150,
+      (logs) => setOtLogs(logs),
+      handleSubErr
+    );
+    const unsubRedeem = subscribeOtRedemptions(
+      60,
+      (items) => setOtRedemptions(items),
+      handleSubErr
+    );
+
+    return () => {
+      unsubStatus();
+      unsubLogs();
+      unsubWeather();
+      unsubAssets();
+      unsubUnavail();
+      unsubOt();
+      unsubRedeem();
+    };
   }, []);
 
   const handlePinWeather = async (mood: WeatherMood) => {
@@ -1056,17 +1110,19 @@ export function DriverStatusPage({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <ChangePinButton user={user} onPinChanged={onUserUpdated} />
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#5C3A21] inline-flex items-center justify-center gap-1.5 hover:bg-[#D8F2E8] transition-colors shrink-0"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#287863]" />
-            <span>ตั้งค่า &amp; รูป 4 ฤดู</span>
-          </button>
-        </div>
+        {!isManager && (
+          <div className="flex flex-wrap items-center gap-2">
+            <ChangePinButton user={user} onPinChanged={onUserUpdated} />
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#5C3A21] inline-flex items-center justify-center gap-1.5 hover:bg-[#D8F2E8] transition-colors shrink-0"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#287863]" />
+              <span>ตั้งค่า &amp; รูป 4 ฤดู</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {statusMessage && (

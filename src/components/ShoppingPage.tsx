@@ -10,7 +10,11 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { fetchUserSupplyRequests, submitSupplyRequest } from '../firebase';
+import {
+  fetchUserSupplyRequests,
+  submitSupplyRequest,
+  subscribeUserSupplyRequests,
+} from '../firebase';
 import {
   BarnhemUser,
   SUPPLY_CATEGORIES,
@@ -95,10 +99,23 @@ export function ShoppingPage({
   }, [user]);
 
   useEffect(() => {
-    if (activeTab === 'history') {
-      void loadHistory();
-    }
-  }, [activeTab, loadHistory]);
+    if (activeTab !== 'history') return;
+    setLoadingHistory(true);
+    const unsubscribe = subscribeUserSupplyRequests(
+      user.pin,
+      (items) => {
+        setHistoryList(items);
+        setLoadingHistory(false);
+      },
+      (err) => {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'ไม่สามารถโหลดประวัติรายการได้'
+        );
+        setLoadingHistory(false);
+      }
+    );
+    return unsubscribe;
+  }, [activeTab, user.pin]);
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

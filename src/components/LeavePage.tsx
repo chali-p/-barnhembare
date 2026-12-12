@@ -18,6 +18,8 @@ import {
   fetchAllStaffLeaves,
   fetchRosterMode,
   submitStaffLeave,
+  subscribeAllStaffLeaves,
+  subscribeRosterMode,
   updateStaffLeaveStatus,
 } from '../firebase';
 import {
@@ -27,6 +29,7 @@ import {
   RosterModeConfig,
   StaffLeaveRecord,
   StaffLeaveType,
+  isManagerUser,
 } from '../types';
 import {
   compressImageFile,
@@ -116,6 +119,8 @@ export function getLeaveTypeDisplayLabel(type: StaffLeaveType): string {
 
 export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
   const isMasterAdmin = Boolean(user.isMasterAdmin || user.pin === '1942');
+  const isManager = !isMasterAdmin && isManagerUser(user);
+  const canApproveLeave = isMasterAdmin || isManager;
   const myStaffKey = useMemo(() => resolveStaffKey(user), [user]);
 
   const [activeTab, setActiveTab] = useState<'calendar' | 'history'>('calendar');
@@ -171,7 +176,27 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
   };
 
   useEffect(() => {
-    void loadLeaveData();
+    setLoadingList(true);
+    const handleSubErr = (err: Error) => {
+      setErrorMsg(err.message || 'ไม่สามารถโหลดข้อมูลการลาได้');
+      setLoadingList(false);
+    };
+    const unsubMode = subscribeRosterMode(
+      (mode) => setRosterMode(mode),
+      handleSubErr
+    );
+    const unsubLeaves = subscribeAllStaffLeaves(
+      150,
+      (allLeaves) => {
+        setLeaves(allLeaves);
+        setLoadingList(false);
+      },
+      handleSubErr
+    );
+    return () => {
+      unsubMode();
+      unsubLeaves();
+    };
   }, []);
 
   const currentYear = calMonth.year;
@@ -300,6 +325,8 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     setFocusedDate(dateStr);
     setErrorMsg('');
     setInfoMsg('');
+
+    if (isManager) return;
 
     const weeklyOff = isWeeklyOffDay(effectiveRequesterKey, dateStr);
     if (weeklyOff) return;
@@ -503,17 +530,24 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
             <div className="min-w-0">
               <p className="text-sm font-bold text-[#287863]">
                 สวัสดี {user.nickname}
+                {isManager ? ' · ผู้จัดการ' : ''}
               </p>
               <h1 className="text-xl sm:text-2xl font-bold text-[#5C3A21] font-display">
-                แจ้งลางานล่วงหน้า &amp; ปฏิทินทีม
+                {isManager
+                  ? 'ปฏิทินวันลาทีม & อนุมัติวันลาพนักงาน'
+                  : 'แจ้งลางานล่วงหน้า & ปฏิทินทีม'}
               </h1>
               <p className="text-xs text-[#7C5C4C]">
-                ล็อกวันหยุดประจำสัปดาห์ + ล็อกกะเช้าแทนกะอัตโนมัติ (โควตา {ANNUAL_LEAVE_QUOTA} วัน/ปี)
+                {isManager
+                  ? 'ตรวจสอบโควตาวันลา ตารางแทนกะอัตโนมัติ และอนุมัติ/ไม่อนุมัติคำขอลาพนักงาน'
+                  : `ล็อกวันหยุดประจำสัปดาห์ + ล็อกกะเช้าแทนกะอัตโนมัติ (โควตา ${ANNUAL_LEAVE_QUOTA} วัน/ปี)`}
               </p>
             </div>
           </div>
 
-          <ChangePinButton user={user} onPinChanged={onUserUpdated} />
+          {!isManager && (
+            <ChangePinButton user={user} onPinChanged={onUserUpdated} />
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4]">
@@ -527,7 +561,9 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
             }`}
           >
             <CalendarDays className="w-4 h-4 text-[#287863]" />
-            <span>ปฏิทิน &amp; ขอลาหยุด</span>
+            <span>
+              {isManager ? 'ปฏิทินทีม & อนุมัติวันลา' : 'ปฏิทิน & ขอลาหยุด'}
+            </span>
           </button>
           <button
             type="button"
@@ -561,26 +597,30 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
 
         {activeTab === 'calendar' && (
           <div className="space-y-5">
-            {isMasterAdmin && (
+            {canApproveLeave && (
               <div className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-bold text-[#5C3A21]">
-                    ผู้ดูแล 1942 — มุมมองปฏิทินของ:
+                    {isMasterAdmin
+                      ? 'ผู้ดูแล 1942 — มุมมองปฏิทินของ:'
+                      : `มุมมองผู้จัดการ (${user.nickname}) — โควตาวันลาพนักงาน`}
                   </span>
-                  <select
-                    value={previewStaffKey}
-                    onChange={(e) => {
-                      setPreviewStaffKey(e.target.value as CoreStaffKey);
-                      setSelectedDates([]);
-                    }}
-                    className="rounded-xl bg-white border border-[#B6E4D4] px-3 py-1.5 font-bold text-[#5C3A21]"
-                  >
-                    {CORE_STAFF_MEMBERS.map((m) => (
-                      <option key={m.staffKey} value={m.staffKey}>
-                        {m.nickname}
-                      </option>
-                    ))}
-                  </select>
+                  {isMasterAdmin && (
+                    <select
+                      value={previewStaffKey}
+                      onChange={(e) => {
+                        setPreviewStaffKey(e.target.value as CoreStaffKey);
+                        setSelectedDates([]);
+                      }}
+                      className="rounded-xl bg-white border border-[#B6E4D4] px-3 py-1.5 font-bold text-[#5C3A21]"
+                    >
+                      {CORE_STAFF_MEMBERS.map((m) => (
+                        <option key={m.staffKey} value={m.staffKey}>
+                          {m.nickname}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
@@ -651,7 +691,9 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                     {THAI_MONTHS[calMonth.month]} {calMonth.year + 543}
                   </div>
                   <div className="text-[11px] text-[#7C5C4C]">
-                    จิ้มเลือกวันที่ต้องการลาบนปฏิทิน (เลือกได้หลายวัน)
+                    {isManager
+                      ? 'แตะที่วันที่บนปฏิทินเพื่อดูรายละเอียดวันลาและตารางแทนกะอัตโนมัติ'
+                      : 'จิ้มเลือกวันที่ต้องการลาบนปฏิทิน (เลือกได้หลายวัน)'}
                   </div>
                 </div>
                 <button
@@ -896,7 +938,8 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
               </div>
             </section>
 
-            {/* Leave Submission Form */}
+            {/* Leave Submission Form (Nannies & 1942 Only — hidden for managers) */}
+            {!isManager && (
             <form
               onSubmit={handleSubmit}
               className="rounded-2xl bg-[#F6FCF9] border-2 border-[#B6E4D4] p-4 space-y-4"
@@ -1051,12 +1094,13 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                 <Send className="w-4 h-4" />
               </button>
             </form>
+            )}
 
-            {/* Manager 1942 Quick Pending Approvals Box right under form */}
-            {isMasterAdmin && pendingApprovals.length > 0 && (
+            {/* Manager / 1942 Quick Pending Approvals Box */}
+            {canApproveLeave && pendingApprovals.length > 0 && (
               <section className="rounded-2xl bg-[#FFF0E0] border-2 border-[#F6B26B] p-4 space-y-3">
                 <div className="text-sm font-bold text-[#9A4300]">
-                  รายการรออนุมัติ (สำหรับผู้ดูแล 1942 — {pendingApprovals.length} รายการ)
+                  รายการรออนุมัติ (อนุมัติวันลาพนักงาน — {pendingApprovals.length} รายการ)
                 </div>
                 <div className="space-y-2.5">
                   {pendingApprovals.map((row) => (
@@ -1073,6 +1117,16 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                         </span>
                       </div>
                       <p className="text-[#5C3A21]">{row.reason}</p>
+                      {row.attachmentImage && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewPhoto(row.attachmentImage || '')}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-[#287863] hover:underline"
+                        >
+                          <FileImage className="w-3.5 h-3.5" />
+                          <span>ดูรูปใบรับรองแพทย์ / เอกสารแนบ</span>
+                        </button>
+                      )}
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
@@ -1101,6 +1155,11 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                   ))}
                 </div>
               </section>
+            )}
+            {isManager && pendingApprovals.length === 0 && (
+              <div className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] px-4 py-3 text-xs font-semibold text-[#287863] text-center">
+                ขณะนี้ไม่มีคำขอแจ้งลางานพนักงานที่รออนุมัติ
+              </div>
             )}
           </div>
         )}
@@ -1192,7 +1251,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                       </div>
                     )}
 
-                    {isMasterAdmin && row.status === 'submitted' && (
+                    {canApproveLeave && row.status === 'submitted' && (
                       <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#D5EFE5]">
                         <button
                           type="button"

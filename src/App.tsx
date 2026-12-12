@@ -14,8 +14,8 @@ import { ShoppingPage } from './components/ShoppingPage';
 import { WakeupPage } from './components/WakeupPage';
 import {
   DEFAULT_SYSTEM_CONFIG,
-  fetchSystemConfig,
-  fetchSystemThemeAssets,
+  subscribeSystemConfig,
+  subscribeSystemThemeAssets,
 } from './firebase';
 import { PAGE_PASTEL_THEMES } from './pastelThemes';
 import {
@@ -82,23 +82,17 @@ export default function App() {
   const [celebrationMsg, setCelebrationMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    let active = true;
-    const loadSettings = async () => {
-      try {
-        const [cfg, theme] = await Promise.all([
-          fetchSystemConfig(),
-          fetchSystemThemeAssets(),
-        ]);
-        if (!active) return;
-        setSystemConfig(cfg);
-        setThemeAssets(theme);
-      } catch (err) {
-        console.error('Failed to load BARNHEM settings:', err);
-      }
-    };
-    void loadSettings();
+    const unsubConfig = subscribeSystemConfig(
+      (cfg) => setSystemConfig(cfg),
+      (err) => console.error('Failed to sync BARNHEM config:', err)
+    );
+    const unsubTheme = subscribeSystemThemeAssets(
+      (theme) => setThemeAssets(theme),
+      (err) => console.error('Failed to sync BARNHEM theme:', err)
+    );
     return () => {
-      active = false;
+      unsubConfig();
+      unsubTheme();
     };
   }, []);
 
