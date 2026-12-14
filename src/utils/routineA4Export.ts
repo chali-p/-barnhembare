@@ -365,9 +365,9 @@ export function renderRoutineSummaryA4Canvases(params: {
   const A4_H = 2339;
   const marginX = 72;
   const contentW = A4_W - marginX * 2;
-  const headerH = 138;
-  const footerH = 66;
-  const startY = headerH + 22;
+  const headerH = 186;
+  const footerH = 80;
+  const startY = headerH + 24;
   const usableBottom = A4_H - footerH - 18;
 
   const sections = buildRoutineSummarySections(params.buttons, params.filter);
@@ -495,16 +495,16 @@ export function renderRoutineSummaryA4Canvases(params: {
     ctx.lineTo(A4_W - marginX, headerH);
     ctx.stroke();
 
-    drawMiniBearPaw(ctx, marginX + 24, 56, 1.75, '#D65A69');
+    drawMiniBearPaw(ctx, marginX + 24, 102, 1.75, '#D65A69');
 
     ctx.textAlign = 'left';
     ctx.fillStyle = '#4A2E20';
     ctx.font = '700 36px sans-serif';
-    ctx.fillText('สรุปปุ่มคำสั่งเด็ก & กติกาประจำวัน BARNHEM', marginX + 68, 64);
+    ctx.fillText('สรุปปุ่มคำสั่งเด็ก & กติกาประจำวัน BARNHEM', marginX + 68, 110);
 
     ctx.fillStyle = '#7C5C4C';
     ctx.font = '600 22px sans-serif';
-    ctx.fillText(subtitleText, marginX + 68, 104);
+    ctx.fillText(subtitleText, marginX + 68, 150);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = '#388575';
@@ -512,12 +512,12 @@ export function renderRoutineSummaryA4Canvases(params: {
     ctx.fillText(
       `หน้า ${pageIdx + 1} / ${plannedPages.length}`,
       A4_W - marginX,
-      62
+      108
     );
 
     ctx.fillStyle = '#8C6D5D';
     ctx.font = '500 20px sans-serif';
-    ctx.fillText(`อัปเดตวันที่ ${dateTag}`, A4_W - marginX, 102);
+    ctx.fillText(`อัปเดตวันที่ ${dateTag}`, A4_W - marginX, 148);
 
     let y = startY;
 
@@ -644,7 +644,7 @@ export function renderRoutineSummaryA4Canvases(params: {
     ctx.fillText(
       'เอกสารสรุปปุ่มคำสั่งเด็ก มูลนิธิ BARNHEM · ขนาดกระดาษ A4 (210 × 297 มม.) พร้อมพิมพ์ติดบอร์ดหรือคู่มือ',
       A4_W / 2,
-      A4_H - 24
+      A4_H - 34
     );
 
     return canvas;

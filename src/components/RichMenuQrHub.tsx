@@ -69,6 +69,15 @@ const RICH_MENU_LINKS: RichMenuLinkItem[] = [
     tone: 'honey',
   },
   {
+    key: 'kid-checkin',
+    queryPath: '/?checkin=kid',
+    label: 'เช็กอินกิจวัตรเด็กด่วน (PIN 4 หลัก)',
+    shortDesc: 'สแกนป้าย/บัตรห้อยคอแล้วกดรหัส PIN 4 หลัก บันทึกกิจวัตรตามเวลาทันที',
+    group: 'kids',
+    groupLabel: 'สำหรับเด็ก (Kids)',
+    tone: 'rose',
+  },
+  {
     key: 'morning-checkin',
     queryPath: '/?page=morning-checkin',
     label: 'เช็กอินตื่นเช้า',

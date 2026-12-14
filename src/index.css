@@ -102,6 +102,26 @@
   }
 }
 
+@keyframes kid-countdown-bar {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes card-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .animate-bear-happy {
   animation: bear-happy-bounce 0.85s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
@@ -118,11 +138,22 @@
   animation: routine-soft-blink 1.7s ease-in-out infinite;
 }
 
+.animate-kid-countdown {
+  transform-origin: left center;
+  animation: kid-countdown-bar 3s linear forwards;
+}
+
+.animate-scale-in {
+  animation: card-scale-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-bear-happy,
   .animate-pin-shake,
   .animate-rain-drop,
-  .animate-routine-blink {
+  .animate-routine-blink,
+  .animate-kid-countdown,
+  .animate-scale-in {
     animation: none;
   }
 }

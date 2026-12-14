@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Calendar,
   Check,
@@ -17,6 +18,7 @@ import {
   Lock,
   Plus,
   Printer,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Save,
@@ -82,7 +84,15 @@ import {
   getMemberNicknamesList,
   renderRoutineSummaryA4Canvases,
 } from '../utils/routineA4Export';
+import {
+  exportKidCheckinBadgeA4Pdf,
+  exportKidCheckinBadgeA4Png,
+  generateKidCheckinSingleQrPng,
+  renderKidCheckinBadgeA4Canvas,
+} from '../utils/qrA4Export';
 import { BearAlertBox, BearPawIcon } from './BearIcons';
+
+const KID_CHECKIN_QR_URL = 'https://barnhembare-line.vercel.app/?checkin=kid';
 
 interface RoutineSettingsModalProps {
   initialTab?: 'today' | 'history' | 'settings';
@@ -93,6 +103,7 @@ interface RoutineSettingsModalProps {
   morningCheckins?: MorningCheckinRecord[];
   onClose: () => void;
   onSelectButton: (btn: RoutineButtonConfig) => void;
+  onTestKidCheckin?: () => void;
 }
 
 const KEYPAD = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -131,9 +142,10 @@ export function RoutineSettingsModal({
   morningCheckins = [],
   onClose,
   onSelectButton,
+  onTestKidCheckin,
 }: RoutineSettingsModalProps) {
   const [activeTab, setActiveTab] = useState<
-    'today' | 'summary' | 'history' | 'settings'
+    'today' | 'qr_checkin' | 'summary' | 'history' | 'settings'
   >(initialTab);
   const [staffUser, setStaffUser] = useState<BarnhemUser | null>(null);
   const [pinInput, setPinInput] = useState('');
@@ -156,8 +168,17 @@ export function RoutineSettingsModal({
   const [a4Busy, setA4Busy] = useState(false);
   const [a4ExportNotice, setA4ExportNotice] = useState('');
   const [a4PreviewOpen, setA4PreviewOpen] = useState(false);
+  const [a4PreviewKind, setA4PreviewKind] = useState<'summary' | 'qr_badges'>(
+    'summary'
+  );
   const [a4PreviewUrls, setA4PreviewUrls] = useState<string[]>([]);
   const [a4PreviewPage, setA4PreviewPage] = useState(0);
+
+  // QR Check-in state
+  const [qrImageUrl, setQrImageUrl] = useState('');
+  const [qrCopied, setQrCopied] = useState(false);
+  const [qrBusy, setQrBusy] = useState(false);
+  const [qrNotice, setQrNotice] = useState('');
 
   // Button Editor state
   const [editingButton, setEditingButton] =
@@ -211,6 +232,55 @@ export function RoutineSettingsModal({
     } finally {
       setPinBusy(false);
     }
+  };
+
+  useEffect(() => {
+    if (staffUser) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (pinBusy) return;
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        void handleStaffDigit(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        setPinInput((p) => p.slice(0, -1));
+      } else if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    void QRCode.toDataURL(KID_CHECKIN_QR_URL, {
+      width: 480,
+      margin: 2,
+      errorCorrectionLevel: 'H',
+      color: { dark: '#4A2E20', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrImageUrl(url);
+      })
+      .catch(() => {
+        // Ignore QR generation error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLockScreen = () => {
+    setStaffUser(null);
+    setPinInput('');
+    setEditingButton(null);
+    setShowAllTodayOverride(false);
+    setStatusMsg('');
+    setErrorMsg('');
+    setA4PreviewOpen(false);
+    setQrNotice('');
+    setA4ExportNotice('');
   };
 
   const activeModeButtons = useMemo(
@@ -325,6 +395,7 @@ export function RoutineSettingsModal({
         return;
       }
       const urls = canvases.map((c) => c.toDataURL('image/png'));
+      setA4PreviewKind('summary');
       setA4PreviewUrls(urls);
       setA4PreviewPage(0);
       setA4PreviewOpen(true);
@@ -334,6 +405,89 @@ export function RoutineSettingsModal({
       );
     } finally {
       setA4Busy(false);
+    }
+  };
+
+  const handleCopyQrLink = async () => {
+    try {
+      await navigator.clipboard.writeText(KID_CHECKIN_QR_URL);
+      setQrCopied(true);
+      window.setTimeout(() => setQrCopied(false), 2000);
+    } catch {
+      setQrNotice('คัดลอกลิงก์อัตโนมัติไม่สำเร็จ กรุณาคัดลอกจากช่องด้านบน');
+    }
+  };
+
+  const handleExportQrBadgeA4Pdf = async () => {
+    setQrBusy(true);
+    setQrNotice('');
+    setErrorMsg('');
+    try {
+      await exportKidCheckinBadgeA4Pdf(KID_CHECKIN_QR_URL);
+      setQrNotice('ส่งออกบัตรห้อยคอ / ป้าย QR ขนาด A4 (4 ใบ/แผ่น · PDF) แล้ว');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ส่งออกบัตร A4 (PDF) ไม่สำเร็จ'
+      );
+    } finally {
+      setQrBusy(false);
+    }
+  };
+
+  const handleExportQrBadgeA4Png = async () => {
+    setQrBusy(true);
+    setQrNotice('');
+    setErrorMsg('');
+    try {
+      await exportKidCheckinBadgeA4Png(KID_CHECKIN_QR_URL);
+      setQrNotice('ดาวน์โหลดภาพป้าย A4 (4 ใบ/แผ่น · PNG) แล้ว');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ดาวน์โหลดภาพ A4 (PNG) ไม่สำเร็จ'
+      );
+    } finally {
+      setQrBusy(false);
+    }
+  };
+
+  const handleDownloadSingleQrPng = async () => {
+    setQrBusy(true);
+    setQrNotice('');
+    setErrorMsg('');
+    try {
+      const pngUrl = await generateKidCheckinSingleQrPng(KID_CHECKIN_QR_URL);
+      const link = document.createElement('a');
+      link.href = pngUrl;
+      link.download = 'barnhem-kid-checkin-qr.png';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setQrNotice('ดาวน์โหลดภาพ QR เดี่ยวเรียบร้อยแล้ว');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ดาวน์โหลดภาพ QR ไม่สำเร็จ'
+      );
+    } finally {
+      setQrBusy(false);
+    }
+  };
+
+  const handleOpenQrBadgeA4Preview = async () => {
+    setQrBusy(true);
+    setQrNotice('');
+    setErrorMsg('');
+    try {
+      const canvas = await renderKidCheckinBadgeA4Canvas(KID_CHECKIN_QR_URL);
+      setA4PreviewKind('qr_badges');
+      setA4PreviewUrls([canvas.toDataURL('image/png')]);
+      setA4PreviewPage(0);
+      setA4PreviewOpen(true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'สร้างตัวอย่างบัตร A4 ไม่สำเร็จ'
+      );
+    } finally {
+      setQrBusy(false);
     }
   };
 
@@ -523,7 +677,7 @@ export function RoutineSettingsModal({
       <div className="rounded-2xl bg-[#FFF6EE] border border-[#F4CEB7] p-4 text-center space-y-3">
         <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5C3A21]">
           <Lock className="w-4 h-4 text-[#C85A2B]" />
-          <span>ใส่รหัส PIN พี่เลี้ยง / ผู้สร้างเพื่อตั้งค่า</span>
+          <span>ใส่รหัส PIN พี่เลี้ยง / ผู้จัดการเพื่อเปิดหน้าคำสั่ง</span>
         </div>
         <div
           className={`grid grid-cols-4 gap-2 max-w-[200px] mx-auto ${
@@ -696,115 +850,163 @@ export function RoutineSettingsModal({
         className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-3xl bg-[#FFF9F2] border-2 border-[#EDD8C7] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Single-Row Clean Minimalist Header */}
+        {/* Header: Minimal locked state when !staffUser, full control bar when unlocked */}
         <header className="px-4 sm:px-6 py-3.5 bg-white border-b border-[#EAD5C3] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          <div className="min-w-0 flex items-center gap-2.5">
-            <BearPawIcon className="w-5 h-5 text-[#D65A69] shrink-0" />
-            <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-bold text-[#4A2E20] font-display truncate">
-                กิจวัตรเด็ก BARNHEM
-              </h2>
-              <p className="text-[11px] text-[#7C5C4C] truncate">
-                {ROUTINE_MODE_LABELS[routineConfig.activeMode]} · รอบสัปดาห์{' '}
-                {weekCycleKey}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-1.5 shrink-0">
-            {/* 4-Mode Instant Switcher (No PIN required) */}
-            <div
-              className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4]"
-              role="group"
-              aria-label="สลับโหมดทันที"
-            >
-              {(
-                ['school', 'holiday', 'weekend', 'wakeup'] as RoutineMode[]
-              ).map((mode) => {
-                const active = routineConfig.activeMode === mode;
-                const shortLabel =
-                  mode === 'school'
-                    ? 'ไปโรงเรียน'
-                    : mode === 'holiday'
-                    ? 'วันหยุด'
-                    : mode === 'weekend'
-                    ? 'วันหยุดสุดสัปดาห์'
-                    : 'เช็คอินตื่นนอน';
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleSwitchMode(mode)}
-                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-                      active
-                        ? activeTab === 'today'
-                          ? 'bg-[#388575] text-white shadow-xs'
-                          : 'bg-[#388575]/80 text-white'
-                        : 'bg-white/80 text-[#1F5A4F] hover:bg-white'
-                    }`}
-                  >
-                    {shortLabel}
-                  </button>
-                );
-              })}
+          <div className="min-w-0 flex items-center justify-between gap-2.5">
+            <div className="min-w-0 flex items-center gap-2.5">
+              <BearPawIcon className="w-5 h-5 text-[#D65A69] shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-lg font-bold text-[#4A2E20] font-display truncate">
+                  กิจวัตรเด็ก BARNHEM
+                </h2>
+                <p className="text-[11px] text-[#7C5C4C] truncate">
+                  {staffUser
+                    ? `${ROUTINE_MODE_LABELS[routineConfig.activeMode]} · รอบสัปดาห์ ${weekCycleKey}`
+                    : 'หน้าจอล็อกอยู่ · กรุณาใส่รหัส PIN พี่เลี้ยงก่อนเปิดใช้งาน'}
+                </p>
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab((prev) => (prev === 'summary' ? 'today' : 'summary'));
-                  setA4ExportNotice('');
-                }}
-                className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-                  activeTab === 'summary'
-                    ? 'bg-[#D65A69] border-[#D65A69] text-white shadow-xs'
-                    : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:text-[#4A2E20] hover:bg-[#FFF9F2]'
-                }`}
-              >
-                <ClipboardList className="w-3.5 h-3.5" />
-                <span>สรุป &amp; A4</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('history')}
-                className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-                  activeTab === 'history'
-                    ? 'bg-[#FFF3E8] border-[#D9B89C] text-[#4A2E20] shadow-xs'
-                    : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:text-[#4A2E20] hover:bg-[#FFF9F2]'
-                }`}
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>ประวัติ</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('settings')}
-                aria-label="ตั้งค่า"
-                title="ตั้งค่า"
-                className={`min-w-[36px] min-h-[36px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
-                  activeTab === 'settings'
-                    ? 'bg-[#4A2E20] border-[#4A2E20] text-white shadow-xs'
-                    : 'bg-[#FFF3E8] border-[#EAD5C3] text-[#4A2E20] hover:bg-[#FFEAD6]'
-                }`}
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-
+            {!staffUser && (
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="ปิดหน้าต่าง"
                 title="ปิด"
-                className="min-w-[36px] min-h-[36px] rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] hover:bg-[#FCE8EB] flex items-center justify-center cursor-pointer transition-colors"
+                className="min-w-[36px] min-h-[36px] rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] hover:bg-[#FCE8EB] flex items-center justify-center cursor-pointer transition-colors shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
-            </div>
+            )}
           </div>
+
+          {staffUser && (
+            <div className="flex flex-wrap items-center justify-between lg:justify-end gap-1.5 shrink-0">
+              {/* 4-Mode Instant Switcher */}
+              <div
+                className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4]"
+                role="group"
+                aria-label="สลับโหมดทันที"
+              >
+                {(
+                  ['school', 'holiday', 'weekend', 'wakeup'] as RoutineMode[]
+                ).map((mode) => {
+                  const active = routineConfig.activeMode === mode;
+                  const shortLabel =
+                    mode === 'school'
+                      ? 'ไปโรงเรียน'
+                      : mode === 'holiday'
+                      ? 'วันหยุด'
+                      : mode === 'weekend'
+                      ? 'วันหยุดสุดสัปดาห์'
+                      : 'เช็คอินตื่นนอน';
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleSwitchMode(mode)}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                        active
+                          ? activeTab === 'today'
+                            ? 'bg-[#388575] text-white shadow-xs'
+                            : 'bg-[#388575]/80 text-white'
+                          : 'bg-white/80 text-[#1F5A4F] hover:bg-white'
+                      }`}
+                    >
+                      {shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab((prev) =>
+                      prev === 'qr_checkin' ? 'today' : 'qr_checkin'
+                    );
+                    setQrNotice('');
+                  }}
+                  className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                    activeTab === 'qr_checkin'
+                      ? 'bg-[#388575] border-[#388575] text-white shadow-xs'
+                      : 'bg-white border-[#EAD5C3] text-[#1F5A4F] hover:bg-[#EEF9F4]'
+                  }`}
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>QR เช็กอิน</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab((prev) =>
+                      prev === 'summary' ? 'today' : 'summary'
+                    );
+                    setA4ExportNotice('');
+                  }}
+                  className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                    activeTab === 'summary'
+                      ? 'bg-[#D65A69] border-[#D65A69] text-white shadow-xs'
+                      : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:text-[#4A2E20] hover:bg-[#FFF9F2]'
+                  }`}
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  <span>สรุป &amp; A4</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('history')}
+                  className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                    activeTab === 'history'
+                      ? 'bg-[#FFF3E8] border-[#D9B89C] text-[#4A2E20] shadow-xs'
+                      : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:text-[#4A2E20] hover:bg-[#FFF9F2]'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>ประวัติ</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  aria-label="ตั้งค่า"
+                  title="ตั้งค่า"
+                  className={`min-w-[36px] min-h-[36px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                    activeTab === 'settings'
+                      ? 'bg-[#4A2E20] border-[#4A2E20] text-white shadow-xs'
+                      : 'bg-[#FFF3E8] border-[#EAD5C3] text-[#4A2E20] hover:bg-[#FFEAD6]'
+                  }`}
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleLockScreen}
+                  aria-label="ล็อกหน้าจอ"
+                  title="ล็อกหน้าจอ (กลับไปหน้ากรอกรหัสพี่เลี้ยง)"
+                  className="min-h-[36px] px-2.5 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC] text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>ล็อกหน้าจอ</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="ปิดหน้าต่าง"
+                  title="ปิด"
+                  className="min-w-[36px] min-h-[36px] rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] hover:bg-[#FCE8EB] flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
         </header>
 
         {/* Scrollable Content */}
@@ -820,8 +1022,13 @@ export function RoutineSettingsModal({
             </BearAlertBox>
           )}
 
-          {/* TAB 1: TODAY'S BUTTONS */}
-          {activeTab === 'today' && (
+          {/* STAFF PIN GATE (Required before accessing any routine buttons) */}
+          {!staffUser ? (
+            renderPinGate()
+          ) : (
+            <>
+              {/* TAB 1: TODAY'S BUTTONS */}
+              {activeTab === 'today' && (
             <div className="space-y-5">
               {staffUser && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white border border-[#EAD5C3] px-4 py-2.5">
@@ -864,6 +1071,161 @@ export function RoutineSettingsModal({
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                   {sueaButtons.map(renderTodayCard)}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 1.2: QR CHECK-IN SHOWCASE & A4 LANYARD BADGE PRINT */}
+          {activeTab === 'qr_checkin' && (
+            <div className="rounded-2xl bg-white border border-[#EAD5C3] p-4 sm:p-6 space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+                {/* Left: Live Branded QR Badge Card */}
+                <div className="md:col-span-5 flex justify-center">
+                  <div className="w-full max-w-[290px] rounded-3xl border-2 border-[#D65A69] bg-white overflow-hidden shadow-sm">
+                    <div className="bg-[#D65A69] px-4 py-3 text-center text-white space-y-0.5">
+                      <div className="w-4 h-4 rounded-full bg-white border border-[#EAD5C3] mx-auto mb-1" />
+                      <div className="text-[11px] font-bold tracking-wide text-[#FFF9F2]">
+                        BARNHEM · จุดเช็กอินกิจวัตรเด็ก
+                      </div>
+                      <div className="text-base font-bold font-display">
+                        สแกนเช็กอินกด PIN 4 หลัก
+                      </div>
+                    </div>
+
+                    <div className="p-4 flex flex-col items-center gap-3">
+                      <div className="relative p-2.5 rounded-2xl bg-[#FFFDF9] border border-[#EAD5C3]">
+                        {qrImageUrl ? (
+                          <img
+                            src={qrImageUrl}
+                            alt="QR Code เช็กอินกิจวัตรเด็ก BARNHEM"
+                            className="w-48 h-48 block"
+                          />
+                        ) : (
+                          <div className="w-48 h-48 flex items-center justify-center text-xs text-[#7C5C4C]">
+                            กำลังสร้าง QR...
+                          </div>
+                        )}
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                          <span className="w-9 h-9 rounded-full bg-white border-2 border-[#D65A69] flex items-center justify-center shadow-xs">
+                            <BearPawIcon className="w-4 h-4 text-[#D65A69]" />
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="text-center space-y-0.5 text-xs">
+                        <p className="font-bold text-[#4A2E20]">
+                          1. สแกน QR ด้วยกล้องมือถือหรือ LINE
+                        </p>
+                        <p className="font-bold text-[#287863]">
+                          2. กดรหัส PIN 4 หลัก ระบบบันทึกทันที
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right: Instructions + A4 4-up Print Controls */}
+                <div className="md:col-span-7 space-y-4">
+                  <div className="space-y-1.5">
+                    <h3 className="text-base font-bold text-[#4A2E20] font-display flex items-center gap-2">
+                      <QrCode className="w-5 h-5 text-[#D65A69]" />
+                      <span>QR เช็กอินกิจวัตรเด็กด่วน (สำหรับสแกนกด PIN)</span>
+                    </h3>
+                    <p className="text-xs text-[#5C3A21] leading-relaxed">
+                      เหมาะสำหรับพิมพ์แปะหน้าห้องเรียน หน้าประตู หรือตัดเป็น{' '}
+                      <strong className="text-[#4A2E20]">บัตรห้อยคอ (4 ใบต่อแผ่น A4)</strong>{' '}
+                      เมื่อน้องสแกนเข้ามาจะขึ้นหน้าจอกดรหัส PIN 4 หลักอย่างเดียว พอกดครบ 4 ตัว ระบบจะจับคู่ปุ่มคำสั่งที่เปิดในเวลานั้นและบันทึกเข้า Firebase ทันที
+                    </p>
+                  </div>
+
+                  {/* Link Copy Row */}
+                  <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-3 flex items-center justify-between gap-2">
+                    <code className="text-xs font-mono text-[#5C3A21] truncate select-all">
+                      {KID_CHECKIN_QR_URL}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyQrLink()}
+                      className="shrink-0 min-h-[34px] px-3 py-1 rounded-xl bg-white border border-[#EAD5C3] text-xs font-bold text-[#4A2E20] inline-flex items-center gap-1 hover:bg-[#FFF3E8] cursor-pointer"
+                    >
+                      {qrCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#287863]" />
+                          <span className="text-[#287863]">คัดลอกแล้ว</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>คัดลอกลิงก์</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Print / Download Actions */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={qrBusy}
+                        onClick={() => void handleExportQrBadgeA4Pdf()}
+                        className="min-h-[42px] px-4 py-2 rounded-xl bg-[#D65A69] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#B64150] disabled:opacity-50 cursor-pointer transition-colors"
+                      >
+                        <FileText className="w-4 h-4" />
+                        <span>ส่งออกบัตรห้อยคอ A4 (4 ใบ/แผ่น · PDF)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={qrBusy}
+                        onClick={() => void handleExportQrBadgeA4Png()}
+                        className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#FFEAD6] disabled:opacity-50 cursor-pointer transition-colors"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>ภาพ A4 (4 ใบ/แผ่น · PNG)</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={qrBusy}
+                        onClick={() => void handleOpenQrBadgeA4Preview()}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white border border-[#EAD5C3] text-[#5C3A21] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#FFF9F2] disabled:opacity-50 cursor-pointer transition-colors"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>ดูตัวอย่างบัตร A4 (4 ใบ/แผ่น)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={qrBusy}
+                        onClick={() => void handleDownloadSingleQrPng()}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white border border-[#EAD5C3] text-[#5C3A21] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#FFF9F2] disabled:opacity-50 cursor-pointer transition-colors"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>ดาวน์โหลด QR เดี่ยว (PNG)</span>
+                      </button>
+
+                      {onTestKidCheckin && (
+                        <button
+                          type="button"
+                          onClick={onTestKidCheckin}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-[#1F5A4F] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#E3F3EE] cursor-pointer transition-colors"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>ทดลองเปิดหน้าเช็กอินเด็ก</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {qrNotice && (
+                    <BearAlertBox variant="success">
+                      <p className="text-xs font-semibold">{qrNotice}</p>
+                    </BearAlertBox>
+                  )}
                 </div>
               </div>
             </div>
@@ -1831,6 +2193,8 @@ export function RoutineSettingsModal({
               )}
             </>
           )}
+          </>
+          )}
         </div>
       </div>
 
@@ -1863,7 +2227,9 @@ export function RoutineSettingsModal({
             <header className="px-4 sm:px-5 py-3 bg-white border-b border-[#EAD5C3] flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-[#4A2E20]">
-                  ตัวอย่างกระดาษ A4 (หน้า {a4PreviewPage + 1} / {a4PreviewUrls.length})
+                  {a4PreviewKind === 'qr_badges'
+                    ? 'ตัวอย่างบัตรห้อยคอ / ป้าย QR เช็กอินขนาด A4 (4 ใบ/แผ่น)'
+                    : `ตัวอย่างกระดาษ A4 (หน้า ${a4PreviewPage + 1} / ${a4PreviewUrls.length})`}
                 </h3>
                 <p className="text-[11px] text-[#7C5C4C]">
                   210 × 297 มม. · พร้อมสั่งปริ้นได้ทันที
@@ -1872,7 +2238,13 @@ export function RoutineSettingsModal({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={handleExportSummaryA4Pdf}
+                  onClick={() => {
+                    if (a4PreviewKind === 'qr_badges') {
+                      void handleExportQrBadgeA4Pdf();
+                    } else {
+                      handleExportSummaryA4Pdf();
+                    }
+                  }}
                   className="min-h-[34px] px-3 py-1 rounded-xl bg-[#388575] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5" />

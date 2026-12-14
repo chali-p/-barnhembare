@@ -8,6 +8,7 @@ import { GalleryPage } from './components/GalleryPage';
 import { HealthPage } from './components/HealthPage';
 import { HiddenPromptVault } from './components/HiddenPromptVault';
 import { HomeView } from './components/HomeView';
+import { KidQuickCheckinPage } from './components/KidQuickCheckinPage';
 import { LeavePage } from './components/LeavePage';
 import { PinPadScreen } from './components/PinPadScreen';
 import { QuickQaModal } from './components/QuickQaModal';
@@ -61,28 +62,60 @@ function getInitialRoute(): {
   page: AppPage;
   isDeepLink: boolean;
   openQuickQa: boolean;
+  isKidQuickCheckin: boolean;
   settingsReportCategory?: 'leave';
 } {
   if (typeof window === 'undefined') {
-    return { page: 'home', isDeepLink: false, openQuickQa: false };
+    return {
+      page: 'home',
+      isDeepLink: false,
+      openQuickQa: false,
+      isKidQuickCheckin: false,
+    };
   }
-  const rawParam = new URLSearchParams(window.location.search).get('page');
+  const params = new URLSearchParams(window.location.search);
+  const checkinParam = params.get('checkin');
+  const rawParam = params.get('page');
+  if (checkinParam === 'kid' || rawParam === 'kid-checkin') {
+    return {
+      page: 'home',
+      isDeepLink: true,
+      openQuickQa: false,
+      isKidQuickCheckin: true,
+    };
+  }
   if (rawParam === 'quick-qa' || rawParam === 'qa') {
-    return { page: 'home', isDeepLink: true, openQuickQa: true };
+    return {
+      page: 'home',
+      isDeepLink: true,
+      openQuickQa: true,
+      isKidQuickCheckin: false,
+    };
   }
   if (rawParam === 'leave-approve' || rawParam === 'manager-leave') {
     return {
       page: 'settings',
       isDeepLink: true,
       openQuickQa: false,
+      isKidQuickCheckin: false,
       settingsReportCategory: 'leave',
     };
   }
   const param = rawParam === 'morning-checkin' ? 'wakeup' : rawParam;
   if (param && VALID_PAGES.includes(param as AppPage)) {
-    return { page: param as AppPage, isDeepLink: true, openQuickQa: false };
+    return {
+      page: param as AppPage,
+      isDeepLink: true,
+      openQuickQa: false,
+      isKidQuickCheckin: false,
+    };
   }
-  return { page: 'home', isDeepLink: false, openQuickQa: false };
+  return {
+    page: 'home',
+    isDeepLink: false,
+    openQuickQa: false,
+    isKidQuickCheckin: false,
+  };
 }
 
 function getInitialDeviceMode(): DeviceMode {
@@ -158,6 +191,9 @@ export default function App() {
   const [settingsReportCategory, setSettingsReportCategory] = useState<
     'leave' | undefined
   >(initialRoute.settingsReportCategory);
+  const [kidCheckinMode, setKidCheckinMode] = useState<'qr' | 'test' | false>(
+    initialRoute.isKidQuickCheckin ? 'qr' : false
+  );
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 20000);
@@ -262,6 +298,7 @@ export default function App() {
       setIsLineDeepLink(next.isDeepLink);
       setQuickQaOpen(next.openQuickQa);
       setSettingsReportCategory(next.settingsReportCategory);
+      setKidCheckinMode(next.isKidQuickCheckin ? 'qr' : false);
       setVerifiedUser(null);
     };
     window.addEventListener('popstate', handlePopState);
@@ -505,6 +542,24 @@ export default function App() {
     );
   }
 
+  if (kidCheckinMode) {
+    return (
+      <ErrorBoundary>
+        <KidQuickCheckinPage
+          routineConfig={routineConfig}
+          routineConfigLoaded={routineConfigLoaded}
+          logs={routineLogs}
+          morningCheckins={morningCheckins}
+          onBackHome={
+            kidCheckinMode === 'test'
+              ? () => setKidCheckinMode(false)
+              : undefined
+          }
+        />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <div
@@ -563,6 +618,10 @@ export default function App() {
             onSelectButton={(btn) => {
               setRoutineHubTab(null);
               setActiveRoutineButton(btn);
+            }}
+            onTestKidCheckin={() => {
+              setRoutineHubTab(null);
+              setKidCheckinMode('test');
             }}
           />
         )}

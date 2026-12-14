@@ -408,10 +408,10 @@ export async function renderA4QrSheets(params: {
       const rows = params.layout === '4-up' ? 2 : 3;
       const compact = params.layout === '6-up';
       const marginX = 68;
-      const headerStripH = 112;
-      const footerStripH = 68;
+      const headerStripH = 148;
+      const footerStripH = 78;
       const gapX = 48;
-      const gapY = compact ? 34 : 48;
+      const gapY = compact ? 30 : 44;
 
       // Top A4 Header Strip
       ctx.fillStyle = '#FFF9F2';
@@ -423,14 +423,14 @@ export async function renderA4QrSheets(params: {
       ctx.lineTo(A4_W - marginX, headerStripH);
       ctx.stroke();
 
-      drawMiniBearPaw(ctx, marginX + 18, 56, 1.35, '#D65A69');
+      drawMiniBearPaw(ctx, marginX + 18, 88, 1.35, '#D65A69');
       ctx.textAlign = 'left';
       ctx.fillStyle = '#4A2E20';
       ctx.font = '700 30px sans-serif';
       ctx.fillText(
         'BARNHEM FOUNDATION · รวม QR Code พร้อมใช้งาน',
         marginX + 52,
-        66
+        98
       );
 
       ctx.textAlign = 'right';
@@ -439,10 +439,10 @@ export async function renderA4QrSheets(params: {
       ctx.fillText(
         `หน้า ${pageIdx + 1} / ${pages.length} · ${params.baseUrl}`,
         A4_W - marginX,
-        64
+        96
       );
 
-      const gridTop = headerStripH + 34;
+      const gridTop = headerStripH + 26;
       const gridAvailW = A4_W - marginX * 2;
       const gridAvailH = A4_H - gridTop - footerStripH - 20;
       const cellW = (gridAvailW - gapX * (cols - 1)) / cols;
@@ -492,7 +492,7 @@ export async function renderA4QrSheets(params: {
       ctx.fillText(
         'ขนาดกระดาษ A4 (210 × 297 มม.) · ตัดตามเส้นประเพื่อนำไปติดใช้งาน · สแกนได้ทั้งกล้องมือถือและ LINE',
         A4_W / 2,
-        A4_H - 26
+        A4_H - 34
       );
     }
 
@@ -550,3 +550,344 @@ export async function exportA4PngFiles(params: {
   }
   return canvases.length;
 }
+
+/**
+ * Generate a standalone high-res PNG QR card for ?checkin=kid (for display or quick sharing).
+ */
+export async function generateKidCheckinSingleQrPng(
+  checkinUrl: string
+): Promise<string> {
+  const canvas = document.createElement('canvas');
+  const W = 900;
+  const H = 1120;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('เบราว์เซอร์ไม่รองรับการสร้างภาพ QR');
+  }
+
+  ctx.fillStyle = '#FFF9F2';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = '#FFFFFF';
+  drawRoundedRect(ctx, 28, 28, W - 56, H - 56, 36);
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#D65A69';
+  drawRoundedRect(ctx, 28, 28, W - 56, H - 56, 36);
+  ctx.stroke();
+
+  ctx.save();
+  drawRoundedRect(ctx, 28, 28, W - 56, H - 56, 36);
+  ctx.clip();
+  ctx.fillStyle = '#D65A69';
+  ctx.fillRect(28, 28, W - 56, 178);
+  ctx.restore();
+
+  drawMiniBearPaw(ctx, W - 78, 76, 1.5, '#FFF9F2');
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FFF9F2';
+  ctx.font = '700 22px sans-serif';
+  ctx.fillText('BARNHEM · จุดเช็กอินกิจวัตรเด็ก', W / 2, 82);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 38px sans-serif';
+  ctx.fillText('สแกนกดรหัส PIN เช็กอินทันที', W / 2, 152);
+
+  const qrSize = 560;
+  const qrX = (W - qrSize) / 2;
+  const qrY = 250;
+  const pad = 22;
+
+  ctx.fillStyle = '#FFFDF9';
+  drawRoundedRect(
+    ctx,
+    qrX - pad,
+    qrY - pad,
+    qrSize + pad * 2,
+    qrSize + pad * 2,
+    28
+  );
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#EAD5C3';
+  drawRoundedRect(
+    ctx,
+    qrX - pad,
+    qrY - pad,
+    qrSize + pad * 2,
+    qrSize + pad * 2,
+    28
+  );
+  ctx.stroke();
+
+  const qrImg = await loadQrImage(checkinUrl, qrSize * 2, '#4A2E20');
+  ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+
+  const cx = W / 2;
+  const cy = qrY + qrSize / 2;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#D65A69';
+  ctx.stroke();
+  drawMiniBearPaw(ctx, cx, cy, 1.35, '#D65A69');
+
+  ctx.fillStyle = '#4A2E20';
+  ctx.font = '700 26px sans-serif';
+  ctx.fillText('1. สแกน QR ด้วยกล้องหรือ LINE', W / 2, qrY + qrSize + 82);
+
+  ctx.fillStyle = '#287863';
+  ctx.font = '700 24px sans-serif';
+  ctx.fillText(
+    '2. กดรหัส PIN 4 หลัก ระบบบันทึกเช็กอินให้อัตโนมัติ',
+    W / 2,
+    qrY + qrSize + 122
+  );
+
+  ctx.fillStyle = '#FFF3E8';
+  drawRoundedRect(ctx, 74, H - 108, W - 148, 52, 14);
+  ctx.fill();
+  ctx.fillStyle = '#7C5C4C';
+  ctx.font = '600 20px monospace';
+  ctx.fillText(checkinUrl.replace(/^https?:\/\//, ''), W / 2, H - 74);
+
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Render an ISO A4 Portrait sheet (1654 x 2339 px) containing 4 identical Lanyard / Door Badges (2x2)
+ * for Kid Quick Check-in (?checkin=kid), complete with punched hole guides and dashed cut lines.
+ */
+export async function renderKidCheckinBadgeA4Canvas(
+  checkinUrl: string
+): Promise<HTMLCanvasElement> {
+  const A4_W = 1654;
+  const A4_H = 2339;
+  const marginX = 68;
+  const headerStripH = 148;
+  const footerStripH = 78;
+  const gapX = 48;
+  const gapY = 44;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = A4_W;
+  canvas.height = A4_H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('เบราว์เซอร์ไม่รองรับการสร้างเอกสารขนาด A4');
+  }
+
+  // White paper background
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, A4_W, A4_H);
+
+  // Top Header Strip with comfortable print-safe margin
+  ctx.fillStyle = '#FFF9F2';
+  ctx.fillRect(0, 0, A4_W, headerStripH);
+  ctx.strokeStyle = '#EDD8C7';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(marginX, headerStripH);
+  ctx.lineTo(A4_W - marginX, headerStripH);
+  ctx.stroke();
+
+  drawMiniBearPaw(ctx, marginX + 18, 88, 1.35, '#D65A69');
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#4A2E20';
+  ctx.font = '700 30px sans-serif';
+  ctx.fillText(
+    'ป้าย QR เช็กอินกิจวัตรเด็ก BARNHEM (บัตรห้อยคอ / ป้ายจุดเช็กอิน)',
+    marginX + 52,
+    98
+  );
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#388575';
+  ctx.font = '700 22px sans-serif';
+  ctx.fillText('4 ใบ / แผ่น A4', A4_W - marginX, 96);
+
+  const gridTop = headerStripH + 26;
+  const gridAvailW = A4_W - marginX * 2;
+  const gridAvailH = A4_H - gridTop - footerStripH - 20;
+  const cellW = (gridAvailW - gapX) / 2;
+  const cellH = (gridAvailH - gapY) / 2;
+
+  // Dashed cut lines
+  ctx.save();
+  ctx.strokeStyle = '#DEC6B2';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([12, 10]);
+  const midX = marginX + cellW + gapX / 2;
+  ctx.beginPath();
+  ctx.moveTo(midX, gridTop - 10);
+  ctx.lineTo(midX, gridTop + gridAvailH + 10);
+  ctx.stroke();
+
+  const midY = gridTop + cellH + gapY / 2;
+  ctx.beginPath();
+  ctx.moveTo(marginX - 10, midY);
+  ctx.lineTo(A4_W - marginX + 10, midY);
+  ctx.stroke();
+  ctx.restore();
+
+  const qrImg = await loadQrImage(checkinUrl, 960, '#4A2E20');
+  const displayUrl = checkinUrl.replace(/^https?:\/\//, '');
+
+  for (let idx = 0; idx < 4; idx += 1) {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const x = marginX + col * (cellW + gapX);
+    const y = gridTop + row * (cellH + gapY);
+
+    // Card frame
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundedRect(ctx, x, y, cellW, cellH, 32);
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#D65A69';
+    drawRoundedRect(ctx, x, y, cellW, cellH, 32);
+    ctx.stroke();
+
+    // Rose header band
+    const bandH = 184;
+    ctx.save();
+    drawRoundedRect(ctx, x, y, cellW, cellH, 32);
+    ctx.clip();
+    ctx.fillStyle = '#D65A69';
+    ctx.fillRect(x, y, cellW, bandH);
+    ctx.restore();
+
+    // Punched lanyard hole guide at top center
+    const holeX = x + cellW / 2;
+    const holeY = y + 32;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(holeX, holeY, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#EAD5C3';
+    ctx.stroke();
+
+    // Header text
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FFF9F2';
+    ctx.font = '700 20px sans-serif';
+    ctx.fillText('BARNHEM · จุดเช็กอินกิจวัตรเด็ก', x + cellW / 2, y + 84);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 34px sans-serif';
+    ctx.fillText('สแกนเช็กอินกด PIN 4 หลัก', x + cellW / 2, y + 144);
+
+    // QR Frame
+    const qrSize = 480;
+    const qrX = x + (cellW - qrSize) / 2;
+    const qrY = y + bandH + 34;
+    const framePad = 18;
+
+    ctx.fillStyle = '#FFFDF9';
+    drawRoundedRect(
+      ctx,
+      qrX - framePad,
+      qrY - framePad,
+      qrSize + framePad * 2,
+      qrSize + framePad * 2,
+      24
+    );
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#EAD5C3';
+    drawRoundedRect(
+      ctx,
+      qrX - framePad,
+      qrY - framePad,
+      qrSize + framePad * 2,
+      qrSize + framePad * 2,
+      24
+    );
+    ctx.stroke();
+
+    ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+
+    // Bear Paw center badge
+    const cx = x + cellW / 2;
+    const cy = qrY + qrSize / 2;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#D65A69';
+    ctx.stroke();
+    drawMiniBearPaw(ctx, cx, cy, 1.15, '#D65A69');
+
+    // Step guide
+    const textY = qrY + qrSize + framePad + 44;
+    ctx.fillStyle = '#4A2E20';
+    ctx.font = '700 23px sans-serif';
+    ctx.fillText('1. สแกน QR ด้วยกล้องมือถือหรือ LINE', x + cellW / 2, textY);
+
+    ctx.fillStyle = '#287863';
+    ctx.font = '700 22px sans-serif';
+    ctx.fillText(
+      '2. กดรหัส PIN 4 หลัก ระบบบันทึกทันที',
+      x + cellW / 2,
+      textY + 38
+    );
+
+    // Bottom URL bar
+    const barH = 48;
+    const barY = y + cellH - barH - 22;
+    ctx.fillStyle = '#FFF3E8';
+    drawRoundedRect(ctx, x + 28, barY, cellW - 56, barH, 12);
+    ctx.fill();
+    ctx.fillStyle = '#7C5C4C';
+    ctx.font = '600 18px monospace';
+    ctx.fillText(displayUrl, x + cellW / 2, barY + 30);
+  }
+
+  // Bottom footer
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#8C6D5D';
+  ctx.font = '500 20px sans-serif';
+  ctx.fillText(
+    'ขนาดกระดาษ A4 (210 × 297 มม.) · ตัดตามเส้นประและเจาะรูด้านบนเพื่อทำบัตรห้อยคอ 4 ใบต่อแผ่น',
+    A4_W / 2,
+    A4_H - 34
+  );
+
+  return canvas;
+}
+
+export async function exportKidCheckinBadgeA4Pdf(
+  checkinUrl: string
+): Promise<void> {
+  const canvas = await renderKidCheckinBadgeA4Canvas(checkinUrl);
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+  const imgData = canvas.toDataURL('image/jpeg', 0.95);
+  pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+  pdf.save('barnhem-kid-checkin-qr-badges-4up-a4.pdf');
+}
+
+export async function exportKidCheckinBadgeA4Png(
+  checkinUrl: string
+): Promise<void> {
+  const canvas = await renderKidCheckinBadgeA4Canvas(checkinUrl);
+  const pngUrl = canvas.toDataURL('image/png');
+  const link = document.createElement('a');
+  link.href = pngUrl;
+  link.download = 'barnhem-kid-checkin-qr-badges-4up-a4.png';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
