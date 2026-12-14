@@ -53,16 +53,32 @@ const VALID_PAGES: AppPage[] = [
   'settings',
 ];
 
-function getInitialRoute(): { page: AppPage; isDeepLink: boolean } {
+function getInitialRoute(): {
+  page: AppPage;
+  isDeepLink: boolean;
+  openQuickQa: boolean;
+  settingsReportCategory?: 'leave';
+} {
   if (typeof window === 'undefined') {
-    return { page: 'home', isDeepLink: false };
+    return { page: 'home', isDeepLink: false, openQuickQa: false };
   }
   const rawParam = new URLSearchParams(window.location.search).get('page');
+  if (rawParam === 'quick-qa' || rawParam === 'qa') {
+    return { page: 'home', isDeepLink: true, openQuickQa: true };
+  }
+  if (rawParam === 'leave-approve' || rawParam === 'manager-leave') {
+    return {
+      page: 'settings',
+      isDeepLink: true,
+      openQuickQa: false,
+      settingsReportCategory: 'leave',
+    };
+  }
   const param = rawParam === 'morning-checkin' ? 'wakeup' : rawParam;
   if (param && VALID_PAGES.includes(param as AppPage)) {
-    return { page: param as AppPage, isDeepLink: true };
+    return { page: param as AppPage, isDeepLink: true, openQuickQa: false };
   }
-  return { page: 'home', isDeepLink: false };
+  return { page: 'home', isDeepLink: false, openQuickQa: false };
 }
 
 function getInitialDeviceMode(): DeviceMode {
@@ -129,7 +145,12 @@ export default function App() {
   const emptyTapTimestampsRef = useRef<number[]>([]);
 
   // Quick Q&A & Instant Data Search modal
-  const [quickQaOpen, setQuickQaOpen] = useState(false);
+  const [quickQaOpen, setQuickQaOpen] = useState<boolean>(
+    initialRoute.openQuickQa
+  );
+  const [settingsReportCategory, setSettingsReportCategory] = useState<
+    'leave' | undefined
+  >(initialRoute.settingsReportCategory);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 20000);
@@ -226,6 +247,8 @@ export default function App() {
       const next = getInitialRoute();
       setCurrentPage(next.page);
       setIsLineDeepLink(next.isDeepLink);
+      setQuickQaOpen(next.openQuickQa);
+      setSettingsReportCategory(next.settingsReportCategory);
       setVerifiedUser(null);
     };
     window.addEventListener('popstate', handlePopState);
@@ -244,6 +267,7 @@ export default function App() {
   const navigateTo = (page: AppPage, deepLink = false) => {
     setCurrentPage(page);
     setIsLineDeepLink(deepLink);
+    setSettingsReportCategory(undefined);
     setVerifiedUser(null);
     try {
       const url = new URL(window.location.href);
@@ -328,9 +352,19 @@ export default function App() {
 
     // All other functional menus require 4-digit PIN verification first
     if (!verifiedUser) {
+      const isLeaveApproveFlow =
+        currentPage === 'settings' && settingsReportCategory === 'leave';
       return (
         <PinPadScreen
           targetPage={currentPage}
+          customTitle={
+            isLeaveApproveFlow ? 'ดูแจ้งลางาน & อนุมัติวันลา' : undefined
+          }
+          customSubtitle={
+            isLeaveApproveFlow
+              ? 'กรอกรหัส PIN ผู้จัดการ 4 หลัก เพื่อดูคำขอลางานและกดอนุมัติได้ทันที'
+              : undefined
+          }
           onVerified={(user) => setVerifiedUser(user)}
           onGoRegister={() => navigateTo('register', isLineDeepLink)}
         />
@@ -377,6 +411,7 @@ export default function App() {
             user={verifiedUser}
             systemConfig={systemConfig}
             themeAssets={themeAssets}
+            initialReportCategory={settingsReportCategory}
             onConfigUpdated={(next) => setSystemConfig(next)}
             onThemeUpdated={(next) => setThemeAssets(next)}
             onUserUpdated={(updated) => setVerifiedUser(updated)}
@@ -515,7 +550,20 @@ export default function App() {
             routineConfig={routineConfig}
             routineLogs={routineLogs}
             now={now}
-            onClose={() => setQuickQaOpen(false)}
+            onClose={() => {
+              setQuickQaOpen(false);
+              try {
+                const url = new URL(window.location.href);
+                const pageParam = url.searchParams.get('page');
+                if (pageParam === 'quick-qa' || pageParam === 'qa') {
+                  setIsLineDeepLink(false);
+                  url.searchParams.delete('page');
+                  window.history.replaceState({}, '', url.toString());
+                }
+              } catch {
+                // Ignore history errors in sandboxed iframes
+              }
+            }}
           />
         )}
 

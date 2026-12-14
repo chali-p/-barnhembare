@@ -90,6 +90,7 @@ interface SettingsPageProps {
   user: BarnhemUser;
   systemConfig: SystemConfig;
   themeAssets: SystemThemeAssets;
+  initialReportCategory?: ReportCategory;
   onConfigUpdated: (next: SystemConfig) => void;
   onThemeUpdated: (next: SystemThemeAssets) => void;
   onUserUpdated?: (updated: BarnhemUser) => void;
@@ -105,10 +106,16 @@ type ReportCategory =
   | 'routine_penalties'
   | 'directory';
 
+function formatDateDMY(dateStr: string): string {
+  const m = (dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : dateStr;
+}
+
 export function SettingsPage({
   user,
   systemConfig,
   themeAssets,
+  initialReportCategory,
   onConfigUpdated,
   onThemeUpdated,
   onUserUpdated,
@@ -117,7 +124,9 @@ export function SettingsPage({
   const isManager = !isMasterAdmin && isManagerUser(user);
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
-    !Boolean(user.isMasterAdmin || user.pin === '1942') && isManagerUser(user)
+    initialReportCategory
+      ? 'reports'
+      : !Boolean(user.isMasterAdmin || user.pin === '1942') && isManagerUser(user)
       ? 'reports'
       : 'controls'
   );
@@ -172,8 +181,12 @@ export function SettingsPage({
   const [loadingDrivers, setLoadingDrivers] = useState(false);
 
   // Tab 2: Reports state
-  const [reportCategory, setReportCategory] =
-    useState<ReportCategory>('wakeup');
+  const [reportCategory, setReportCategory] = useState<ReportCategory>(
+    initialReportCategory || 'wakeup'
+  );
+  const [leaveStatusFilter, setLeaveStatusFilter] = useState<
+    'all' | 'submitted' | 'approved' | 'rejected'
+  >('all');
   const [loadingReports, setLoadingReports] = useState(false);
   const [reviewingLeaveId, setReviewingLeaveId] = useState('');
   const [syncingUsers, setSyncingUsers] = useState(false);
@@ -220,6 +233,13 @@ export function SettingsPage({
       setActiveTab('reports');
     }
   }, [isManager, activeTab]);
+
+  useEffect(() => {
+    if (initialReportCategory) {
+      setActiveTab('reports');
+      setReportCategory(initialReportCategory);
+    }
+  }, [initialReportCategory]);
 
   useEffect(() => {
     if (isManager || activeTab !== 'controls') return;
@@ -1003,8 +1023,10 @@ export function SettingsPage({
     { key: 'health', label: 'อัปเดตข้อมูลสุขภาพ' },
     { key: 'attendance', label: 'เข้า-ออกงาน' },
     { key: 'leave', label: 'แจ้งลางาน' },
+    { key: 'leave-approve', label: 'อนุมัติวันลา (ผู้จัดการ)' },
     { key: 'driver', label: 'เช็คสถานะคนขับรถ' },
     { key: 'settings', label: 'ตั้งค่าปุ่มคำสั่งเด็ก' },
+    { key: 'quick-qa', label: 'ถามตอบอัตโนมัติ' },
   ];
 
   const copyLink = async (key: string) => {
@@ -1013,8 +1035,25 @@ export function SettingsPage({
       await navigator.clipboard.writeText(full);
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(''), 1800);
+      return;
     } catch {
-      // Fallback ignored
+      // Fallback below
+    }
+    try {
+      const el = document.createElement('textarea');
+      el.value = full;
+      el.style.position = 'fixed';
+      el.style.left = '-9999px';
+      document.body.appendChild(el);
+      el.focus();
+      el.select();
+      if (document.execCommand('copy')) {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(''), 1800);
+      }
+      document.body.removeChild(el);
+    } catch {
+      // Ignore copy failure
     }
   };
 
@@ -1751,33 +1790,47 @@ export function SettingsPage({
             {/* แถวที่ 2: หมวดหมู่รายงานและปุ่มรีเฟรช */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    { id: 'wakeup', label: `เช็กอินตื่นเช้า (${wakeups.length})` },
-                    { id: 'shopping', label: `เบิกของใช้ (${supplies.length})` },
-                    { id: 'health', label: `สุขภาพ (${healths.length})` },
-                    { id: 'attendance', label: `เข้า-ออกงาน (${attendances.length})` },
-                    { id: 'leave', label: `แจ้งลางาน (${leaves.length})` },
-                    {
-                      id: 'routine_penalties',
-                      label: `สรุปบทลงโทษศุกร์ 22:45 (${routineSummaries.length})`,
-                    },
-                    { id: 'directory', label: `รายชื่อ & มือถือ (${BUILT_IN_USERS.length})` },
-                  ] as const
-                ).map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setReportCategory(cat.id)}
-                    className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
-                      reportCategory === cat.id
-                        ? 'bg-[#4A2E20] text-white'
-                        : 'bg-[#FFF3E8] text-[#7C5C4C] hover:text-[#4A2E20]'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
+                {(() => {
+                  const pendingLeavesCount = leaves.filter(
+                    (l) => l.status === 'submitted'
+                  ).length;
+                  return (
+                    [
+                      { id: 'wakeup', label: `เช็กอินตื่นเช้า (${wakeups.length})` },
+                      { id: 'shopping', label: `เบิกของใช้ (${supplies.length})` },
+                      { id: 'health', label: `สุขภาพ (${healths.length})` },
+                      { id: 'attendance', label: `เข้า-ออกงาน (${attendances.length})` },
+                      {
+                        id: 'leave',
+                        label: `แจ้งลางาน (${leaves.length})`,
+                        pendingCount: pendingLeavesCount,
+                      },
+                      {
+                        id: 'routine_penalties',
+                        label: `สรุปบทลงโทษศุกร์ 22:45 (${routineSummaries.length})`,
+                      },
+                      { id: 'directory', label: `รายชื่อ & มือถือ (${BUILT_IN_USERS.length})` },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setReportCategory(cat.id)}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap inline-flex items-center gap-1.5 ${
+                        reportCategory === cat.id
+                          ? 'bg-[#4A2E20] text-white'
+                          : 'bg-[#FFF3E8] text-[#7C5C4C] hover:text-[#4A2E20]'
+                      }`}
+                    >
+                      <span>{cat.label}</span>
+                      {'pendingCount' in cat && cat.pendingCount > 0 && (
+                        <span className="rounded-md bg-[#D65A69] text-white px-1.5 py-0.5 text-[10px] font-bold">
+                          รอ {cat.pendingCount}
+                        </span>
+                      )}
+                    </button>
+                  ));
+                })()}
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2169,129 +2222,387 @@ export function SettingsPage({
                 </table>
               )}
 
-              {/* 5. Staff Leaves */}
-              {reportCategory === 'leave' && (
-                <table className="w-full text-left text-xs sm:text-sm">
-                  <thead className="bg-[#FFF3E8] text-[#4A2E20]">
-                    <tr>
-                      <th className="p-3 font-bold">พี่เลี้ยง</th>
-                      <th className="p-3 font-bold">ประเภท</th>
-                      <th className="p-3 font-bold">วันที่</th>
-                      <th className="p-3 font-bold">เหตุผล / เอกสาร</th>
-                      <th className="p-3 font-bold">สถานะ</th>
-                      <th className="p-3 font-bold">เวลาส่ง</th>
-                      <th className="p-3 font-bold text-right">จัดการ / ลบบทลงโทษ</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F2E4D8]">
-                    {leaves.length === 0 ? (
-                      <tr>
-                        <td colSpan={7} className="p-6 text-center text-[#7C5C4C]">
-                          ยังไม่มีรายการแจ้งลางานหรือขอแลกกะ
-                        </td>
-                      </tr>
-                    ) : (
-                      leaves.map((row) => {
-                        const isAutoLate = isAutoLateDeductionLeave(row);
-                        return (
-                        <tr key={row.id} className="hover:bg-[#FFFDF9]">
-                          <td className="p-3 font-bold text-[#4A2E20]">
-                            {row.nickname}
-                          </td>
-                          <td
-                            className={`p-3 font-semibold ${
-                              isAutoLate ? 'text-[#8F2835]' : 'text-[#287863]'
+              {/* 5. Staff Leaves — Mobile Cards + Desktop Table for 1-Tap Manager Approval */}
+              {reportCategory === 'leave' && (() => {
+                const pendingCount = leaves.filter(
+                  (l) => l.status === 'submitted'
+                ).length;
+                const approvedCount = leaves.filter(
+                  (l) => l.status === 'approved'
+                ).length;
+                const rejectedCount = leaves.filter(
+                  (l) => l.status === 'rejected'
+                ).length;
+
+                const filteredLeaves = leaves
+                  .filter((l) =>
+                    leaveStatusFilter === 'all'
+                      ? true
+                      : l.status === leaveStatusFilter
+                  )
+                  .slice()
+                  .sort((a, b) => {
+                    if (leaveStatusFilter === 'all') {
+                      const aPending = a.status === 'submitted' ? 0 : 1;
+                      const bPending = b.status === 'submitted' ? 0 : 1;
+                      if (aPending !== bPending) return aPending - bPending;
+                    }
+                    return 0;
+                  });
+
+                return (
+                  <div className="space-y-3">
+                    {/* Quick Leave Filter Chips */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-[#FFF9F2] border-b border-[#F2E4D8]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            { id: 'all', label: `ทั้งหมด (${leaves.length})` },
+                            {
+                              id: 'submitted',
+                              label: `รออนุมัติ (${pendingCount})`,
+                            },
+                            {
+                              id: 'approved',
+                              label: `อนุมัติแล้ว (${approvedCount})`,
+                            },
+                            {
+                              id: 'rejected',
+                              label: `ไม่อนุมัติ (${rejectedCount})`,
+                            },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setLeaveStatusFilter(f.id)}
+                            className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-bold transition-all ${
+                              leaveStatusFilter === f.id
+                                ? f.id === 'submitted'
+                                  ? 'bg-[#D65A69] text-white'
+                                  : 'bg-[#4A2E20] text-white'
+                                : f.id === 'submitted' && pendingCount > 0
+                                ? 'bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835]'
+                                : 'bg-white border border-[#E6D0BE] text-[#7C5C4C] hover:text-[#4A2E20]'
                             }`}
                           >
-                            {isAutoLate ? '⏱️ ' : ''}
-                            {getLeaveTypeLabel(row)}
-                          </td>
-                          <td className="p-3 tabular-nums text-[#7C5C4C]">
-                            {row.leaveDate}
-                            {row.endDate && row.endDate !== row.leaveDate
-                              ? ` - ${row.endDate}`
-                              : ''}
-                          </td>
-                          <td className="p-3 text-[#4A2E20] space-y-1">
-                            <div>{row.reason}</div>
-                            {row.attachmentImage && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPreviewPhoto(row.attachmentImage || '')
-                                }
-                                className="text-[11px] font-bold text-[#287863] underline"
-                              >
-                                ดูใบรับรองแพทย์/เอกสาร
-                              </button>
-                            )}
-                          </td>
-                          <td className="p-3 space-y-1.5">
-                            <select
-                              value={row.status}
-                              disabled={reviewingLeaveId === row.id}
-                              onChange={(e) =>
-                                handleLeaveStatus(
-                                  row.id,
-                                  e.target.value as StaffLeaveRecord['status']
-                                )
-                              }
-                              className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20] disabled:opacity-50"
-                            >
-                              <option value="submitted">รออนุมัติ</option>
-                              <option value="acknowledged">รับทราบแล้ว</option>
-                              <option value="approved">อนุมัติแล้ว</option>
-                              <option value="rejected">ไม่อนุมัติ</option>
-                            </select>
-                            {row.status === 'submitted' && (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={reviewingLeaveId === row.id}
-                                  onClick={() =>
-                                    void handleLeaveStatus(row.id, 'approved')
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-[#388575] text-white text-[11px] font-bold hover:bg-[#2E7062] disabled:opacity-50"
-                                >
-                                  อนุมัติ
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={reviewingLeaveId === row.id}
-                                  onClick={() =>
-                                    void handleLeaveStatus(row.id, 'rejected')
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-[11px] font-bold hover:bg-[#FAD6DC] disabled:opacity-50"
-                                >
-                                  ไม่อนุมัติ
-                                </button>
-                              </div>
-                            )}
-                          </td>
-                          <td className="p-3 tabular-nums text-[#7C5C4C]">
-                            {formatThaiDateTime(row.createdAt)}
-                          </td>
-                          <td className="p-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => requestDeleteLeaveRow(row)}
-                              className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap ${
-                                isAutoLate
-                                  ? 'bg-[#FEF6E0] border-[#F0D395] text-[#9A4300] hover:bg-[#FCEBBF]'
-                                  : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]'
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="text-[11px] font-semibold text-[#7C5C4C]">
+                        {pendingCount > 0
+                          ? `มีคำขอลารอผู้จัดการอนุมัติ ${pendingCount} รายการ`
+                          : 'ตรวจสอบคำขอลางานครบแล้ว'}
+                      </span>
+                    </div>
+
+                    {/* Mobile Cards (for LINE Rich Menu / Phone Approval) */}
+                    <div className="md:hidden space-y-2.5 p-3">
+                      {filteredLeaves.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-[#7C5C4C]">
+                          ไม่มีรายการแจ้งลางานในหมวดนี้
+                        </div>
+                      ) : (
+                        filteredLeaves.map((row) => {
+                          const isAutoLate = isAutoLateDeductionLeave(row);
+                          const isPending = row.status === 'submitted';
+                          return (
+                            <div
+                              key={row.id}
+                              className={`rounded-2xl border p-3.5 space-y-2.5 ${
+                                isPending
+                                  ? 'bg-[#FFFDF5] border-[#E8C58E] shadow-xs'
+                                  : 'bg-white border-[#EAD5C3]'
                               }`}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{isAutoLate ? 'เคลียร์สาย' : 'ลบ'}</span>
-                            </button>
-                          </td>
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <div className="text-sm font-bold text-[#4A2E20]">
+                                    {row.nickname}
+                                  </div>
+                                  <div
+                                    className={`text-xs font-semibold ${
+                                      isAutoLate
+                                        ? 'text-[#8F2835]'
+                                        : 'text-[#287863]'
+                                    }`}
+                                  >
+                                    {isAutoLate ? '⏱️ ' : ''}
+                                    {getLeaveTypeLabel(row)}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`rounded-lg px-2 py-0.5 text-[11px] font-bold shrink-0 ${
+                                    row.status === 'approved'
+                                      ? 'bg-[#E6F7EE] text-[#1E7A4D]'
+                                      : row.status === 'rejected'
+                                      ? 'bg-[#FCE8EB] text-[#8F2835]'
+                                      : row.status === 'acknowledged'
+                                      ? 'bg-[#DBEEFC] text-[#2E6FA3]'
+                                      : 'bg-[#FEF3C7] text-[#92400E]'
+                                  }`}
+                                >
+                                  {row.status === 'approved'
+                                    ? 'อนุมัติแล้ว'
+                                    : row.status === 'rejected'
+                                    ? 'ไม่อนุมัติ'
+                                    : row.status === 'acknowledged'
+                                    ? 'รับทราบแล้ว'
+                                    : 'รออนุมัติ'}
+                                </span>
+                              </div>
+
+                              <div className="text-xs text-[#7C5C4C] tabular-nums">
+                                วันที่:{' '}
+                                <span className="font-semibold text-[#4A2E20]">
+                                  {formatDateDMY(row.leaveDate)}
+                                  {row.endDate && row.endDate !== row.leaveDate
+                                    ? ` - ${formatDateDMY(row.endDate)}`
+                                    : ''}
+                                </span>
+                                <span className="ml-2 text-[11px]">
+                                  · ส่ง {formatThaiDateTime(row.createdAt)}
+                                </span>
+                              </div>
+
+                              <div className="text-xs text-[#4A2E20] bg-[#FFF9F2] rounded-xl px-3 py-2 border border-[#F2E4D8]">
+                                {row.reason}
+                                {row.attachmentImage && (
+                                  <div className="mt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewPhoto(
+                                          row.attachmentImage || ''
+                                        )
+                                      }
+                                      className="text-[11px] font-bold text-[#287863] underline"
+                                    >
+                                      ดูใบรับรองแพทย์/เอกสาร
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {isPending && (
+                                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={reviewingLeaveId === row.id}
+                                    onClick={() =>
+                                      void handleLeaveStatus(row.id, 'approved')
+                                    }
+                                    className="min-h-[42px] rounded-xl bg-[#388575] text-white text-xs font-bold hover:bg-[#2E7062] disabled:opacity-50"
+                                  >
+                                    ✓ อนุมัติ
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={reviewingLeaveId === row.id}
+                                    onClick={() =>
+                                      void handleLeaveStatus(row.id, 'rejected')
+                                    }
+                                    className="min-h-[42px] rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold hover:bg-[#FAD6DC] disabled:opacity-50"
+                                  >
+                                    ✕ ไม่อนุมัติ
+                                  </button>
+                                </div>
+                              )}
+
+                              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#F2E4D8]">
+                                <select
+                                  value={row.status}
+                                  disabled={reviewingLeaveId === row.id}
+                                  onChange={(e) =>
+                                    handleLeaveStatus(
+                                      row.id,
+                                      e.target
+                                        .value as StaffLeaveRecord['status']
+                                    )
+                                  }
+                                  className="min-h-[36px] rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1 text-xs font-semibold text-[#4A2E20] disabled:opacity-50"
+                                >
+                                  <option value="submitted">รออนุมัติ</option>
+                                  <option value="acknowledged">รับทราบแล้ว</option>
+                                  <option value="approved">อนุมัติแล้ว</option>
+                                  <option value="rejected">ไม่อนุมัติ</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => requestDeleteLeaveRow(row)}
+                                  className={`min-h-[36px] px-2.5 py-1 rounded-xl border text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                                    isAutoLate
+                                      ? 'bg-[#FEF6E0] border-[#F0D395] text-[#9A4300] hover:bg-[#FCEBBF]'
+                                      : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]'
+                                  }`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isAutoLate ? 'เคลียร์สาย' : 'ลบ'}
+                                  </span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Desktop Table */}
+                    <table className="hidden md:table w-full text-left text-xs sm:text-sm">
+                      <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                        <tr>
+                          <th className="p-3 font-bold">พี่เลี้ยง</th>
+                          <th className="p-3 font-bold">ประเภท</th>
+                          <th className="p-3 font-bold">วันที่</th>
+                          <th className="p-3 font-bold">เหตุผล / เอกสาร</th>
+                          <th className="p-3 font-bold">สถานะ</th>
+                          <th className="p-3 font-bold">เวลาส่ง</th>
+                          <th className="p-3 font-bold text-right">
+                            จัดการ / ลบบทลงโทษ
+                          </th>
                         </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              )}
+                      </thead>
+                      <tbody className="divide-y divide-[#F2E4D8]">
+                        {filteredLeaves.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={7}
+                              className="p-6 text-center text-[#7C5C4C]"
+                            >
+                              ไม่มีรายการแจ้งลางานในหมวดนี้
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredLeaves.map((row) => {
+                            const isAutoLate = isAutoLateDeductionLeave(row);
+                            const isPending = row.status === 'submitted';
+                            return (
+                              <tr
+                                key={row.id}
+                                className={
+                                  isPending
+                                    ? 'bg-[#FFFDF3] hover:bg-[#FFF9E6]'
+                                    : 'hover:bg-[#FFFDF9]'
+                                }
+                              >
+                                <td className="p-3 font-bold text-[#4A2E20]">
+                                  {row.nickname}
+                                </td>
+                                <td
+                                  className={`p-3 font-semibold ${
+                                    isAutoLate
+                                      ? 'text-[#8F2835]'
+                                      : 'text-[#287863]'
+                                  }`}
+                                >
+                                  {isAutoLate ? '⏱️ ' : ''}
+                                  {getLeaveTypeLabel(row)}
+                                </td>
+                                <td className="p-3 tabular-nums text-[#7C5C4C]">
+                                  {formatDateDMY(row.leaveDate)}
+                                  {row.endDate && row.endDate !== row.leaveDate
+                                    ? ` - ${formatDateDMY(row.endDate)}`
+                                    : ''}
+                                </td>
+                                <td className="p-3 text-[#4A2E20] space-y-1">
+                                  <div>{row.reason}</div>
+                                  {row.attachmentImage && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewPhoto(
+                                          row.attachmentImage || ''
+                                        )
+                                      }
+                                      className="text-[11px] font-bold text-[#287863] underline"
+                                    >
+                                      ดูใบรับรองแพทย์/เอกสาร
+                                    </button>
+                                  )}
+                                </td>
+                                <td className="p-3 space-y-1.5">
+                                  <select
+                                    value={row.status}
+                                    disabled={reviewingLeaveId === row.id}
+                                    onChange={(e) =>
+                                      handleLeaveStatus(
+                                        row.id,
+                                        e.target
+                                          .value as StaffLeaveRecord['status']
+                                      )
+                                    }
+                                    className="rounded-xl border border-[#DFC4AE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20] disabled:opacity-50"
+                                  >
+                                    <option value="submitted">รออนุมัติ</option>
+                                    <option value="acknowledged">
+                                      รับทราบแล้ว
+                                    </option>
+                                    <option value="approved">
+                                      อนุมัติแล้ว
+                                    </option>
+                                    <option value="rejected">ไม่อนุมัติ</option>
+                                  </select>
+                                  {isPending && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={reviewingLeaveId === row.id}
+                                        onClick={() =>
+                                          void handleLeaveStatus(
+                                            row.id,
+                                            'approved'
+                                          )
+                                        }
+                                        className="px-2.5 py-1 rounded-lg bg-[#388575] text-white text-[11px] font-bold hover:bg-[#2E7062] disabled:opacity-50"
+                                      >
+                                        ✓ อนุมัติ
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={reviewingLeaveId === row.id}
+                                        onClick={() =>
+                                          void handleLeaveStatus(
+                                            row.id,
+                                            'rejected'
+                                          )
+                                        }
+                                        className="px-2.5 py-1 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-[11px] font-bold hover:bg-[#FAD6DC] disabled:opacity-50"
+                                      >
+                                        ✕ ไม่อนุมัติ
+                                      </button>
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="p-3 tabular-nums text-[#7C5C4C]">
+                                  {formatThaiDateTime(row.createdAt)}
+                                </td>
+                                <td className="p-3 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => requestDeleteLeaveRow(row)}
+                                    className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                                      isAutoLate
+                                        ? 'bg-[#FEF6E0] border-[#F0D395] text-[#9A4300] hover:bg-[#FCEBBF]'
+                                        : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]'
+                                    }`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>
+                                      {isAutoLate ? 'เคลียร์สาย' : 'ลบ'}
+                                    </span>
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
 
               {/* 6. Routine Weekly Penalty Summaries (Friday 22:45 Manager Archive) */}
               {reportCategory === 'routine_penalties' && (() => {

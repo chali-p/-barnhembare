@@ -3,7 +3,6 @@ import {
   Check,
   Copy,
   RefreshCw,
-  Search,
   Send,
   Sparkles,
   X,
@@ -22,12 +21,19 @@ import {
   answerQuickQuestion,
   formatQaAnswerForCopy,
 } from '../utils/quickQaEngine';
+import { BearAvatar } from './BearIcons';
 
 interface QuickQaModalProps {
   routineConfig: RoutineSystemConfig;
   routineLogs: RoutineLogRecord[];
   now: Date;
   onClose: () => void;
+}
+
+interface ChatTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  question: string;
 }
 
 async function copyAnswerSafely(text: string): Promise<boolean> {
@@ -62,10 +68,16 @@ export function QuickQaModal({
   onClose,
 }: QuickQaModalProps) {
   const [queryText, setQueryText] = useState('');
-  const [activeQuestion, setActiveQuestion] = useState('สรุปยอดวันนี้');
+  const [turns, setTurns] = useState<ChatTurn[]>([
+    {
+      id: 'welcome-summary',
+      role: 'assistant',
+      question: 'สรุปยอดวันนี้',
+    },
+  ]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [remoteData, setRemoteData] = useState<
     Omit<QuickQaDataset, 'routineConfig' | 'routineLogs'>
@@ -82,6 +94,7 @@ export function QuickQaModal({
   });
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
@@ -128,6 +141,10 @@ export function QuickQaModal({
     return () => window.removeEventListener('keydown', handleKey);
   }, [onClose]);
 
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [turns.length]);
+
   const dataset: QuickQaDataset = useMemo(
     () => ({
       routineConfig,
@@ -137,57 +154,64 @@ export function QuickQaModal({
     [routineConfig, routineLogs, remoteData]
   );
 
-  const answer = useMemo(
-    () => answerQuickQuestion(activeQuestion, dataset, now),
-    [activeQuestion, dataset, now]
-  );
-
   const handleSubmitQuestion = (raw?: string) => {
     const target = (raw !== undefined ? raw : queryText).trim();
-    if (!target) {
-      setActiveQuestion('สรุปยอดวันนี้');
-      return;
+    if (!target) return;
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setTurns((prev) => [
+      ...prev,
+      { id: `u-${stamp}`, role: 'user', question: target },
+      { id: `a-${stamp}`, role: 'assistant', question: target },
+    ]);
+    if (raw === undefined) {
+      setQueryText('');
     }
-    setActiveQuestion(target);
-    if (raw !== undefined) {
-      setQueryText(raw);
-    }
-    setCopied(false);
+    setCopiedId(null);
   };
 
-  const handleCopy = async () => {
-    const text = formatQaAnswerForCopy(activeQuestion, answer);
+  const handleCopyTurn = async (turnId: string, question: string) => {
+    const ans = answerQuickQuestion(question, dataset, now);
+    const text = formatQaAnswerForCopy(question, ans);
     const ok = await copyAnswerSafely(text);
     if (ok) {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      setCopiedId(turnId);
+      window.setTimeout(() => {
+        setCopiedId((cur) => (cur === turnId ? null : cur));
+      }, 1800);
     }
   };
+
+  const lastUserQuestion = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      if (turns[i].role === 'user') return turns[i].question;
+    }
+    return '';
+  }, [turns]);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="ระบบถามไวตอบไว BARNHEM"
+      aria-label="ระบบถามตอบอัตโนมัติ BARNHEM"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-[#2C1A11]/40 backdrop-blur-[2px] flex items-start justify-center p-2.5 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#2C1A11]/40 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-5"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl mt-2 sm:mt-8 rounded-3xl bg-[#FFFDF9] border-2 border-[#EDD8C7] shadow-xl overflow-hidden"
+        className="w-full max-w-2xl h-[92dvh] sm:h-[min(86dvh,760px)] rounded-t-3xl sm:rounded-3xl bg-[#FFFDF9] border-2 border-b-0 sm:border-b-2 border-[#EDD8C7] shadow-xl flex flex-col overflow-hidden"
       >
         {/* Top Header */}
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 bg-[#FFF6EC] border-b border-[#EDD8C7]">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex w-8 h-8 items-center justify-center rounded-xl bg-[#D98A36] text-white shrink-0 shadow-xs">
+        <div className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 bg-[#FFF6EC] border-b border-[#EDD8C7]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="inline-flex w-9 h-9 items-center justify-center rounded-xl bg-[#D98A36] text-white shrink-0 shadow-xs">
               <Sparkles className="w-4 h-4" />
             </span>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-[#4A2E20] truncate">
-                ถามไวตอบไว · ค้นหาข้อมูลสด
+                ถามตอบอัตโนมัติ
               </h2>
               <p className="text-[11px] text-[#7C5C4C] truncate">
-                ดึงข้อมูลจริงจากฐานข้อมูล BARNHEM ทันที
+                ถาม-ตอบสดจากฐานข้อมูล BARNHEM
               </p>
             </div>
           </div>
@@ -198,7 +222,7 @@ export function QuickQaModal({
               onClick={() => void loadSnapshot()}
               disabled={loading}
               title="รีเฟรชข้อมูลล่าสุดจาก Firebase"
-              className="inline-flex items-center gap-1 rounded-xl bg-white hover:bg-[#FFF3E8] border border-[#EDD8C7] px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20] disabled:opacity-50 transition cursor-pointer"
+              className="inline-flex items-center gap-1 min-h-[38px] rounded-xl bg-white hover:bg-[#FFF3E8] border border-[#EDD8C7] px-2.5 py-1.5 text-xs font-semibold text-[#4A2E20] disabled:opacity-50 transition cursor-pointer"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
@@ -208,166 +232,190 @@ export function QuickQaModal({
             <button
               type="button"
               onClick={onClose}
-              aria-label="ปิดหน้าต่างถามไวตอบไว"
-              className="p-2 rounded-xl bg-white hover:bg-[#FCE8EB] border border-[#EDD8C7] text-[#4A2E20] transition cursor-pointer"
+              aria-label="ปิดหน้าต่างถามตอบอัตโนมัติ"
+              className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-xl bg-white hover:bg-[#FCE8EB] border border-[#EDD8C7] text-[#4A2E20] transition cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 space-y-4">
-          {/* Quick Ask Input Bar */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSubmitQuestion();
-            }}
-            className="flex gap-2"
-          >
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#9C7B68] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                ref={inputRef}
-                type="text"
-                autoFocus
-                value={queryText}
-                onChange={(e) => setQueryText(e.target.value)}
-                placeholder="พิมพ์ชื่อคน, วันที่, หมวดหมู่ หรือคำถาม..."
-                className="w-full rounded-2xl border-2 border-[#E8D2BF] bg-white pl-10 pr-8 py-2.5 text-sm text-[#4A2E20] placeholder:text-[#B09280] focus:outline-none focus:border-[#D98A36]"
-              />
-              {queryText && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQueryText('');
-                    inputRef.current?.focus();
-                  }}
-                  aria-label="ล้างข้อความค้นหา"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[#9C7B68] hover:bg-[#FFF3E8] cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-[#D98A36] hover:bg-[#C37625] active:scale-[0.98] text-white font-bold text-sm px-4 py-2.5 shadow-xs transition cursor-pointer shrink-0"
-            >
-              <Send className="w-4 h-4" />
-              <span>ถาม</span>
-            </button>
-          </form>
-
-          {/* Quick Chips */}
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold text-[#7C5C4C]">
-              คำถามยอดฮิต (กดดูคำตอบทันที)
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK_QA_CHIPS.map((chip) => {
-                const isActive = activeQuestion === chip;
-                return (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => handleSubmitQuestion(chip)}
-                    className={`rounded-xl px-3 py-1.5 text-xs font-semibold border transition cursor-pointer ${
-                      isActive
-                        ? 'bg-[#4A2E20] text-white border-[#4A2E20] shadow-xs'
-                        : 'bg-[#FFF6EC] text-[#5D3D2C] border-[#EDD8C7] hover:bg-[#FDECD8]'
-                    }`}
-                  >
-                    {chip}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
+        {/* Scrollable Chat Conversation Area (Gemini-style top-to-bottom thread) */}
+        <div
+          aria-live="polite"
+          className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-4 space-y-5 bg-[#FFFDF9]"
+        >
           {loadError && (
             <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] px-3 py-2 text-xs">
               {loadError}
             </div>
           )}
 
-          {/* Instant Answer Card */}
-          <section
-            aria-live="polite"
-            className={`rounded-2xl border-2 p-4 space-y-2.5 transition ${
-              answer.matched
-                ? 'bg-white border-[#E8D2BF] shadow-xs'
-                : 'bg-[#FFF9F5] border-[#F3D9C3]'
-            }`}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <span className="inline-flex items-center rounded-lg bg-[#FFF3E8] border border-[#EDD8C7] px-2.5 py-0.5 text-[11px] font-bold text-[#9C5C20]">
-                {answer.categoryLabel}
-              </span>
-
-              <button
-                type="button"
-                onClick={() => void handleCopy()}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold border transition cursor-pointer shrink-0 ${
-                  copied
-                    ? 'bg-[#E6F7EE] border-[#A6DFC0] text-[#1E7A4D]'
-                    : 'bg-[#FFFDF9] hover:bg-[#FFF3E8] border-[#EDD8C7] text-[#4A2E20]'
-                }`}
-              >
-                {copied ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>{copied ? 'คัดลอกแล้ว' : 'คัดลอกคำตอบ'}</span>
-              </button>
-            </div>
-
-            {loading && remoteData.wakeups.length === 0 ? (
-              <div className="py-3 text-xs text-[#7C5C4C]">
+          {loading && remoteData.wakeups.length === 0 ? (
+            <div className="flex items-start gap-2.5">
+              <BearAvatar className="w-8 h-8 shrink-0 mt-0.5" />
+              <div className="rounded-2xl rounded-tl-sm bg-[#FFF6EC] border border-[#EDD8C7] px-4 py-3 text-xs sm:text-sm text-[#7C5C4C]">
                 กำลังดึงข้อมูลล่าสุดจากฐานข้อมูล...
               </div>
-            ) : (
-              <>
-                <div>
-                  <h3 className="text-sm sm:text-base font-bold text-[#4A2E20] leading-snug">
-                    {answer.headline}
-                  </h3>
-                  {answer.subline && (
-                    <p className="text-xs text-[#7C5C4C] mt-0.5">
-                      {answer.subline}
-                    </p>
-                  )}
-                </div>
-
-                <ul className="space-y-1.5 pt-1">
-                  {answer.items.map((line, i) => (
-                    <li
-                      key={i}
-                      className="text-xs sm:text-sm text-[#4A2E20] leading-relaxed whitespace-pre-line bg-[#FFFBF7] rounded-xl px-3 py-2 border border-[#F5E6D8]"
-                    >
-                      {line}
-                    </li>
-                  ))}
-                </ul>
-
-                {answer.suggestions && answer.suggestions.length > 0 && (
-                  <div className="pt-1 flex flex-wrap gap-1.5">
-                    {answer.suggestions.map((sug) => (
-                      <button
-                        key={sug}
-                        type="button"
-                        onClick={() => handleSubmitQuestion(sug)}
-                        className="rounded-lg bg-[#FCE8EB] hover:bg-[#F8D4DA] text-[#B83E50] px-2.5 py-1 text-xs font-semibold cursor-pointer"
-                      >
-                        ลองถาม: {sug}
-                      </button>
-                    ))}
+            </div>
+          ) : (
+            turns.map((turn) => {
+              if (turn.role === 'user') {
+                return (
+                  <div key={turn.id} className="flex justify-end">
+                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[#4A2E20] text-white px-4 py-2.5 text-sm font-medium leading-relaxed shadow-xs">
+                      {turn.question}
+                    </div>
                   </div>
-                )}
-              </>
+                );
+              }
+
+              const ans = answerQuickQuestion(turn.question, dataset, now);
+              const isCopied = copiedId === turn.id;
+
+              return (
+                <div key={turn.id} className="flex items-start gap-2.5 sm:gap-3">
+                  <BearAvatar className="w-8 h-8 shrink-0 mt-0.5" />
+
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#9C5C20]">
+                        น้องหมี BARNHEM · {ans.categoryLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyTurn(turn.id, turn.question)
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold border transition cursor-pointer shrink-0 ${
+                          isCopied
+                            ? 'bg-[#E6F7EE] border-[#A6DFC0] text-[#1E7A4D]'
+                            : 'bg-white hover:bg-[#FFF3E8] border-[#EDD8C7] text-[#4A2E20]'
+                        }`}
+                      >
+                        {isCopied ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{isCopied ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
+                      </button>
+                    </div>
+
+                    <div
+                      className={`rounded-2xl rounded-tl-sm border p-3.5 sm:p-4 space-y-2.5 ${
+                        ans.matched
+                          ? 'bg-white border-[#E8D2BF] shadow-2xs'
+                          : 'bg-[#FFF8F3] border-[#F3D4BA]'
+                      }`}
+                    >
+                      <div>
+                        <h3 className="text-sm sm:text-[15px] font-bold text-[#4A2E20] leading-snug">
+                          {ans.headline}
+                        </h3>
+                        {ans.subline && (
+                          <p className="text-xs sm:text-[13px] text-[#7C5C4C] mt-1 leading-relaxed">
+                            {ans.subline}
+                          </p>
+                        )}
+                      </div>
+
+                      <ul className="space-y-1.5 pt-0.5">
+                        {ans.items.map((line, i) => (
+                          <li
+                            key={i}
+                            className="text-xs sm:text-sm text-[#4A2E20] leading-relaxed whitespace-pre-line bg-[#FFFBF7] rounded-xl px-3 py-2 border border-[#F5E6D8]"
+                          >
+                            {line}
+                          </li>
+                        ))}
+                      </ul>
+
+                      {ans.suggestions && ans.suggestions.length > 0 && (
+                        <div className="pt-1 flex flex-wrap gap-1.5">
+                          {ans.suggestions.map((sug) => (
+                            <button
+                              key={sug}
+                              type="button"
+                              onClick={() => handleSubmitQuestion(sug)}
+                              className="rounded-xl bg-[#FCE8EB] hover:bg-[#F8D4DA] text-[#B83E50] px-2.5 py-1.5 text-xs font-semibold cursor-pointer transition"
+                            >
+                              {sug}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Bottom-Pinned Gemini-Style Prompt Dock */}
+        <div className="shrink-0 border-t border-[#EDD8C7] bg-[#FFF8F0] px-3 sm:px-5 pt-2.5 pb-3 sm:pb-4 pb-safe space-y-2">
+          {/* Quick Prompt Chips */}
+          <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5">
+            {QUICK_QA_CHIPS.map((chip) => {
+              const isLatest = lastUserQuestion === chip;
+              return (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => handleSubmitQuestion(chip)}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-semibold border whitespace-nowrap shrink-0 transition cursor-pointer ${
+                    isLatest
+                      ? 'bg-[#4A2E20] text-white border-[#4A2E20] shadow-xs'
+                      : 'bg-white text-[#5D3D2C] border-[#E6D0BE] hover:bg-[#FFF0E0]'
+                  }`}
+                >
+                  {chip}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Chat Input Composer */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSubmitQuestion();
+            }}
+            className="flex items-center gap-2 rounded-3xl border-2 border-[#E8D2BF] bg-white px-3.5 py-1.5 shadow-xs focus-within:border-[#D98A36] transition-colors"
+          >
+            <input
+              ref={inputRef}
+              type="text"
+              autoFocus
+              value={queryText}
+              onChange={(e) => setQueryText(e.target.value)}
+              placeholder="ถามน้องหมีได้เลย... (เช่น ชื่อคน, วันที่, เบิกของ)"
+              className="flex-1 min-w-0 bg-transparent py-2 text-sm text-[#4A2E20] placeholder:text-[#B09280] focus:outline-none"
+            />
+            {queryText && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQueryText('');
+                  inputRef.current?.focus();
+                }}
+                aria-label="ล้างข้อความคำถาม"
+                className="p-1.5 rounded-full text-[#9C7B68] hover:bg-[#FFF3E8] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             )}
-          </section>
+            <button
+              type="submit"
+              disabled={!queryText.trim()}
+              aria-label="ส่งคำถาม"
+              className="w-10 h-10 rounded-full bg-[#D98A36] hover:bg-[#C37625] disabled:bg-[#E8D2BF] disabled:text-white/80 active:scale-[0.96] text-white inline-flex items-center justify-center shadow-xs transition cursor-pointer shrink-0"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
         </div>
       </div>
     </div>

@@ -103,16 +103,16 @@ function DeviceToggleSegmented({
     <div
       className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F4E7DA] border border-[#E6D0BE]"
       role="group"
-      aria-label="ถามไวตอบไวและโหมดอุปกรณ์"
+      aria-label="ถามตอบอัตโนมัติและโหมดอุปกรณ์"
     >
       <button
         type="button"
         onClick={onOpenQuickQa}
-        title="ถามไวตอบไว ค้นหาข้อมูลสดจากฐานข้อมูล"
+        title="ถามตอบอัตโนมัติ ค้นหาข้อมูลสดจากฐานข้อมูล"
         className="inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 py-1 rounded-lg bg-[#FFFDF9] hover:bg-white border border-[#E6D0BE] text-[11px] sm:text-xs font-semibold text-[#4A2E20] shadow-2xs active:scale-[0.97] transition-all whitespace-nowrap shrink-0 cursor-pointer"
       >
         <Search className="w-3.5 h-3.5 text-[#D98A36] shrink-0" />
-        <span>ถามไวตอบไว</span>
+        <span>ถามตอบอัตโนมัติ</span>
       </button>
       <button
         type="button"

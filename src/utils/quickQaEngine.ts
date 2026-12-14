@@ -75,6 +75,18 @@ function getRecordDateKey(createdAt: unknown, fallbackDateKey = ''): string {
   return fallbackDateKey;
 }
 
+function formatDisplayDate(dateStr: string): string {
+  const m = (dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return dateStr;
+}
+
+function formatDisplayMonth(monthStr: string): string {
+  const m = (monthStr || '').trim().match(/^(\d{4})-(\d{2})$/);
+  if (m) return `${m[2]}-${m[1]}`;
+  return monthStr;
+}
+
 function formatTimeShort(ms: number): string {
   if (!ms) return '';
   try {
@@ -90,12 +102,13 @@ function formatTimeShort(ms: number): string {
 function formatDateTimeShort(ms: number): string {
   if (!ms) return '';
   try {
-    return new Date(ms).toLocaleString('th-TH', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    const d = new Date(ms);
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${dd}-${mm}-${yyyy} ${hh}:${min}`;
   } catch {
     return '';
   }
@@ -313,14 +326,14 @@ function buildTodaySummaryAnswer(
         : ' · ไม่มีคนลาวันนี้'
     }`,
     `• รายการเบิกซื้อของค้างพิจารณา: ${pendingSupplies.length} รายการ`,
-    `• อัปเดตสุขภาพเดือน ${monthKey}: ${monthHealthCount}/${BUILT_IN_KIDS.length} คน`,
+    `• อัปเดตสุขภาพเดือน ${formatDisplayMonth(monthKey)}: ${monthHealthCount}/${BUILT_IN_KIDS.length} คน`,
     `• รถรับส่ง: พี่กุ๊ก (${translateDriverStatus(dataset.driverStatus.kookStatus)}) · พี่กิ๊ก (${translateDriverStatus(dataset.driverStatus.kikStatus)})`,
   ];
 
   return {
     matched: true,
     categoryLabel: 'สรุปยอดวันนี้',
-    headline: `วันนี้ (${todayKey}) มีความเคลื่อนไหวรวม ${totalActions} รายการ`,
+    headline: `วันนี้ (${formatDisplayDate(todayKey)}) มีความเคลื่อนไหวรวม ${totalActions} รายการ`,
     subline: `โหมดปัจจุบัน: ${ROUTINE_MODE_LABELS[dataset.routineConfig.activeMode]}`,
     items,
   };
@@ -401,7 +414,7 @@ function buildMissingAnswer(
   const missingHealth = BUILT_IN_KIDS.filter((k) => !healthDonePins.has(k.pin));
   if (missingHealth.length > 0) {
     routineMissingLines.push(
-      `• 🩺 สุขภาพเดือน ${monthKey} (ยังไม่ส่ง ${missingHealth.length}/${BUILT_IN_KIDS.length} คน): ${missingHealth
+      `• 🩺 สุขภาพเดือน ${formatDisplayMonth(monthKey)} (ยังไม่ส่ง ${missingHealth.length}/${BUILT_IN_KIDS.length} คน): ${missingHealth
         .slice(0, 8)
         .map((k) => k.nickname)
         .join(', ')}${missingHealth.length > 8 ? ` และอีก ${missingHealth.length - 8} คน` : ''}`
@@ -425,7 +438,7 @@ function buildMissingAnswer(
       totalMissingCount > 0
         ? `พบรายการที่ยังไม่ส่ง / ยังไม่กดเช็กอิน (${routineMissingLines.length} หมวด)`
         : `สรุปรายชื่อที่ยังไม่ส่งข้อมูล (${routineMissingLines.length} หมวด)`,
-    subline: `ข้อมูล ณ ${todayKey} เวลา ${formatTimeShort(now.getTime())} น.`,
+    subline: `ข้อมูล ณ ${formatDisplayDate(todayKey)} เวลา ${formatTimeShort(now.getTime())} น.`,
     items: routineMissingLines.slice(0, 10),
   };
 }
@@ -461,7 +474,7 @@ function buildLatestRecordsAnswer(dataset: QuickQaDataset): QuickQaAnswer {
     const ms = getRecordDateMs(h.createdAt);
     events.push({
       ms,
-      text: `• [${formatDateTimeShort(ms)}] สุขภาพ (${h.monthKey}) — ${cleanName(h.nickname)}: ${h.weightKg} กก. / ${h.heightCm} ซม.`,
+      text: `• [${formatDateTimeShort(ms)}] สุขภาพ (${formatDisplayMonth(h.monthKey)}) — ${cleanName(h.nickname)}: ${h.weightKg} กก. / ${h.heightCm} ซม.`,
     });
   }
   for (const a of dataset.attendances.slice(0, 15)) {
@@ -475,7 +488,7 @@ function buildLatestRecordsAnswer(dataset: QuickQaDataset): QuickQaAnswer {
     const ms = getRecordDateMs(l.createdAt);
     events.push({
       ms,
-      text: `• [${formatDateTimeShort(ms)}] ${translateLeaveType(l.leaveType)} (${l.leaveDate}) — ${cleanName(l.nickname)} [${translateLeaveStatus(l.status)}]`,
+      text: `• [${formatDateTimeShort(ms)}] ${translateLeaveType(l.leaveType)} (${formatDisplayDate(l.leaveDate)}) — ${cleanName(l.nickname)} [${translateLeaveStatus(l.status)}]`,
     });
   }
 
@@ -526,14 +539,14 @@ function buildAllStatusAnswer(
     matched: true,
     categoryLabel: 'เช็กสถานะทั้งหมด',
     headline: `ภาพรวมระบบ BARNHEM (${ROUTINE_MODE_LABELS[dataset.routineConfig.activeMode]})`,
-    subline: `รอบสัปดาห์ ${weekKey} · อัปเดตเมื่อ ${formatTimeShort(dataset.loadedAtMs)} น.`,
+    subline: `รอบสัปดาห์เริ่ม ${formatDisplayDate(weekKey)} · อัปเดตเมื่อ ${formatTimeShort(dataset.loadedAtMs)} น.`,
     items: [
       `• พี่กุ๊ก (KOOK): ${translateDriverStatus(dataset.driverStatus.kookStatus)} (OT สะสม ${(kookOtMins / 60).toFixed(1)} ชม.)`,
       `• พี่กิ๊ก (KIK): ${translateDriverStatus(dataset.driverStatus.kikStatus)} (OT สะสม ${(kikOtMins / 60).toFixed(1)} ชม.)`,
       `• กิจวัตรสัปดาห์นี้: กดรวม ${dataset.routineLogs.filter((l) => l.weekCycleKey === weekKey).length} ครั้ง · ปรับรวม ${totalFines} บ. · หักฟรีเดย์ ${totalFreeDeductions} · ล้างครัว ${totalKitchen}`,
       `• เบิกซื้อของใช้: รอพิจารณา ${pendingSupplies.length} รายการ (ทั้งหมด ${dataset.supplies.length} รายการ)`,
       `• ใบลางานรออนุมัติ: ${pendingLeaves.length} รายการ`,
-      `• สุขภาพเดือน ${monthKey}: ส่งแล้ว ${healthDoneCount}/${BUILT_IN_KIDS.length} คน`,
+      `• สุขภาพเดือน ${formatDisplayMonth(monthKey)}: ส่งแล้ว ${healthDoneCount}/${BUILT_IN_KIDS.length} คน`,
     ],
   };
 }
@@ -619,7 +632,7 @@ function buildPersonAnswer(
     if (latestHealth) {
       const doneThisMonth = latestHealth.monthKey === monthKey;
       items.push(
-        `• สุขภาพล่าสุด (${latestHealth.monthKey}${doneThisMonth ? ' · เดือนนี้ส่งแล้ว' : ' · เดือนนี้ยังไม่ส่ง'}): น้ำหนัก ${latestHealth.weightKg} กก. สูง ${latestHealth.heightCm} ซม. (${latestHealth.condition})`
+        `• สุขภาพล่าสุด (${formatDisplayMonth(latestHealth.monthKey)}${doneThisMonth ? ' · เดือนนี้ส่งแล้ว' : ' · เดือนนี้ยังไม่ส่ง'}): น้ำหนัก ${latestHealth.weightKg} กก. สูง ${latestHealth.heightCm} ซม. (${latestHealth.condition})`
       );
     } else {
       items.push('• ข้อมูลสุขภาพ: ยังไม่พบประวัติการส่ง');
@@ -636,7 +649,7 @@ function buildPersonAnswer(
       matched: true,
       categoryLabel: 'ข้อมูลรายบุคคล (น้อง)',
       headline: `${getKidEmoji(person.pin)} ${person.nickname}${person.position ? ` (${person.position})` : ''}`,
-      subline: `สรุปสถานะล่าสุด ณ ${todayKey}`,
+      subline: `สรุปสถานะล่าสุด ณ ${formatDisplayDate(todayKey)}`,
       items,
     };
   }
@@ -695,7 +708,7 @@ function buildPersonAnswer(
       ? '• สถานะวันลาวันนี้: อยู่ในวันลาวันนี้'
       : `• ประวัติการลา: ทั้งหมด ${staffLeaves.length} รายการ${
           staffLeaves[0]
-            ? ` (ล่าสุด ${translateLeaveType(staffLeaves[0].leaveType)} ${staffLeaves[0].leaveDate} [${translateLeaveStatus(staffLeaves[0].status)}])`
+            ? ` (ล่าสุด ${translateLeaveType(staffLeaves[0].leaveType)} ${formatDisplayDate(staffLeaves[0].leaveDate)} [${translateLeaveStatus(staffLeaves[0].status)}])`
             : ''
         }`
   );
@@ -704,13 +717,14 @@ function buildPersonAnswer(
     matched: true,
     categoryLabel: 'ข้อมูลรายบุคคล (ทีมงาน)',
     headline: `${person.nickname}${person.position ? ` (${person.position})` : ''}`,
-    subline: `สรุปสถานะ ณ ${todayKey}`,
+    subline: `สรุปสถานะ ณ ${formatDisplayDate(todayKey)}`,
     items,
   };
 }
 
 function buildDriverAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
   const todayKey = formatDateKeyLocal(now);
+  const currentMonthKey = todayKey.slice(0, 7);
   const kookOtMins = dataset.otLogs
     .filter((o) => o.staffKey === 'kook')
     .reduce((sum, o) => sum + (o.durationMinutes || 0), 0);
@@ -719,9 +733,9 @@ function buildDriverAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
     .reduce((sum, o) => sum + (o.durationMinutes || 0), 0);
 
   const upcomingUnavail = dataset.driverUnavailability
-    .filter((u) => u.date >= todayKey)
+    .filter((u) => u.date >= todayKey && u.date.startsWith(currentMonthKey))
     .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(0, 4);
+    .slice(0, 6);
 
   const items: string[] = [
     `• พี่กุ๊ก (KOOK): ${translateDriverStatus(dataset.driverStatus.kookStatus)}${
@@ -734,12 +748,14 @@ function buildDriverAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
 
   if (upcomingUnavail.length > 0) {
     items.push(
-      `• วันไม่สะดวกขับรถที่ลงไว้: ${upcomingUnavail
-        .map((u) => `${u.nickname} (${u.date})`)
+      `• วันไม่สะดวกขับรถเดือนนี้ (${formatDisplayMonth(currentMonthKey)}): ${upcomingUnavail
+        .map((u) => `${u.nickname} (${formatDisplayDate(u.date)})`)
         .join(', ')}`
     );
   } else {
-    items.push('• ปฏิทินงดขับรถ: ไม่มีวันที่ลงงดขับตั้งแต่วันนี้เป็นต้นไป');
+    items.push(
+      `• ปฏิทินงดขับรถเดือนนี้ (${formatDisplayMonth(currentMonthKey)}): ไม่มีวันที่ลงงดขับตั้งแต่วันนี้จนสิ้นเดือน`
+    );
   }
 
   return {
@@ -789,7 +805,7 @@ function buildHealthAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
   );
 
   const items: string[] = [
-    `• ส่งข้อมูลเดือน ${monthKey} แล้ว: ${donePins.size}/${BUILT_IN_KIDS.length} คน`,
+    `• ส่งข้อมูลเดือน ${formatDisplayMonth(monthKey)} แล้ว: ${donePins.size}/${BUILT_IN_KIDS.length} คน`,
   ];
 
   if (symptomatic.length > 0) {
@@ -813,7 +829,7 @@ function buildHealthAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
   return {
     matched: true,
     categoryLabel: 'ข้อมูลสุขภาพประจำเดือน',
-    headline: `สุขภาพเดือน ${monthKey}: ส่งแล้ว ${donePins.size}/${BUILT_IN_KIDS.length} คน`,
+    headline: `สุขภาพเดือน ${formatDisplayMonth(monthKey)}: ส่งแล้ว ${donePins.size}/${BUILT_IN_KIDS.length} คน`,
     items,
   };
 }
@@ -836,18 +852,18 @@ function buildLeaveAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
   const items: string[] = [];
   if (activeToday.length > 0) {
     items.push(
-      `• ลาวันนี้ (${todayKey}): ${activeToday
+      `• ลาวันนี้ (${formatDisplayDate(todayKey)}): ${activeToday
         .map((l) => `${cleanName(l.nickname)} (${translateLeaveType(l.leaveType)})`)
         .join(', ')}`
     );
   } else {
-    items.push(`• ลาวันนี้ (${todayKey}): ไม่มีทีมงานลางาน`);
+    items.push(`• ลาวันนี้ (${formatDisplayDate(todayKey)}): ไม่มีทีมงานลางาน`);
   }
 
   for (const l of upcoming) {
     items.push(
-      `• ${cleanName(l.nickname)}: ${translateLeaveType(l.leaveType)} วันที่ ${l.leaveDate}${
-        l.endDate && l.endDate !== l.leaveDate ? ` ถึง ${l.endDate}` : ''
+      `• ${cleanName(l.nickname)}: ${translateLeaveType(l.leaveType)} วันที่ ${formatDisplayDate(l.leaveDate)}${
+        l.endDate && l.endDate !== l.leaveDate ? ` ถึง ${formatDisplayDate(l.endDate)}` : ''
       } [${translateLeaveStatus(l.status)}]`
     );
   }
@@ -919,7 +935,7 @@ function buildPenaltyAndRoutineAnswer(
   return {
     matched: true,
     categoryLabel: 'กิจวัตร & บทลงโทษสัปดาห์นี้',
-    headline: `สัปดาห์นี้ (${weekKey}) สายรวม ${withPenalties.reduce((a, b) => a + b.lateCount, 0)} ครั้ง · ค่าปรับรวม ${totalFine} บ.`,
+    headline: `สัปดาห์นี้ (เริ่ม ${formatDisplayDate(weekKey)}) สายรวม ${withPenalties.reduce((a, b) => a + b.lateCount, 0)} ครั้ง · ค่าปรับรวม ${totalFine} บ.`,
     subline:
       totalFree > 0 || totalKitchen > 0
         ? `หักฟรีเดย์รวม ${totalFree} วัน · ทำความสะอาดครัว ${totalKitchen} ครั้ง`
@@ -933,12 +949,22 @@ function extractDateKeyFromQuery(queryText: string, now: Date): string | null {
   const isoMatch = q.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
   if (isoMatch) return isoMatch[1];
 
+  const dmyFullMatch = q.match(/\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2})\b/);
+  if (dmyFullMatch) {
+    const day = Number(dmyFullMatch[1]);
+    const month = Number(dmyFullMatch[2]);
+    const year = Number(dmyFullMatch[3]);
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
   if (q.includes('เมื่อวาน')) {
     const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
     return formatDateKeyLocal(y);
   }
 
-  const dmMatch = q.match(/\b(\d{1,2})\/(\d{1,2})\b/);
+  const dmMatch = q.match(/\b(\d{1,2})[-/](\d{1,2})\b/);
   if (dmMatch) {
     const day = Number(dmMatch[1]);
     const month = Number(dmMatch[2]);
@@ -982,10 +1008,11 @@ function buildDateSpecificAnswer(
     `• วันลา: ${lLogs.length > 0 ? lLogs.map((l) => `${cleanName(l.nickname)} (${translateLeaveType(l.leaveType)})`).join(', ') : 'ไม่มี'}`,
   ];
 
+  const displayDate = formatDisplayDate(dateKey);
   return {
     matched: true,
-    categoryLabel: `ข้อมูลวันที่ ${dateKey}`,
-    headline: `วันที่ ${dateKey}: รวมพบ ${rLogs.length + wLogs.length + aLogs.length + lLogs.length} รายการ`,
+    categoryLabel: `ข้อมูลวันที่ ${displayDate}`,
+    headline: `วันที่ ${displayDate}: รวมพบ ${rLogs.length + wLogs.length + aLogs.length + lLogs.length} รายการ`,
     items,
   };
 }
@@ -1142,7 +1169,7 @@ export function answerQuickQuestion(
         recentWake.length > 0
           ? recentWake.map(
               (w) =>
-                `• ${cleanName(w.nickname)} (${w.checkedInDate || getRecordDateKey(w.createdAt)} ${formatTimeShort(getRecordDateMs(w.createdAt))} น.)`
+                `• ${cleanName(w.nickname)} (${formatDisplayDate(w.checkedInDate || getRecordDateKey(w.createdAt))} ${formatTimeShort(getRecordDateMs(w.createdAt))} น.)`
             )
           : ['• ยังไม่มีรายการเช็กอินตื่นเช้า'],
     };
@@ -1176,7 +1203,7 @@ export function answerQuickQuestion(
     const blob = `${r.buttonTitle} ${r.nickname} ${r.penaltyLabel} ${r.note}`.toLowerCase();
     if (searchTerms.some((t) => blob.includes(t))) {
       fuzzyHits.push(
-        `• [กิจวัตร ${r.dateKey}] ${r.buttonTitle} — ${cleanName(r.nickname)} (${r.penaltyLabel})`
+        `• [กิจวัตร ${formatDisplayDate(r.dateKey)}] ${r.buttonTitle} — ${cleanName(r.nickname)} (${r.penaltyLabel})`
       );
     }
   }
@@ -1184,7 +1211,7 @@ export function answerQuickQuestion(
     const blob = `${l.nickname} ${l.reason} ${translateLeaveType(l.leaveType)}`.toLowerCase();
     if (searchTerms.some((t) => blob.includes(t))) {
       fuzzyHits.push(
-        `• [วันลา ${l.leaveDate}] ${cleanName(l.nickname)} — ${l.reason}`
+        `• [วันลา ${formatDisplayDate(l.leaveDate)}] ${cleanName(l.nickname)} — ${l.reason}`
       );
     }
   }
@@ -1192,7 +1219,7 @@ export function answerQuickQuestion(
     const blob = `${h.nickname} ${h.condition} ${h.note} ${h.monthKey}`.toLowerCase();
     if (searchTerms.some((t) => blob.includes(t))) {
       fuzzyHits.push(
-        `• [สุขภาพ ${h.monthKey}] ${cleanName(h.nickname)} — ${h.condition}`
+        `• [สุขภาพ ${formatDisplayMonth(h.monthKey)}] ${cleanName(h.nickname)} — ${h.condition}`
       );
     }
   }
@@ -1206,16 +1233,17 @@ export function answerQuickQuestion(
     };
   }
 
-  // Not found -> helpful guided suggestions
-  const sampleNames = BUILT_IN_KIDS.slice(0, 4).map((k) => k.nickname);
+  // Out of scope / not found -> friendly bear handoff + Mueang Thalang LINE group notice
   return {
     matched: false,
-    categoryLabel: 'ไม่พบข้อมูลตรงคำถาม',
-    headline: `ยังไม่พบข้อมูลที่ตรงกับ "${q}"`,
-    subline: 'ลองพิมพ์ชื่อเล่น (เช่น เสือ, โบว์, พี่กุ๊ก) หรือเลือกคำถามแนะนำด้านล่าง',
+    categoryLabel: 'รับเรื่องคำถามเพิ่มเติมแล้ว',
+    headline:
+      'ได้รับคำถามเพิ่มเติมแล้วนะคะ น้องหมีจะช่วยแจ้งให้พี่เลี้ยงทราบให้เร็วที่สุด 🐻💌',
+    subline:
+      'ถ้าต้องการคำตอบด่วนสามารถ สอบถามเข้าไปในกลุ่มไลน์ ชื่อกลุ่มเมืองถลาง ได้เลยค่ะ',
     items: [
-      `• รายชื่อที่ค้นได้: ${sampleNames.join(', ')}, กวาง, แบงค์, เก้า, พี่กุ๊ก, พี่กิ๊ก, พี่เกด, พี่เอก`,
-      '• หมวดที่ถามได้: กิจวัตร, ค่าปรับ, เช็กอินตื่นเช้า, เบิกของ, สุขภาพ, เข้า-ออกงาน, วันลา, คนขับรถ OT',
+      `• คำถามของคุณ: "${q}"`,
+      '• หากต้องการค้นหาข้อมูลในระบบ ลองพิมพ์ชื่อเล่น (เช่น เสือ, โบว์, พี่กุ๊ก) หรือเลือกคำถามแนะนำด้านล่างได้เลยค่ะ',
     ],
     suggestions: [
       'สรุปยอดวันนี้',

@@ -841,7 +841,7 @@ export async function fetchDriverUnavailability(): Promise<
     const q = query(
       collection(db, colName),
       where('staffKey', 'in', ['kook', 'kik']),
-      limit(250)
+      limit(600)
     );
     const snap = await getDocs(q);
     return snap.docs.map(

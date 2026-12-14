@@ -16,12 +16,16 @@ import { BearAlertBox, BearPawIcon } from './BearIcons';
 
 interface PinPadScreenProps {
   targetPage: Exclude<AppPage, 'home' | 'register'>;
+  customTitle?: string;
+  customSubtitle?: string;
   onVerified: (user: BarnhemUser) => void;
   onGoRegister: () => void;
 }
 
 export function PinPadScreen({
   targetPage,
+  customTitle,
+  customSubtitle,
   onVerified,
   onGoRegister,
 }: PinPadScreenProps) {
@@ -165,10 +169,10 @@ export function PinPadScreen({
                 {' · '}ประตูสี{theme.name}
               </p>
               <h1 className="mt-1 text-xl sm:text-2xl font-bold text-[#4A2E20] font-display">
-                {meta.title}
+                {customTitle || meta.title}
               </h1>
               <p className="mt-0.5 text-xs sm:text-sm text-[#7C5C4C]">
-                กรุณากดรหัส PIN 4 หลักเพื่อเปิดประตู
+                {customSubtitle || 'กรุณากดรหัส PIN 4 หลักเพื่อเปิดประตู'}
               </p>
             </div>
 

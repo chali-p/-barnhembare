@@ -332,12 +332,23 @@ export function DriverStatusPage({
 
   // Calendar state for driver unavailability / locking driving days
   const todayStr = getTodayDateInput();
+  const currentCalYear = Number(todayStr.slice(0, 4));
+  const currentCalMonthIdx = Number(todayStr.slice(5, 7)) - 1;
+  const currentMonthKey = todayStr.slice(0, 7);
+  const canViewAllMonths = canQuickUpdate || canManageDrivers;
+
   const [lockDateInput, setLockDateInput] = useState(() => getTodayDateInput());
-  const [calMonth, setCalMonth] = useState(() => {
-    const now = new Date();
-    return { year: now.getFullYear(), month: now.getMonth() };
-  });
+  const [calMonth, setCalMonth] = useState(() => ({
+    year: currentCalYear,
+    month: currentCalMonthIdx,
+  }));
   const [togglingDate, setTogglingDate] = useState('');
+
+  useEffect(() => {
+    if (!canViewAllMonths) {
+      setCalMonth({ year: currentCalYear, month: currentCalMonthIdx });
+    }
+  }, [canViewAllMonths, currentCalYear, currentCalMonthIdx]);
 
   const openDriverLoginModal = (driver: 'kook' | 'kik') => {
     setLoginModalDriver(driver);
@@ -1153,6 +1164,40 @@ export function DriverStatusPage({
     return [];
   }, [isMasterAdmin, otLogs, staffKey]);
 
+  const twelveMonthOptions = useMemo(() => {
+    const list: {
+      year: number;
+      month: number;
+      key: string;
+      label: string;
+    }[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const d = new Date(currentCalYear, currentCalMonthIdx + i, 1);
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      list.push({
+        year: y,
+        month: m,
+        key: `${y}-${String(m + 1).padStart(2, '0')}`,
+        label: `${THAI_MONTHS[m]} ${y + 543}`,
+      });
+    }
+    return list;
+  }, [currentCalYear, currentCalMonthIdx]);
+
+  const max12MonthDateStr = useMemo(
+    () =>
+      formatDateStrLocal(
+        new Date(currentCalYear, currentCalMonthIdx + 12, 0)
+      ),
+    [currentCalYear, currentCalMonthIdx]
+  );
+
+  const visibleUnavailRecords = useMemo(() => {
+    if (canViewAllMonths) return unavailRecords;
+    return unavailRecords.filter((r) => r.date.startsWith(currentMonthKey));
+  }, [canViewAllMonths, unavailRecords, currentMonthKey]);
+
   const isLockDateSelectedBusy = unavailRecords.some(
     (r) => r.staffKey === targetDriver && r.date === lockDateInput
   );
@@ -1161,9 +1206,14 @@ export function DriverStatusPage({
   );
   const myLockedDrivingDates = useMemo(() => {
     return unavailRecords
-      .filter((r) => r.staffKey === targetDriver && r.date >= todayStr)
+      .filter(
+        (r) =>
+          r.staffKey === targetDriver &&
+          r.date >= todayStr &&
+          r.date <= max12MonthDateStr
+      )
       .sort((a, b) => a.date.localeCompare(b.date));
-  }, [unavailRecords, targetDriver, todayStr]);
+  }, [unavailRecords, targetDriver, todayStr, max12MonthDateStr]);
 
   const renderIdleTwinCard = () => (
     <div className="max-w-xl mx-auto rounded-3xl bg-[#EEF9F4] border-2 border-[#B6E4D4] p-4 sm:p-5 space-y-3.5 shadow-xs">
@@ -1619,56 +1669,45 @@ export function DriverStatusPage({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {!user ? (
-            <button
-              type="button"
-              onClick={() => openDriverLoginModal('kook')}
-              className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#3B947C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#2F7D68] transition-colors shrink-0 shadow-xs"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>ล็อกอินคนขับรถ (KOOK / KIK)</span>
-            </button>
-          ) : (
-            <>
-              <ChangePinButton user={user} onPinChanged={onUserUpdated} />
-              {canQuickUpdate && (
-                <button
-                  type="button"
-                  onClick={() => setShowSeasonPhotoEditor((v) => !v)}
-                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#5C3A21] inline-flex items-center justify-center gap-1.5 hover:bg-[#D8F2E8] transition-colors shrink-0"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#287863]" />
-                  <span>ตั้งค่ารูปหมี 4 ฤดู</span>
-                </button>
-              )}
-              {isMasterAdmin && (
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#5C3A21] inline-flex items-center justify-center gap-1.5 hover:bg-[#D8F2E8] transition-colors shrink-0"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#287863]" />
-                  <span>ตั้งค่าระบบ (1942)</span>
-                </button>
-              )}
-              {onLogoutDriver && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onLogoutDriver();
-                    setShowSeasonPhotoEditor(false);
-                    setStatusMessage('ออกจากโหมดตั้งค่าแล้ว (กลับสู่โหมดดูอย่างเดียว)');
-                  }}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-xs font-bold text-[#8F2835] inline-flex items-center justify-center gap-1.5 hover:bg-[#FAD6DC] transition-colors shrink-0"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>ล็อค / ออกจากโหมดแก้ไข</span>
-                </button>
-              )}
-            </>
-          )}
-        </div>
+        {user && (
+          <div className="flex flex-wrap items-center gap-2">
+            <ChangePinButton user={user} onPinChanged={onUserUpdated} />
+            {canQuickUpdate && (
+              <button
+                type="button"
+                onClick={() => setShowSeasonPhotoEditor((v) => !v)}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#5C3A21] inline-flex items-center justify-center gap-1.5 hover:bg-[#D8F2E8] transition-colors shrink-0"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#287863]" />
+                <span>ตั้งค่ารูปหมี 4 ฤดู</span>
+              </button>
+            )}
+            {isMasterAdmin && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#5C3A21] inline-flex items-center justify-center gap-1.5 hover:bg-[#D8F2E8] transition-colors shrink-0"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#287863]" />
+                <span>ตั้งค่าระบบ (1942)</span>
+              </button>
+            )}
+            {onLogoutDriver && (
+              <button
+                type="button"
+                onClick={() => {
+                  onLogoutDriver();
+                  setShowSeasonPhotoEditor(false);
+                  setStatusMessage('ออกจากโหมดตั้งค่าแล้ว (กลับสู่โหมดดูอย่างเดียว)');
+                }}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-xs font-bold text-[#8F2835] inline-flex items-center justify-center gap-1.5 hover:bg-[#FAD6DC] transition-colors shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>ล็อค / ออกจากโหมดแก้ไข</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {statusMessage && (
@@ -2261,10 +2300,14 @@ export function DriverStatusPage({
               </h2>
               <p className="text-xs text-[#7C5C4C]">
                 {canQuickUpdate
-                  ? `🔓 สิทธิ์ล็อควันขับรถเปิดอยู่ — แตะที่วันที่เพื่อล็อค/ปลดล็อกวันไม่ว่างของ ${
+                  ? `🔓 สิทธิ์ล็อควันขับรถเปิดอยู่ — ดูและแจ้งวันว่าง/ไม่ว่างได้ตลอด 12 เดือนสำหรับ ${
                       targetDriver === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก'
                     }`
-                  : 'ทุกคนสามารถดูวันที่ว่างหรือไม่ว่างได้ (โหมดดูอย่างเดียว · ต้องล็อกอินที่รูปหมีในรถจึงจะแก้ไขได้)'}
+                  : canManageDrivers
+                  ? 'ดูปฏิทินคนขับรถได้ทั้ง 12 เดือน (แตะวันที่ที่ไม่ว่างเพื่อปลดล็อกได้)'
+                  : `แสดงเฉพาะเดือนปัจจุบัน (${THAI_MONTHS[currentCalMonthIdx]} ${
+                      currentCalYear + 543
+                    }) · คนขับรถแตะที่รูปหมีเพื่อเข้าสู่ระบบแจ้งวันว่าง/ไม่ว่างได้ตลอด 12 เดือน`}
               </p>
             </div>
           </div>
@@ -2280,37 +2323,71 @@ export function DriverStatusPage({
                 <span>ล้างปฏิทินไม่ว่าง</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() =>
-                setCalMonth((p) =>
-                  p.month === 0
-                    ? { year: p.year - 1, month: 11 }
-                    : { year: p.year, month: p.month - 1 }
-                )
-              }
-              aria-label="เดือนก่อนหน้า"
-              className="min-h-[38px] min-w-[38px] rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] flex items-center justify-center"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="text-xs sm:text-sm font-bold text-[#5C3A21] min-w-[120px] text-center">
-              {THAI_MONTHS[calMonth.month]} {calMonth.year + 543}
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                setCalMonth((p) =>
-                  p.month === 11
-                    ? { year: p.year + 1, month: 0 }
-                    : { year: p.year, month: p.month + 1 }
-                )
-              }
-              aria-label="เดือนถัดไป"
-              className="min-h-[38px] min-w-[38px] rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] flex items-center justify-center"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
+            {canViewAllMonths ? (
+              (() => {
+                const curTotal = calMonth.year * 12 + calMonth.month;
+                const minTotal = currentCalYear * 12 + currentCalMonthIdx;
+                const maxTotal = minTotal + 11;
+                const activeKey = `${calMonth.year}-${String(
+                  calMonth.month + 1
+                ).padStart(2, '0')}`;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      disabled={curTotal <= minTotal}
+                      onClick={() =>
+                        setCalMonth((p) =>
+                          p.month === 0
+                            ? { year: p.year - 1, month: 11 }
+                            : { year: p.year, month: p.month - 1 }
+                        )
+                      }
+                      aria-label="เดือนก่อนหน้า"
+                      className="min-h-[38px] min-w-[38px] rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] flex items-center justify-center disabled:opacity-40"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <select
+                      aria-label="เลือกเดือนใน 12 เดือน"
+                      value={activeKey}
+                      onChange={(e) => {
+                        const [y, m] = e.target.value.split('-').map(Number);
+                        if (y && m) {
+                          setCalMonth({ year: y, month: m - 1 });
+                        }
+                      }}
+                      className="min-h-[38px] rounded-xl bg-white border border-[#B6E4D4] px-2.5 text-xs sm:text-sm font-bold text-[#5C3A21] focus:outline-none focus:border-[#3B947C]"
+                    >
+                      {twelveMonthOptions.map((opt) => (
+                        <option key={opt.key} value={opt.key}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={curTotal >= maxTotal}
+                      onClick={() =>
+                        setCalMonth((p) =>
+                          p.month === 11
+                            ? { year: p.year + 1, month: 0 }
+                            : { year: p.year, month: p.month + 1 }
+                        )
+                      }
+                      aria-label="เดือนถัดไป"
+                      className="min-h-[38px] min-w-[38px] rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] flex items-center justify-center disabled:opacity-40"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </>
+                );
+              })()
+            ) : (
+              <span className="min-h-[36px] inline-flex items-center rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] px-3 text-xs sm:text-sm font-bold text-[#287863]">
+                {THAI_MONTHS[currentCalMonthIdx]} {currentCalYear + 543} · เฉพาะเดือนนี้
+              </span>
+            )}
           </div>
         </div>
 
@@ -2321,7 +2398,7 @@ export function DriverStatusPage({
               <div className="flex items-center gap-2 text-xs font-bold text-[#287863]">
                 <Lock className="w-4 h-4 shrink-0" />
                 <span>
-                  ใส่สิทธิ์ล็อควันขับรถ ({targetDriver === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก'})
+                  แจ้งวันว่าง / ไม่ว่างล่วงหน้า 12 เดือน ({targetDriver === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก'})
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2344,6 +2421,8 @@ export function DriverStatusPage({
                 </button>
                 <input
                   type="date"
+                  min={todayStr}
+                  max={max12MonthDateStr}
                   value={lockDateInput}
                   onChange={(e) => setLockDateInput(e.target.value)}
                   className="min-h-[38px] rounded-xl bg-white border border-[#B6E4D4] px-3 text-xs font-semibold text-[#5C3A21]"
@@ -2373,18 +2452,26 @@ export function DriverStatusPage({
               </div>
             </div>
             {myLockedDrivingDates.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#C1E8DA]/70">
-                {myLockedDrivingDates.slice(0, 10).map((rec) => (
-                  <button
-                    key={rec.id}
-                    type="button"
-                    disabled={togglingDate === rec.date}
-                    onClick={() => void handleToggleDateUnavailability(rec.date)}
-                    className="rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] px-2.5 py-0.5 text-[11px] font-bold text-[#8F2835] hover:bg-[#FAD6DC] disabled:opacity-50"
-                  >
-                    🚫 {rec.date} ×
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[#C1E8DA]/70">
+                <span className="text-[11px] font-semibold text-[#287863] mr-1">
+                  วันที่ตั้งไม่ว่างใน 12 เดือน ({myLockedDrivingDates.length}):
+                </span>
+                {myLockedDrivingDates.map((rec) => {
+                  const [y, m, d] = rec.date.split('-');
+                  const displayDate =
+                    y && m && d ? `${d}-${m}-${y}` : rec.date;
+                  return (
+                    <button
+                      key={rec.id}
+                      type="button"
+                      disabled={togglingDate === rec.date}
+                      onClick={() => void handleToggleDateUnavailability(rec.date)}
+                      className="rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] px-2.5 py-0.5 text-[11px] font-bold text-[#8F2835] hover:bg-[#FAD6DC] disabled:opacity-50 tabular-nums"
+                    >
+                      🚫 {displayDate} ×
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2403,10 +2490,10 @@ export function DriverStatusPage({
             if (!dateStr)
               return <div key={`empty-${idx}`} className="min-h-[58px]" />;
             const dayNum = Number(dateStr.split('-')[2]);
-            const kookBusy = unavailRecords.some(
+            const kookBusy = visibleUnavailRecords.some(
               (r) => r.staffKey === 'kook' && r.date === dateStr
             );
-            const kikBusy = unavailRecords.some(
+            const kikBusy = visibleUnavailRecords.some(
               (r) => r.staffKey === 'kik' && r.date === dateStr
             );
             const isToday = dateStr === todayStr;
