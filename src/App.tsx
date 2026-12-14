@@ -511,15 +511,17 @@ export default function App() {
         onClick={handleEmptySpaceTap}
         className={`min-h-screen ${activePageBg} text-[#4A2E20] flex flex-col transition-colors duration-200`}
       >
-        {currentPage !== 'gallery' && (
+        {!(isLineDeepLink && currentPage === 'gallery') && (
           <DeviceModeBar
             deviceMode={deviceMode}
             onChangeDeviceMode={handleChangeDeviceMode}
             isLineDeepLink={isLineDeepLink}
             isHome={currentPage === 'home'}
+            isGallery={currentPage === 'gallery'}
             onBackHome={() => navigateTo('home', false)}
             onOpenOverview={() => navigateTo('settings', false)}
             onOpenQuickQa={() => setQuickQaOpen(true)}
+            onOpenGallery={() => navigateTo('gallery', false)}
           />
         )}
 

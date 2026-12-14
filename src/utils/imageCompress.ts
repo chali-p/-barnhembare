@@ -1,4 +1,153 @@
 /**
+ * Decode any File, Blob, or Data URL into an HTMLCanvasElement scaled down to maxDimension,
+ * using memory-safe createImageBitmap (EXIF-aware) with URL.createObjectURL and FileReader fallbacks
+ * so iPhone, iPad, Android, LINE In-App Browser, and Desktop uploads never fail on large photos.
+ */
+async function decodeAndScaleToCanvas(
+  source: File | Blob | string,
+  maxDimension: number
+): Promise<HTMLCanvasElement> {
+  let width = 0;
+  let height = 0;
+  let drawSource: CanvasImageSource | null = null;
+  let cleanup: (() => void) | undefined;
+
+  if (typeof source !== 'string' && typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(source, {
+        imageOrientation: 'from-image',
+      });
+      width = bitmap.width;
+      height = bitmap.height;
+      drawSource = bitmap;
+      cleanup = () => bitmap.close();
+    } catch {
+      // Fallback to <img> element below if createImageBitmap rejects format/options
+    }
+  }
+
+  if (!drawSource) {
+    let imgSrc = '';
+    let objectUrl = '';
+
+    if (typeof source === 'string') {
+      imgSrc = source;
+    } else if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      objectUrl = URL.createObjectURL(source);
+      imgSrc = objectUrl;
+    } else {
+      imgSrc = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
+        reader.readAsDataURL(source);
+      });
+    }
+
+    const loadImg = (src: string) =>
+      new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('ไฟล์รูปภาพไม่ถูกต้องหรืออุปกรณ์ไม่รองรับ'));
+        image.src = src;
+      });
+
+    let img: HTMLImageElement;
+    try {
+      img = await loadImg(imgSrc);
+    } catch (err) {
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = '';
+      }
+      if (typeof source !== 'string') {
+        const fallbackDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(err);
+          reader.readAsDataURL(source);
+        });
+        img = await loadImg(fallbackDataUrl);
+      } else {
+        throw err;
+      }
+    }
+
+    width = img.naturalWidth || img.width;
+    height = img.naturalHeight || img.height;
+    drawSource = img;
+    cleanup = () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }
+
+  try {
+    if (width > maxDimension || height > maxDimension) {
+      if (width >= height) {
+        height = Math.round((height * maxDimension) / width);
+        width = maxDimension;
+      } else {
+        width = Math.round((width * maxDimension) / height);
+        height = maxDimension;
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, width);
+    canvas.height = Math.max(1, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('เบราว์เซอร์ไม่รองรับการย่อรูปภาพ');
+    }
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(drawSource, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } finally {
+    cleanup?.();
+  }
+}
+
+function downscaleCanvas(sourceCanvas: HTMLCanvasElement, scale: number): HTMLCanvasElement {
+  const smallerCanvas = document.createElement('canvas');
+  smallerCanvas.width = Math.max(1, Math.round(sourceCanvas.width * scale));
+  smallerCanvas.height = Math.max(1, Math.round(sourceCanvas.height * scale));
+  const sCtx = smallerCanvas.getContext('2d');
+  if (!sCtx) return sourceCanvas;
+  sCtx.fillStyle = '#FFFFFF';
+  sCtx.fillRect(0, 0, smallerCanvas.width, smallerCanvas.height);
+  sCtx.drawImage(sourceCanvas, 0, 0, smallerCanvas.width, smallerCanvas.height);
+  return smallerCanvas;
+}
+
+function dataUrlToBlobFallback(dataUrl: string): Blob {
+  const [header, base64] = dataUrl.split(',');
+  const mimeMatch = header.match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(base64 || '');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+async function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
+  if (typeof canvas.toBlob === 'function') {
+    const blob = await new Promise<Blob | null>((resolve) => {
+      try {
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (blob) return blob;
+  }
+  return dataUrlToBlobFallback(canvas.toDataURL('image/jpeg', quality));
+}
+
+/**
  * Compress an uploaded image File or Blob to a lightweight JPEG Data URL
  * suitable for fast LINE In-App Browser uploads and Firestore limits (< 450KB).
  */
@@ -10,154 +159,47 @@ export async function compressImageFile(
   const initialQuality = options.quality ?? 0.72;
   const maxChars = options.maxChars ?? 420000;
 
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
-    reader.readAsDataURL(file);
-  });
-
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('ไฟล์รูปภาพไม่ถูกต้อง'));
-    image.src = dataUrl;
-  });
-
-  let width = img.naturalWidth || img.width;
-  let height = img.naturalHeight || img.height;
-
-  if (width > maxDimension || height > maxDimension) {
-    if (width >= height) {
-      height = Math.round((height * maxDimension) / width);
-      width = maxDimension;
-    } else {
-      width = Math.round((width * maxDimension) / height);
-      height = maxDimension;
-    }
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, width);
-  canvas.height = Math.max(1, height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('เบราว์เซอร์ไม่รองรับการย่อรูปภาพ');
-  }
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
+  let activeCanvas = await decodeAndScaleToCanvas(file, maxDimension);
   let quality = initialQuality;
-  let result = canvas.toDataURL('image/jpeg', quality);
+  let result = activeCanvas.toDataURL('image/jpeg', quality);
+
   while (result.length > maxChars && quality > 0.3) {
     quality -= 0.12;
-    result = canvas.toDataURL('image/jpeg', quality);
+    result = activeCanvas.toDataURL('image/jpeg', quality);
   }
 
-  if (result.length > maxChars) {
-    // Downscale once more if still large
-    const smallerCanvas = document.createElement('canvas');
-    smallerCanvas.width = Math.max(1, Math.round(canvas.width * 0.65));
-    smallerCanvas.height = Math.max(1, Math.round(canvas.height * 0.65));
-    const sCtx = smallerCanvas.getContext('2d');
-    if (sCtx) {
-      sCtx.fillStyle = '#FFFFFF';
-      sCtx.fillRect(0, 0, smallerCanvas.width, smallerCanvas.height);
-      sCtx.drawImage(canvas, 0, 0, smallerCanvas.width, smallerCanvas.height);
-      result = smallerCanvas.toDataURL('image/jpeg', 0.65);
-    }
+  let passes = 0;
+  while (result.length > maxChars && passes < 3 && (activeCanvas.width > 420 || activeCanvas.height > 420)) {
+    activeCanvas = downscaleCanvas(activeCanvas, 0.7);
+    result = activeCanvas.toDataURL('image/jpeg', 0.65);
+    passes += 1;
   }
 
   return result;
 }
 
 export async function compressImageToJpegBlob(
-  source: File | string,
+  source: File | Blob | string,
   options: { maxDimension?: number; quality?: number; maxBytes?: number } = {}
 ): Promise<{ blob: Blob; previewDataUrl: string }> {
   const maxDimension = options.maxDimension ?? 1280;
   const initialQuality = options.quality ?? 0.78;
   const maxBytes = options.maxBytes ?? 350000;
 
-  const rawDataUrl =
-    typeof source === 'string'
-      ? source
-      : await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
-          reader.readAsDataURL(source);
-        });
-
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('ไฟล์รูปภาพไม่ถูกต้อง'));
-    image.src = rawDataUrl;
-  });
-
-  let width = img.naturalWidth || img.width;
-  let height = img.naturalHeight || img.height;
-
-  if (width > maxDimension || height > maxDimension) {
-    if (width >= height) {
-      height = Math.round((height * maxDimension) / width);
-      width = maxDimension;
-    } else {
-      width = Math.round((width * maxDimension) / height);
-      height = maxDimension;
-    }
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, width);
-  canvas.height = Math.max(1, height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('เบราว์เซอร์ไม่รองรับการย่อรูปภาพ');
-  }
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-  const toBlob = (c: HTMLCanvasElement, q: number) =>
-    new Promise<Blob>((resolve, reject) => {
-      c.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('ไม่สามารถบีบอัดรูปภาพได้'))),
-        'image/jpeg',
-        q
-      );
-    });
-
+  let activeCanvas = await decodeAndScaleToCanvas(source, maxDimension);
   let quality = initialQuality;
-  let activeCanvas = canvas;
-  let blob = await toBlob(activeCanvas, quality);
+  let blob = await canvasToJpegBlob(activeCanvas, quality);
 
   while (blob.size > maxBytes && quality > 0.35) {
     quality -= 0.12;
-    blob = await toBlob(activeCanvas, quality);
+    blob = await canvasToJpegBlob(activeCanvas, quality);
   }
 
-  if (blob.size > maxBytes) {
-    const smallerCanvas = document.createElement('canvas');
-    smallerCanvas.width = Math.max(1, Math.round(activeCanvas.width * 0.7));
-    smallerCanvas.height = Math.max(1, Math.round(activeCanvas.height * 0.7));
-    const sCtx = smallerCanvas.getContext('2d');
-    if (sCtx) {
-      sCtx.fillStyle = '#FFFFFF';
-      sCtx.fillRect(0, 0, smallerCanvas.width, smallerCanvas.height);
-      sCtx.drawImage(
-        activeCanvas,
-        0,
-        0,
-        smallerCanvas.width,
-        smallerCanvas.height
-      );
-      activeCanvas = smallerCanvas;
-      blob = await toBlob(activeCanvas, 0.7);
-    }
+  let passes = 0;
+  while (blob.size > maxBytes && passes < 3 && (activeCanvas.width > 480 || activeCanvas.height > 480)) {
+    activeCanvas = downscaleCanvas(activeCanvas, 0.7);
+    blob = await canvasToJpegBlob(activeCanvas, 0.68);
+    passes += 1;
   }
 
   const previewDataUrl = activeCanvas.toDataURL('image/jpeg', 0.75);
