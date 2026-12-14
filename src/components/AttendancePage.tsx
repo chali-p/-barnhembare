@@ -498,10 +498,16 @@ export function AttendancePage({
     ? Math.max(0, eightHoursMs - elapsedSinceClockInMs)
     : 0;
 
+  const hasNightWatchDutyToday = Boolean(
+    staffKey && effectiveRoster.nightWatch === staffKey
+  );
+
   const canUseEmergencyLeave =
     emergencyRemaining > 0 &&
     (adminTestUnlock ||
-      (activeClockInMs !== null && elapsedSinceClockInMs >= twoHoursMs));
+      (!hasNightWatchDutyToday &&
+        activeClockInMs !== null &&
+        elapsedSinceClockInMs >= twoHoursMs));
 
   const remaining2HrForEmergencyMs =
     activeClockInMs !== null
@@ -522,13 +528,26 @@ export function AttendancePage({
     });
   }, [myRecords, todayStr]);
 
+  const morningWorkersToday =
+    effectiveRoster.shiftA.length > 0
+      ? effectiveRoster.shiftA
+      : effectiveRoster.shiftB;
+  const isNightWatchDutyWindowPerson = Boolean(
+    !staffKey || morningWorkersToday.includes(staffKey)
+  );
+
   const canUseNightWatch =
-    adminTestUnlock || (inNightWatchWindow && !hasNightWatchTonight);
+    adminTestUnlock ||
+    (inNightWatchWindow && !hasNightWatchTonight && isNightWatchDutyWindowPerson);
 
   const showDrivingOtButton = isKookOrKik || isMasterAdmin;
   const isClockInLockedToday = hasClockedInToday && !adminTestUnlock;
   const isClockOutLockedToday = hasClockedOutToday && !adminTestUnlock;
-  const isClockOutDisabled = isClockOutLockedToday || isClockOutLockedBy8Hrs;
+  const isClockOutLockedBeforeClockIn = !hasClockedInToday && !adminTestUnlock;
+  const isClockOutDisabled =
+    isClockOutLockedToday ||
+    isClockOutLockedBeforeClockIn ||
+    isClockOutLockedBy8Hrs;
 
   useEffect(() => {
     if (!subscriptionsReady || adminTestUnlock) return;
@@ -538,9 +557,17 @@ export function AttendancePage({
       } else if (showDrivingOtButton) {
         setActionType('driving_ot');
       }
-    } else if (actionType === 'clock_out' && isClockOutLockedToday) {
+    } else if (actionType === 'clock_out' && isClockOutDisabled) {
       if (!isClockInLockedToday) {
         setActionType('clock_in');
+      } else if (showDrivingOtButton) {
+        setActionType('driving_ot');
+      }
+    } else if (actionType === 'night_watch' && !canUseNightWatch) {
+      if (!isClockInLockedToday) {
+        setActionType('clock_in');
+      } else if (!isClockOutDisabled) {
+        setActionType('clock_out');
       } else if (showDrivingOtButton) {
         setActionType('driving_ot');
       }
@@ -550,8 +577,8 @@ export function AttendancePage({
     adminTestUnlock,
     actionType,
     isClockInLockedToday,
-    isClockOutLockedToday,
     isClockOutDisabled,
+    canUseNightWatch,
     showDrivingOtButton,
   ]);
 
@@ -786,6 +813,11 @@ export function AttendancePage({
       return;
     }
 
+    if (actionType === 'clock_out' && isClockOutLockedBeforeClockIn) {
+      setErrorMsg('กรุณากดลงเวลา "เข้างาน" ก่อนจึงจะสามารถกดออกงานได้');
+      return;
+    }
+
     if (actionType === 'clock_out' && isClockOutLockedBy8Hrs) {
       setErrorMsg(
         `ยังไม่ครบกำหนดกะงาน 8 ชั่วโมง (เหลืออีก ${formatCountdown(
@@ -800,6 +832,14 @@ export function AttendancePage({
         setErrorMsg('ปุ่มไนท์วอชกดได้เฉพาะช่วงเวลา 00:00 – 04:00 น. เท่านั้น');
         return;
       }
+      if (!isNightWatchDutyWindowPerson && !adminTestUnlock) {
+        setErrorMsg(
+          `ไม่ใช่เวรไนท์วอชของคุณในช่วงเช้าวันนี้ (เวรนี้คือ ${formatStaffList(
+            morningWorkersToday
+          )})`
+        );
+        return;
+      }
       if (hasNightWatchTonight && !adminTestUnlock) {
         setErrorMsg('คุณได้ลงเวลาไนท์วอชของคืนนี้แล้ว (1 ครั้ง/คืน)');
         return;
@@ -809,6 +849,12 @@ export function AttendancePage({
     if (actionType === 'emergency_leave') {
       if (emergencyRemaining <= 0) {
         setErrorMsg('คุณใช้สิทธิ์ลาด่วนครบ 3 ครั้งต่อปีแล้ว');
+        return;
+      }
+      if (hasNightWatchDutyToday && !adminTestUnlock) {
+        setErrorMsg(
+          'วันนี้คุณมีเวรไนท์วอชและต้องเข้ากะเช้าวันถัดไป จึงไม่สามารถลาด่วนได้ (แจ้งลาได้เฉพาะตรงวันกะเช้าของตัวเอง)'
+        );
         return;
       }
       if (!canUseEmergencyLeave) {
@@ -990,11 +1036,15 @@ export function AttendancePage({
       id: 'clock_out',
       label: isClockOutLockedToday
         ? '✅ ออกงานแล้ว'
+        : isClockOutLockedBeforeClockIn
+        ? '🔒 ออกงาน'
         : isClockOutLockedBy8Hrs
         ? `🔒 ออกงาน (${formatCountdown(remaining8HrMs)})`
         : '🔴 ออกงาน',
       sublabel: isClockOutLockedToday
         ? 'ลงแล้ววันนี้ (1 ครั้ง/วัน)'
+        : isClockOutLockedBeforeClockIn
+        ? 'ต้องกดเข้างานก่อน'
         : isKedOrAke
         ? 'ล็อกครบ 8 ชม. (1 ครั้ง/วัน)'
         : 'Check-out ออกกะ (1 ครั้ง/วัน)',
@@ -1003,13 +1053,15 @@ export function AttendancePage({
     },
     {
       id: 'night_watch',
-      label: '🌙 ไนท์วอช',
+      label: canUseNightWatch ? '🌙 ไนท์วอช' : '🔒 ไนท์วอช',
       sublabel: hasNightWatchTonight
         ? 'ลงแล้วคืนนี้ (1 ครั้ง/คืน)'
-        : inNightWatchWindow
-        ? 'เปิดอยู่ (00:00–04:00 น.)'
-        : 'เปิดเฉพาะ 00:00–04:00 น.',
-      Icon: Moon,
+        : !inNightWatchWindow
+        ? 'เปิดเฉพาะ 00:00–04:00 น.'
+        : !isNightWatchDutyWindowPerson
+        ? `เวรเช้านี้: ${formatStaffList(morningWorkersToday)}`
+        : 'เปิดอยู่ (00:00–04:00 น.)',
+      Icon: canUseNightWatch ? Moon : Lock,
       disabled: !canUseNightWatch,
     },
     ...(showDrivingOtButton
@@ -1353,7 +1405,12 @@ export function AttendancePage({
                 ล็อกออกงาน 8 ชม. (เหลือ {formatCountdown(remaining8HrMs)})
               </span>
             )}
-            {!canUseEmergencyLeave && emergencyRemaining > 0 && (
+            {hasNightWatchDutyToday && !adminTestUnlock && emergencyRemaining > 0 && (
+              <span className="font-bold text-[#9A4300]">
+                🌙 วันนี้คุณมีเวรไนท์วอช (ต้องเข้ากะเช้าวันถัดไป) จึงไม่สามารถกดลาด่วนได้
+              </span>
+            )}
+            {!hasNightWatchDutyToday && !canUseEmergencyLeave && emergencyRemaining > 0 && (
               <span className="text-[#7C5C4C] tabular-nums">
                 ปุ่มลาด่วนจะแสดงหลังเข้างาน 2 ชม. (อีก{' '}
                 {formatCountdown(remaining2HrForEmergencyMs)})
@@ -1498,7 +1555,7 @@ export function AttendancePage({
                     เงื่อนไขลาด่วนฉุกเฉิน (สิทธิ์คงเหลือ {emergencyRemaining}/3 ครั้งในปี {currentYear})
                   </p>
                   <p className="mt-0.5">
-                    ใช้สำหรับเหตุจำเป็นหลังเข้างานไปแล้วอย่างน้อย 2 ชั่วโมง เพื่อจบกะทันทีโดยไม่หักวันลา (กรุณาระบุเหตุผลด้านล่าง)
+                    ใช้สำหรับผู้ที่ไม่มีเวรไนท์วอช หลังเข้างานไปแล้วอย่างน้อย 2 ชั่วโมง เพื่อจบกะฉุกเฉินทันทีโดยไม่ต้องมีคนแทนและไม่หักวันลา (กรุณาระบุเหตุผลด้านล่าง)
                   </p>
                 </div>
               </div>

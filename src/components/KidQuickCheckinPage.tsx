@@ -8,9 +8,9 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  X,
 } from 'lucide-react';
-import { doc, getDoc } from 'firebase/firestore';
-import { db, getUserByPin, submitRoutineLog } from '../firebase';
+import { fetchRoutineConfig, getUserByPin, submitRoutineLog } from '../firebase';
 import {
   BarnhemUser,
   MorningCheckinRecord,
@@ -39,6 +39,7 @@ interface KidQuickCheckinPageProps {
   routineConfigLoaded: boolean;
   logs: RoutineLogRecord[];
   morningCheckins: MorningCheckinRecord[];
+  cardType?: 'primary' | 'backup';
   dynamicToken?: string | null;
   hasDynamicToken?: boolean;
   onBackHome?: () => void;
@@ -72,7 +73,6 @@ type CheckinScreenResult =
     };
 
 const KEYPAD_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
-const AUTO_RESET_MS = 3000;
 
 function formatThaiClock(date: Date): string {
   return `${date.toLocaleTimeString('th-TH', {
@@ -122,6 +122,7 @@ export function KidQuickCheckinPage({
   routineConfigLoaded,
   logs,
   morningCheckins,
+  cardType = 'primary',
   dynamicToken = null,
   hasDynamicToken = false,
   onBackHome,
@@ -135,9 +136,37 @@ export function KidQuickCheckinPage({
   const [tokenExpired, setTokenExpired] = useState(() =>
     hasDynamicToken ? !validateDynamicQrToken(dynamicToken, Date.now()).valid : false
   );
+  const [freshConfig, setFreshConfig] = useState<RoutineSystemConfig | null>(
+    null
+  );
+  const [cardFetchSettled, setCardFetchSettled] = useState(
+    () => hasDynamicToken || routineConfigLoaded
+  );
 
   const optimisticDoneRef = useRef<Set<string>>(new Set());
-  const resetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (hasDynamicToken) {
+      setCardFetchSettled(true);
+      return;
+    }
+    let cancelled = false;
+    void fetchRoutineConfig()
+      .then((cfg) => {
+        if (!cancelled) {
+          setFreshConfig(cfg);
+          setCardFetchSettled(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCardFetchSettled(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasDynamicToken, cardType]);
 
   useEffect(() => {
     const checkNowMs = Date.now();
@@ -158,34 +187,10 @@ export function KidQuickCheckinPage({
     return () => window.clearInterval(clockTimer);
   }, [hasDynamicToken, dynamicToken]);
 
-  useEffect(() => {
-    return () => {
-      if (resetTimerRef.current !== null) {
-        window.clearTimeout(resetTimerRef.current);
-      }
-    };
-  }, []);
-
   const clearResultNow = () => {
-    if (resetTimerRef.current !== null) {
-      window.clearTimeout(resetTimerRef.current);
-      resetTimerRef.current = null;
-    }
     setResultState(null);
     setPinInput('');
     setErrorMsg('');
-  };
-
-  const scheduleAutoReset = (delayMs = AUTO_RESET_MS) => {
-    if (resetTimerRef.current !== null) {
-      window.clearTimeout(resetTimerRef.current);
-    }
-    resetTimerRef.current = window.setTimeout(() => {
-      resetTimerRef.current = null;
-      setResultState(null);
-      setPinInput('');
-      setErrorMsg('');
-    }, delayMs);
   };
 
   const triggerShakeError = (msg: string) => {
@@ -197,7 +202,22 @@ export function KidQuickCheckinPage({
     }, 450);
   };
 
-  const activeConfigNow = useMemo(() => routineConfig, [routineConfig]);
+  const activeConfigNow = useMemo(
+    () => (routineConfigLoaded ? routineConfig : freshConfig ?? routineConfig),
+    [routineConfigLoaded, routineConfig, freshConfig]
+  );
+
+  const isCardStatusReady =
+    hasDynamicToken || routineConfigLoaded || cardFetchSettled;
+
+  const isScannedCardDisabled = useMemo(() => {
+    if (hasDynamicToken) return false;
+    if (!isCardStatusReady) return false;
+    if (cardType === 'backup') {
+      return !activeConfigNow.kidQrBackupEnabled;
+    }
+    return activeConfigNow.kidQrPrimaryEnabled === false;
+  }, [hasDynamicToken, isCardStatusReady, cardType, activeConfigNow]);
 
   const handlePinComplete = async (fullPin: string) => {
     if (hasDynamicToken) {
@@ -239,23 +259,25 @@ export function KidQuickCheckinPage({
         return;
       }
 
-      // Ensure we read the freshest routine_config from Firestore if listener hasn't finished yet
+      // Read fresh routine_config from Firestore to verify card status & latest buttons
       let effectiveConfig = activeConfigNow;
-      if (!routineConfigLoaded) {
-        try {
-          const snap = await getDoc(doc(db, 'system_settings', 'routine_config'));
-          if (snap.exists()) {
-            const raw = snap.data() as Partial<RoutineSystemConfig>;
-            if (raw.activeMode && Array.isArray(raw.buttons)) {
-              effectiveConfig = {
-                ...effectiveConfig,
-                activeMode: raw.activeMode,
-                buttons: raw.buttons,
-              };
-            }
-          }
-        } catch {
-          // Fallback cleanly to current state config
+      try {
+        const latestConfig = await fetchRoutineConfig();
+        setFreshConfig(latestConfig);
+        effectiveConfig = latestConfig;
+      } catch {
+        // Fallback cleanly to current live listener state config
+      }
+
+      if (!hasDynamicToken) {
+        const cardEnabled =
+          cardType === 'backup'
+            ? Boolean(effectiveConfig.kidQrBackupEnabled)
+            : effectiveConfig.kidQrPrimaryEnabled !== false;
+        if (!cardEnabled) {
+          setPinInput('');
+          setErrorMsg('');
+          return;
         }
       }
 
@@ -288,7 +310,6 @@ export function KidQuickCheckinPage({
           modeLabel: ROUTINE_MODE_LABELS[effectiveConfig.activeMode],
           nextButton: nextBtn,
         });
-        scheduleAutoReset(AUTO_RESET_MS);
         return;
       }
 
@@ -313,7 +334,6 @@ export function KidQuickCheckinPage({
           buttonEmoji: alreadyBtn.emoji,
           buttonTitle: alreadyBtn.title,
         });
-        scheduleAutoReset(AUTO_RESET_MS);
         return;
       }
 
@@ -340,6 +360,8 @@ export function KidQuickCheckinPage({
           fineBaht: lateness.fineBaht,
           note: hasDynamicToken
             ? 'สแกน QR สดเปลี่ยนรหัสทุก 1 นาที (?checkin=kid)'
+            : cardType === 'backup'
+            ? 'สแกน QR บัตรสำรอง (?checkin=kid-backup)'
             : 'สแกน QR เช็กอินด่วน (?checkin=kid)',
         });
       } catch (err) {
@@ -359,7 +381,6 @@ export function KidQuickCheckinPage({
         isLate: lateness.isLate,
         extraCompletedCount: pendingButtons.length - 1,
       });
-      scheduleAutoReset(AUTO_RESET_MS);
     } catch (err) {
       triggerShakeError(
         err instanceof Error ? err.message : 'บันทึกไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
@@ -381,7 +402,15 @@ export function KidQuickCheckinPage({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (busy || resultState || tokenExpired) return;
+      if (resultState) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          clearResultNow();
+        }
+        return;
+      }
+      if (busy || tokenExpired || !isCardStatusReady || isScannedCardDisabled)
+        return;
       if (/^[0-9]$/.test(e.key)) {
         e.preventDefault();
         handleDigit(e.key);
@@ -397,14 +426,26 @@ export function KidQuickCheckinPage({
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  // Full Green Success Screen (resets in 3 seconds automatically)
+  // Full Green Success Popup (stays visible until the kid taps the top-right X button)
   if (resultState?.kind === 'success') {
     return (
-      <main
-        onClick={clearResultNow}
-        className="min-h-screen bg-[#287863] text-white flex flex-col items-center justify-center p-5 sm:p-8 select-none cursor-pointer"
-      >
-        <div className="w-full max-w-md rounded-3xl bg-white text-[#1F4B42] p-6 sm:p-8 shadow-2xl border-4 border-[#B6E4D4] text-center space-y-5 animate-scale-in">
+      <main className="min-h-screen bg-[#287863] text-white flex flex-col items-center justify-center p-5 sm:p-8 select-none">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="สแกนเช็กอินเสร็จเรียบร้อยแล้ว"
+          className="relative w-full max-w-md rounded-3xl bg-white text-[#1F4B42] p-6 pt-12 sm:p-8 sm:pt-12 shadow-2xl border-4 border-[#B6E4D4] text-center space-y-5 animate-scale-in"
+        >
+          <button
+            type="button"
+            onClick={clearResultNow}
+            aria-label="ปิดหน้าต่าง"
+            title="ปิด"
+            className="absolute top-3.5 right-3.5 min-w-[44px] min-h-[44px] rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] text-[#1F5A4F] hover:bg-[#D8EFE7] active:scale-95 flex items-center justify-center cursor-pointer transition-all"
+          >
+            <X className="w-5 h-5 stroke-[2.5]" />
+          </button>
+
           <div className="w-20 h-20 rounded-full bg-[#E3F3EE] text-[#287863] mx-auto flex items-center justify-center shadow-inner">
             <CheckCircle2 className="w-12 h-12 stroke-[2.5]" />
           </div>
@@ -415,7 +456,7 @@ export function KidQuickCheckinPage({
               <span>{resultState.kidName}</span>
             </div>
             <p className="text-base sm:text-lg font-bold text-[#287863]">
-              ยืนยันตัวตนเช็กอินสำเร็จแล้ว!
+              สแกนเช็กอินเสร็จแล้ว!
             </p>
           </div>
 
@@ -436,35 +477,43 @@ export function KidQuickCheckinPage({
             </div>
             {resultState.extraCompletedCount > 0 && (
               <p className="text-[11px] text-[#388575] font-semibold pt-0.5">
-                ยังมีปุ่มอื่นที่เปิดอยู่ตอนนี้ กดรหัส PIN อีกครั้งเพื่อเช็กอินต่อได้
+                ยังมีปุ่มอื่นที่เปิดอยู่ตอนนี้ ปิดหน้าต่างนี้แล้วกดรหัส PIN เพื่อเช็กอินต่อได้
               </p>
             )}
           </div>
 
-          <div className="space-y-2 pt-1">
-            <div className="h-2 w-full rounded-full bg-[#E3F3EE] overflow-hidden">
-              <div className="h-full bg-[#388575] animate-kid-countdown" />
-            </div>
-            <p className="text-xs font-semibold text-[#5C7A71]">
-              กลับหน้ากรอกรหัสใน 3 วินาที (แตะหน้าจอเพื่อกดต่อทันที)
-            </p>
-          </div>
+          <p className="text-xs font-semibold text-[#5C7A71]">
+            กดปุ่ม × มุมขวาบนเพื่อปิดหน้าต่างนี้เมื่อดูเสร็จแล้ว
+          </p>
         </div>
       </main>
     );
   }
 
-  // Friendly Already Checked-In / No Active Window Notice Screen (also resets in 3s)
+  // Friendly Already Checked-In / No Active Window Notice Popup (stays until closed via X button)
   if (resultState) {
     const isAlready = resultState.kind === 'already_done';
     return (
       <main
-        onClick={clearResultNow}
-        className={`min-h-screen flex flex-col items-center justify-center p-5 sm:p-8 select-none cursor-pointer ${
+        className={`min-h-screen flex flex-col items-center justify-center p-5 sm:p-8 select-none ${
           isAlready ? 'bg-[#388575] text-white' : 'bg-[#FFF3E8] text-[#4A2E20]'
         }`}
       >
-        <div className="w-full max-w-md rounded-3xl bg-white text-[#4A2E20] p-6 sm:p-8 shadow-xl border-2 border-[#EAD5C3] text-center space-y-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="relative w-full max-w-md rounded-3xl bg-white text-[#4A2E20] p-6 pt-12 sm:p-8 sm:pt-12 shadow-xl border-2 border-[#EAD5C3] text-center space-y-4 animate-scale-in"
+        >
+          <button
+            type="button"
+            onClick={clearResultNow}
+            aria-label="ปิดหน้าต่าง"
+            title="ปิด"
+            className="absolute top-3.5 right-3.5 min-w-[44px] min-h-[44px] rounded-2xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] hover:bg-[#FCE8EB] active:scale-95 flex items-center justify-center cursor-pointer transition-all"
+          >
+            <X className="w-5 h-5 stroke-[2.5]" />
+          </button>
+
           <div className="text-4xl">{resultState.kidEmoji}</div>
           <h2 className="text-xl font-bold font-display">
             สวัสดี {resultState.kidName}
@@ -476,7 +525,7 @@ export function KidQuickCheckinPage({
                 {resultState.buttonEmoji} {resultState.buttonTitle}
               </p>
               <p className="text-xs font-semibold text-[#1F5A4F]">
-                บันทึกยืนยันรอบนี้ไปแล้วเรียบร้อยค่ะ (ไม่ต้องกดซ้ำ)
+                สแกนเช็กอินรอบนี้เสร็จแล้วเรียบร้อยค่ะ (ไม่ต้องกดซ้ำ)
               </p>
             </div>
           ) : (
@@ -498,7 +547,7 @@ export function KidQuickCheckinPage({
           )}
 
           <p className="text-xs text-[#7C5C4C]">
-            กำลังกลับหน้ากรอกรหัสใน 3 วินาที (แตะเพื่อเริ่มใหม่ทันที)
+            กดปุ่ม × มุมขวาบนเพื่อปิดหน้าต่างนี้
           </p>
         </div>
       </main>
@@ -541,6 +590,69 @@ export function KidQuickCheckinPage({
               <p className="font-bold text-[#4A2E20]">วิธีเช็กอินที่ถูกต้อง</p>
               <p>
                 เปิดกล้องมือถือหรือ LINE สแกน QR Code จากหน้าจอแท็บเล็ตของรุ่นพี่หรือป้าย QR ของพี่เลี้ยงใหม่อีกครั้ง
+              </p>
+            </div>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  // Checking Lanyard Card Active Status in Firebase before showing PIN keypad
+  if (!hasDynamicToken && !isCardStatusReady && !resultState) {
+    return (
+      <main className="min-h-screen bg-[#FFF9F2] text-[#4A2E20] flex flex-col items-center justify-center p-5 select-none">
+        <div className="w-full max-w-sm rounded-3xl bg-white border-2 border-[#EDD8C7] p-7 shadow-lg text-center space-y-3">
+          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-[#FCE8EB] border border-[#F2CFD6] mx-auto">
+            <BearAvatar className="w-11 h-11" />
+          </div>
+          <p className="text-sm font-bold text-[#4A2E20]">
+            กำลังตรวจสอบสถานะบัตรกับระบบ...
+          </p>
+          <p className="text-xs text-[#7C5C4C]">รอสักครู่เดียวค่ะ</p>
+        </div>
+      </main>
+    );
+  }
+
+  // Disabled / Revoked Lanyard Card Screen
+  if (!hasDynamicToken && isScannedCardDisabled && !resultState) {
+    return (
+      <main className="min-h-screen bg-[#FCE8EB] text-[#4A2E20] flex flex-col items-center justify-center p-5 sm:p-8 select-none">
+        <div className="w-full max-w-md space-y-4">
+          {onBackHome && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white border border-[#EFAFB7] text-xs font-bold text-[#8F2835] inline-flex items-center gap-1.5 hover:bg-[#FFF9FA] cursor-pointer"
+              >
+                <Home className="w-3.5 h-3.5" />
+                <span>กลับหน้าหลัก</span>
+              </button>
+            </div>
+          )}
+
+          <div className="rounded-3xl bg-white border-2 border-[#D65A69] p-6 sm:p-8 shadow-xl text-center space-y-5 animate-scale-in">
+            <div className="w-20 h-20 rounded-full bg-[#FCE8EB] text-[#C84252] mx-auto flex items-center justify-center border-2 border-[#EFAFB7]">
+              <AlertTriangle className="w-10 h-10" />
+            </div>
+
+            <div className="space-y-2">
+              <h1 className="text-xl sm:text-2xl font-bold text-[#8F2835] font-display text-balance">
+                บัตรนี้ถูกยกเลิกการใช้งานแล้ว กรุณาสแกนจากบัตรปัจจุบันของพี่เลี้ยง
+              </h1>
+              <p className="text-xs sm:text-sm text-[#5C3A21] leading-relaxed">
+                {cardType === 'backup'
+                  ? 'บัตรสำรอง BACKUP (?checkin=kid-backup) ยังไม่ถูกเปิดใช้งานในระบบ'
+                  : 'บัตรหลัก (?checkin=kid) ถูกปิดใช้งานโดยพี่เลี้ยงแล้ว'}
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-4 text-xs text-[#7C5C4C] space-y-1">
+              <p className="font-bold text-[#4A2E20]">ต้องทำอย่างไรต่อ</p>
+              <p>
+                กรุณาติดต่อพี่เลี้ยงเพื่อสแกน QR Code จากบัตรที่เปิดใช้งานปัจจุบัน หรือจากหน้าจอ QR สดของรุ่นพี่
               </p>
             </div>
           </div>

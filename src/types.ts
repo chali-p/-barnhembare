@@ -651,6 +651,8 @@ export interface RoutineSystemConfig {
   instantTapDefaultApplied?: boolean;
   wakeupMovedToWakeupModeApplied?: boolean;
   showWindow5MinApplied?: boolean;
+  kidQrPrimaryEnabled?: boolean;
+  kidQrBackupEnabled?: boolean;
   updatedByPin?: string;
   updatedAt?: unknown;
 }

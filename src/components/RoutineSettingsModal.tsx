@@ -94,7 +94,9 @@ import {
 } from '../utils/qrA4Export';
 import { BearAlertBox, BearPawIcon } from './BearIcons';
 
-const KID_CHECKIN_QR_URL = 'https://barnhembare-line.vercel.app/?checkin=kid';
+const KID_CHECKIN_PRIMARY_QR_URL = 'https://barnhembare-line.vercel.app/?checkin=kid';
+const KID_CHECKIN_BACKUP_QR_URL =
+  'https://barnhembare-line.vercel.app/?checkin=kid-backup';
 
 interface RoutineSettingsModalProps {
   initialTab?: 'today' | 'history' | 'settings';
@@ -105,7 +107,7 @@ interface RoutineSettingsModalProps {
   morningCheckins?: MorningCheckinRecord[];
   onClose: () => void;
   onSelectButton: (btn: RoutineButtonConfig) => void;
-  onTestKidCheckin?: () => void;
+  onTestKidCheckin?: (cardType: 'primary' | 'backup') => void;
   onOpenDynamicQr?: () => void;
 }
 
@@ -179,10 +181,22 @@ export function RoutineSettingsModal({
   const [a4PreviewPage, setA4PreviewPage] = useState(0);
 
   // QR Check-in state
+  const [qrBadgeVariant, setQrBadgeVariant] = useState<'primary' | 'backup'>(
+    'primary'
+  );
   const [qrImageUrl, setQrImageUrl] = useState('');
   const [qrCopied, setQrCopied] = useState(false);
   const [qrBusy, setQrBusy] = useState(false);
   const [qrNotice, setQrNotice] = useState('');
+
+  const activeQrUrl =
+    qrBadgeVariant === 'backup'
+      ? KID_CHECKIN_BACKUP_QR_URL
+      : KID_CHECKIN_PRIMARY_QR_URL;
+  const isPrimaryCardEnabled = routineConfig.kidQrPrimaryEnabled !== false;
+  const isBackupCardEnabled = Boolean(routineConfig.kidQrBackupEnabled);
+  const isSelectedCardEnabled =
+    qrBadgeVariant === 'backup' ? isBackupCardEnabled : isPrimaryCardEnabled;
 
   // Button Editor state
   const [editingButton, setEditingButton] =
@@ -258,7 +272,7 @@ export function RoutineSettingsModal({
 
   useEffect(() => {
     let cancelled = false;
-    void QRCode.toDataURL(KID_CHECKIN_QR_URL, {
+    void QRCode.toDataURL(activeQrUrl, {
       width: 480,
       margin: 2,
       errorCorrectionLevel: 'H',
@@ -273,7 +287,7 @@ export function RoutineSettingsModal({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeQrUrl]);
 
   const handleLockScreen = () => {
     setStaffUser(null);
@@ -414,7 +428,7 @@ export function RoutineSettingsModal({
 
   const handleCopyQrLink = async () => {
     try {
-      await navigator.clipboard.writeText(KID_CHECKIN_QR_URL);
+      await navigator.clipboard.writeText(activeQrUrl);
       setQrCopied(true);
       window.setTimeout(() => setQrCopied(false), 2000);
     } catch {
@@ -427,8 +441,14 @@ export function RoutineSettingsModal({
     setQrNotice('');
     setErrorMsg('');
     try {
-      await exportKidCheckinBadgeA4Pdf(KID_CHECKIN_QR_URL);
-      setQrNotice('ส่งออกบัตรห้อยคอ / ป้าย QR ขนาด A4 (4 ใบ/แผ่น · PDF) แล้ว');
+      await exportKidCheckinBadgeA4Pdf(activeQrUrl, {
+        variant: qrBadgeVariant,
+      });
+      setQrNotice(
+        qrBadgeVariant === 'backup'
+          ? 'ส่งออกชุดบัตรสำรอง BACKUP ขนาด A4 (4 ใบ/แผ่น · PDF) แล้ว'
+          : 'ส่งออกบัตรห้อยคอ / ป้าย QR ขนาด A4 (4 ใบ/แผ่น · PDF) แล้ว'
+      );
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'ส่งออกบัตร A4 (PDF) ไม่สำเร็จ'
@@ -443,8 +463,14 @@ export function RoutineSettingsModal({
     setQrNotice('');
     setErrorMsg('');
     try {
-      await exportKidCheckinBadgeA4Png(KID_CHECKIN_QR_URL);
-      setQrNotice('ดาวน์โหลดภาพป้าย A4 (4 ใบ/แผ่น · PNG) แล้ว');
+      await exportKidCheckinBadgeA4Png(activeQrUrl, {
+        variant: qrBadgeVariant,
+      });
+      setQrNotice(
+        qrBadgeVariant === 'backup'
+          ? 'ดาวน์โหลดภาพชุดบัตรสำรอง BACKUP ขนาด A4 (4 ใบ/แผ่น · PNG) แล้ว'
+          : 'ดาวน์โหลดภาพป้าย A4 (4 ใบ/แผ่น · PNG) แล้ว'
+      );
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'ดาวน์โหลดภาพ A4 (PNG) ไม่สำเร็จ'
@@ -459,14 +485,23 @@ export function RoutineSettingsModal({
     setQrNotice('');
     setErrorMsg('');
     try {
-      const pngUrl = await generateKidCheckinSingleQrPng(KID_CHECKIN_QR_URL);
+      const pngUrl = await generateKidCheckinSingleQrPng(activeQrUrl, {
+        variant: qrBadgeVariant,
+      });
       const link = document.createElement('a');
       link.href = pngUrl;
-      link.download = 'barnhem-kid-checkin-qr.png';
+      link.download =
+        qrBadgeVariant === 'backup'
+          ? 'barnhem-kid-checkin-backup-qr.png'
+          : 'barnhem-kid-checkin-qr.png';
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      setQrNotice('ดาวน์โหลดภาพ QR เดี่ยวเรียบร้อยแล้ว');
+      setQrNotice(
+        qrBadgeVariant === 'backup'
+          ? 'ดาวน์โหลดภาพ QR บัตรสำรอง BACKUP เรียบร้อยแล้ว'
+          : 'ดาวน์โหลดภาพ QR เดี่ยวเรียบร้อยแล้ว'
+      );
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'ดาวน์โหลดภาพ QR ไม่สำเร็จ'
@@ -481,7 +516,9 @@ export function RoutineSettingsModal({
     setQrNotice('');
     setErrorMsg('');
     try {
-      const canvas = await renderKidCheckinBadgeA4Canvas(KID_CHECKIN_QR_URL);
+      const canvas = await renderKidCheckinBadgeA4Canvas(activeQrUrl, {
+        variant: qrBadgeVariant,
+      });
       setA4PreviewKind('qr_badges');
       setA4PreviewUrls([canvas.toDataURL('image/png')]);
       setA4PreviewPage(0);
@@ -604,6 +641,46 @@ export function RoutineSettingsModal({
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'อัปเดตไม่สำเร็จ');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleKidQrCard = async (card: 'primary' | 'backup') => {
+    if (!staffUser) return;
+    setSaving(true);
+    setStatusMsg('');
+    setErrorMsg('');
+    const nextPrimary =
+      card === 'primary' ? !isPrimaryCardEnabled : isPrimaryCardEnabled;
+    const nextBackup =
+      card === 'backup' ? !isBackupCardEnabled : isBackupCardEnabled;
+    try {
+      await saveRoutineConfig(
+        {
+          ...routineConfig,
+          kidQrPrimaryEnabled: nextPrimary,
+          kidQrBackupEnabled: nextBackup,
+        },
+        staffUser.pin
+      );
+      if (card === 'primary') {
+        setStatusMsg(
+          nextPrimary
+            ? 'เปิดใช้งาน "บัตรหลัก (?checkin=kid)" แล้ว'
+            : 'ปิดใช้งาน "บัตรหลัก (?checkin=kid)" แล้ว — หากน้องสแกนบัตรเก่าจะขึ้นแจ้งเตือนถูกยกเลิกทันที'
+        );
+      } else {
+        setStatusMsg(
+          nextBackup
+            ? 'เปิดใช้งาน "บัตรสำรอง (?checkin=kid-backup)" แล้ว'
+            : 'ปิดใช้งาน "บัตรสำรอง (?checkin=kid-backup)" แล้ว'
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'อัปเดตสถานะบัตร QR ไม่สำเร็จ'
+      );
     } finally {
       setSaving(false);
     }
@@ -1087,11 +1164,30 @@ export function RoutineSettingsModal({
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
                 {/* Left: Live Branded QR Badge Card */}
                 <div className="md:col-span-5 flex justify-center">
-                  <div className="w-full max-w-[290px] rounded-3xl border-2 border-[#D65A69] bg-white overflow-hidden shadow-sm">
-                    <div className="bg-[#D65A69] px-4 py-3 text-center text-white space-y-0.5">
+                  <div
+                    className={`w-full max-w-[290px] rounded-3xl border-2 bg-white overflow-hidden shadow-sm transition-colors ${
+                      qrBadgeVariant === 'backup'
+                        ? 'border-[#287863]'
+                        : 'border-[#D65A69]'
+                    }`}
+                  >
+                    <div
+                      className={`relative px-4 py-3 text-center text-white space-y-0.5 transition-colors ${
+                        qrBadgeVariant === 'backup'
+                          ? 'bg-[#287863]'
+                          : 'bg-[#D65A69]'
+                      }`}
+                    >
+                      {qrBadgeVariant === 'backup' && (
+                        <span className="absolute top-2.5 right-3 text-[10px] font-mono font-bold tracking-wider text-[#E6F7F1]">
+                          BACKUP
+                        </span>
+                      )}
                       <div className="w-4 h-4 rounded-full bg-white border border-[#EAD5C3] mx-auto mb-1" />
                       <div className="text-[11px] font-bold tracking-wide text-[#FFF9F2]">
-                        BARNHEM · จุดเช็กอินกิจวัตรเด็ก
+                        {qrBadgeVariant === 'backup'
+                          ? 'BARNHEM · บัตรสำรองเช็กอินเด็ก'
+                          : 'BARNHEM · จุดเช็กอินกิจวัตรเด็ก'}
                       </div>
                       <div className="text-base font-bold font-display">
                         สแกนเช็กอินกด PIN 4 หลัก
@@ -1103,7 +1199,11 @@ export function RoutineSettingsModal({
                         {qrImageUrl ? (
                           <img
                             src={qrImageUrl}
-                            alt="QR Code เช็กอินกิจวัตรเด็ก BARNHEM"
+                            alt={
+                              qrBadgeVariant === 'backup'
+                                ? 'QR Code บัตรสำรองเช็กอินกิจวัตรเด็ก BARNHEM'
+                                : 'QR Code เช็กอินกิจวัตรเด็ก BARNHEM'
+                            }
                             className="w-48 h-48 block"
                           />
                         ) : (
@@ -1112,8 +1212,20 @@ export function RoutineSettingsModal({
                           </div>
                         )}
                         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                          <span className="w-9 h-9 rounded-full bg-white border-2 border-[#D65A69] flex items-center justify-center shadow-xs">
-                            <BearPawIcon className="w-4 h-4 text-[#D65A69]" />
+                          <span
+                            className={`w-9 h-9 rounded-full bg-white border-2 flex items-center justify-center shadow-xs ${
+                              qrBadgeVariant === 'backup'
+                                ? 'border-[#287863]'
+                                : 'border-[#D65A69]'
+                            }`}
+                          >
+                            <BearPawIcon
+                              className={`w-4 h-4 ${
+                                qrBadgeVariant === 'backup'
+                                  ? 'text-[#287863]'
+                                  : 'text-[#D65A69]'
+                              }`}
+                            />
                           </span>
                         </div>
                       </div>
@@ -1130,24 +1242,116 @@ export function RoutineSettingsModal({
                   </div>
                 </div>
 
-                {/* Right: Instructions + A4 4-up Print Controls */}
+                {/* Right: Card Type Selector + Instructions + A4 4-up Print Controls */}
                 <div className="md:col-span-7 space-y-4">
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <h3 className="text-base font-bold text-[#4A2E20] font-display flex items-center gap-2">
                       <QrCode className="w-5 h-5 text-[#D65A69]" />
                       <span>QR เช็กอินกิจวัตรเด็กด่วน (สำหรับสแกนกด PIN)</span>
                     </h3>
                     <p className="text-xs text-[#5C3A21] leading-relaxed">
-                      เหมาะสำหรับพิมพ์แปะหน้าห้องเรียน หน้าประตู หรือตัดเป็น{' '}
-                      <strong className="text-[#4A2E20]">บัตรห้อยคอ (4 ใบต่อแผ่น A4)</strong>{' '}
-                      เมื่อน้องสแกนเข้ามาจะขึ้นหน้าจอกดรหัส PIN 4 หลักอย่างเดียว พอกดครบ 4 ตัว ระบบจะจับคู่ปุ่มคำสั่งที่เปิดในเวลานั้นและบันทึกเข้า Firebase ทันที
+                      เลือกพิมพ์ชุดบัตรหลักหรือ{' '}
+                      <strong className="text-[#4A2E20]">
+                        ชุดบัตรสำรอง BACKUP (4 ใบต่อแผ่น A4)
+                      </strong>{' '}
+                      เก็บไว้ล่วงหน้า เผื่อกรณีบัตรหลักหายหรือถูกก๊อปปี้ พี่เลี้ยงสามารถสลับเปิด-ปิดสถานะบัตรในหน้าตั้งค่าได้ทันที
                     </p>
+                  </div>
+
+                  {/* Primary vs Backup Print Set Selector */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQrBadgeVariant('primary');
+                        setQrCopied(false);
+                        setQrNotice('');
+                      }}
+                      className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                        qrBadgeVariant === 'primary'
+                          ? 'bg-[#D65A69] border-[#B64150] text-white shadow-xs'
+                          : 'bg-[#FFF9F2] border-[#EAD5C3] text-[#4A2E20] hover:bg-[#FFF3E8]'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">
+                        พิมพ์ชุดบัตรหลัก (?checkin=kid)
+                      </div>
+                      <div
+                        className={`text-[11px] font-semibold ${
+                          qrBadgeVariant === 'primary'
+                            ? 'text-[#FFE8EB]'
+                            : isPrimaryCardEnabled
+                            ? 'text-[#287863]'
+                            : 'text-[#C84252]'
+                        }`}
+                      >
+                        สถานะตอนนี้:{' '}
+                        {isPrimaryCardEnabled ? 'เปิดใช้งาน' : 'ปิดใช้งาน'}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQrBadgeVariant('backup');
+                        setQrCopied(false);
+                        setQrNotice('');
+                      }}
+                      className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                        qrBadgeVariant === 'backup'
+                          ? 'bg-[#287863] border-[#1F5A4F] text-white shadow-xs'
+                          : 'bg-[#FFF9F2] border-[#EAD5C3] text-[#4A2E20] hover:bg-[#EEF9F4]'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">
+                        พิมพ์ชุดบัตรสำรอง (?checkin=kid-backup)
+                      </div>
+                      <div
+                        className={`text-[11px] font-semibold ${
+                          qrBadgeVariant === 'backup'
+                            ? 'text-[#D6F5EB]'
+                            : isBackupCardEnabled
+                            ? 'text-[#287863]'
+                            : 'text-[#7C5C4C]'
+                        }`}
+                      >
+                        สถานะตอนนี้:{' '}
+                        {isBackupCardEnabled ? 'เปิดใช้งาน' : 'ปิดใช้งาน'} · มุมบัตรมี BACKUP
+                      </div>
+                    </button>
+                  </div>
+
+                  {/* Current Firebase Status Notice + Shortcut to Settings */}
+                  <div
+                    className={`rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                      isSelectedCardEnabled
+                        ? 'bg-[#EEF9F4] border-[#B6E4D4] text-[#1F5A4F]'
+                        : 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
+                    }`}
+                  >
+                    <span className="font-semibold">
+                      {qrBadgeVariant === 'backup'
+                        ? isBackupCardEnabled
+                          ? 'บัตรสำรองเปิดใช้งานอยู่ พร้อมให้น้องสแกนเช็กอิน'
+                          : 'บัตรสำรองยังปิดใช้งานอยู่ (เหมาะสำหรับปริ้นเก็บไว้ล่วงหน้า ยังสแกนไม่ได้จนกว่าจะเปิดในหน้าตั้งค่า)'
+                        : isPrimaryCardEnabled
+                        ? 'บัตรหลักเปิดใช้งานอยู่ตามปกติ'
+                        : 'บัตรหลักถูกปิดใช้งานอยู่ หากน้องสแกนบัตรหลักจะขึ้นแจ้งเตือนถูกยกเลิกการใช้งานแล้ว'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('settings')}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white border border-[#EAD5C3] text-[11px] font-bold text-[#4A2E20] inline-flex items-center gap-1 hover:bg-[#FFF9F2] cursor-pointer"
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                      <span>ตั้งค่าเปิด-ปิดบัตร</span>
+                    </button>
                   </div>
 
                   {/* Link Copy Row */}
                   <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-3 flex items-center justify-between gap-2">
                     <code className="text-xs font-mono text-[#5C3A21] truncate select-all">
-                      {KID_CHECKIN_QR_URL}
+                      {activeQrUrl}
                     </code>
                     <button
                       type="button"
@@ -1175,10 +1379,18 @@ export function RoutineSettingsModal({
                         type="button"
                         disabled={qrBusy}
                         onClick={() => void handleExportQrBadgeA4Pdf()}
-                        className="min-h-[42px] px-4 py-2 rounded-xl bg-[#D65A69] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#B64150] disabled:opacity-50 cursor-pointer transition-colors"
+                        className={`min-h-[42px] px-4 py-2 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors ${
+                          qrBadgeVariant === 'backup'
+                            ? 'bg-[#287863] hover:bg-[#1F5A4F]'
+                            : 'bg-[#D65A69] hover:bg-[#B64150]'
+                        }`}
                       >
                         <FileText className="w-4 h-4" />
-                        <span>ส่งออกบัตรห้อยคอ A4 (4 ใบ/แผ่น · PDF)</span>
+                        <span>
+                          {qrBadgeVariant === 'backup'
+                            ? 'ส่งออกบัตรสำรอง A4 (4 ใบ/แผ่น · PDF)'
+                            : 'ส่งออกบัตรห้อยคอ A4 (4 ใบ/แผ่น · PDF)'}
+                        </span>
                       </button>
 
                       <button
@@ -1216,11 +1428,15 @@ export function RoutineSettingsModal({
                       {onTestKidCheckin && (
                         <button
                           type="button"
-                          onClick={onTestKidCheckin}
+                          onClick={() => onTestKidCheckin(qrBadgeVariant)}
                           className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-[#1F5A4F] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#E3F3EE] cursor-pointer transition-colors"
                         >
                           <KeyRound className="w-3.5 h-3.5" />
-                          <span>ทดลองเปิดหน้าเช็กอินเด็ก</span>
+                          <span>
+                            {qrBadgeVariant === 'backup'
+                              ? 'ทดลองสแกนบัตรสำรอง'
+                              : 'ทดลองเปิดหน้าเช็กอินเด็ก'}
+                          </span>
                         </button>
                       )}
 
@@ -2082,9 +2298,153 @@ export function RoutineSettingsModal({
                   </button>
                 </form>
               ) : (
-                /* SETTINGS OVERVIEW: BUTTON LIST + WEEKLY CONTROLS */
+                /* SETTINGS OVERVIEW: QR CARD SWITCHES + BUTTON LIST + WEEKLY CONTROLS */
                 <div className="space-y-5">
-                  {/* Button List & Creator CRUD */}
+                  {/* 1. Lanyard QR Card Status Switches (Primary vs Backup) */}
+                  <div className="rounded-2xl bg-white border border-[#EAD5C3] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-[#4A2E20] flex items-center gap-1.5">
+                          <QrCode className="w-4 h-4 text-[#D65A69]" />
+                          <span>สถานะบัตร QR ห้อยคอเช็กอินเด็ก (เก็บใน Firebase)</span>
+                        </div>
+                        <p className="text-[11px] text-[#7C5C4C] mt-0.5">
+                          หากป้ายหลักหายหรือถูกก๊อปปี้ ให้ปิดบัตรหลักแล้วเปิดใช้บัตรสำรองแทนได้ทันที
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQrBadgeVariant('backup');
+                          setActiveTab('qr_checkin');
+                        }}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-[11px] font-bold text-[#1F5A4F] inline-flex items-center gap-1.5 hover:bg-[#E3F3EE] cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>พิมพ์ชุดบัตรสำรอง</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {/* Primary Card Switch */}
+                      <div
+                        className={`rounded-xl border p-3.5 flex items-center justify-between gap-3 transition-colors ${
+                          isPrimaryCardEnabled
+                            ? 'bg-[#EEF9F4] border-[#A7DACD]'
+                            : 'bg-[#FFF5F6] border-[#EFAFB7]'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs font-bold text-[#4A2E20]">
+                            บัตรหลัก (ค่าเริ่มต้น: เปิดใช้งาน)
+                          </div>
+                          <code className="block text-[11px] font-mono text-[#7C5C4C] truncate">
+                            ?checkin=kid
+                          </code>
+                          <div
+                            className={`text-[11px] font-bold ${
+                              isPrimaryCardEnabled
+                                ? 'text-[#287863]'
+                                : 'text-[#C84252]'
+                            }`}
+                          >
+                            {isPrimaryCardEnabled
+                              ? 'สถานะ: เปิดใช้งาน'
+                              : 'สถานะ: ปิดใช้งาน (ยกเลิกแล้ว)'}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isPrimaryCardEnabled}
+                          aria-label="เปิดหรือปิดใช้งานบัตรหลัก"
+                          disabled={saving}
+                          onClick={() => void handleToggleKidQrCard('primary')}
+                          className="shrink-0 min-h-[44px] inline-flex items-center gap-2 px-2 rounded-xl cursor-pointer disabled:opacity-50"
+                        >
+                          <span
+                            className={`relative inline-flex h-7 w-12 items-center rounded-full border transition-colors ${
+                              isPrimaryCardEnabled
+                                ? 'bg-[#287863] border-[#1F5A4F]'
+                                : 'bg-[#DFC4AE] border-[#C7A991]'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                isPrimaryCardEnabled
+                                  ? 'translate-x-6'
+                                  : 'translate-x-1'
+                              }`}
+                            />
+                          </span>
+                          <span className="text-xs font-bold text-[#4A2E20]">
+                            {isPrimaryCardEnabled ? 'เปิด' : 'ปิด'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* Backup Card Switch */}
+                      <div
+                        className={`rounded-xl border p-3.5 flex items-center justify-between gap-3 transition-colors ${
+                          isBackupCardEnabled
+                            ? 'bg-[#EEF9F4] border-[#A7DACD]'
+                            : 'bg-[#FFFDF9] border-[#EAD5C3]'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs font-bold text-[#4A2E20]">
+                            บัตรสำรอง BACKUP (ค่าเริ่มต้น: ปิดใช้งาน)
+                          </div>
+                          <code className="block text-[11px] font-mono text-[#7C5C4C] truncate">
+                            ?checkin=kid-backup
+                          </code>
+                          <div
+                            className={`text-[11px] font-bold ${
+                              isBackupCardEnabled
+                                ? 'text-[#287863]'
+                                : 'text-[#7C5C4C]'
+                            }`}
+                          >
+                            {isBackupCardEnabled
+                              ? 'สถานะ: เปิดใช้งาน'
+                              : 'สถานะ: ปิดใช้งาน'}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isBackupCardEnabled}
+                          aria-label="เปิดหรือปิดใช้งานบัตรสำรอง"
+                          disabled={saving}
+                          onClick={() => void handleToggleKidQrCard('backup')}
+                          className="shrink-0 min-h-[44px] inline-flex items-center gap-2 px-2 rounded-xl cursor-pointer disabled:opacity-50"
+                        >
+                          <span
+                            className={`relative inline-flex h-7 w-12 items-center rounded-full border transition-colors ${
+                              isBackupCardEnabled
+                                ? 'bg-[#287863] border-[#1F5A4F]'
+                                : 'bg-[#DFC4AE] border-[#C7A991]'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                isBackupCardEnabled
+                                  ? 'translate-x-6'
+                                  : 'translate-x-1'
+                              }`}
+                            />
+                          </span>
+                          <span className="text-xs font-bold text-[#4A2E20]">
+                            {isBackupCardEnabled ? 'เปิด' : 'ปิด'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 2. Button List & Creator CRUD */}
                   <div className="rounded-2xl bg-white border border-[#EAD5C3] p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap gap-1.5">
@@ -2295,7 +2655,9 @@ export function RoutineSettingsModal({
               <div>
                 <h3 className="text-sm font-bold text-[#4A2E20]">
                   {a4PreviewKind === 'qr_badges'
-                    ? 'ตัวอย่างบัตรห้อยคอ / ป้าย QR เช็กอินขนาด A4 (4 ใบ/แผ่น)'
+                    ? qrBadgeVariant === 'backup'
+                      ? 'ตัวอย่างชุดบัตรสำรอง BACKUP ขนาด A4 (4 ใบ/แผ่น)'
+                      : 'ตัวอย่างบัตรห้อยคอ / ป้าย QR เช็กอินขนาด A4 (4 ใบ/แผ่น)'
                     : `ตัวอย่างกระดาษ A4 (หน้า ${a4PreviewPage + 1} / ${a4PreviewUrls.length})`}
                 </h3>
                 <p className="text-[11px] text-[#7C5C4C]">

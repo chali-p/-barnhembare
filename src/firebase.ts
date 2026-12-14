@@ -2588,6 +2588,14 @@ function normalizeRoutineConfig(
     raw.wakeupMovedToWakeupModeApplied
   );
   const showWindow5MinApplied = Boolean(raw.showWindow5MinApplied);
+  const kidQrPrimaryEnabled =
+    raw.kidQrPrimaryEnabled !== undefined
+      ? Boolean(raw.kidQrPrimaryEnabled)
+      : true;
+  const kidQrBackupEnabled =
+    raw.kidQrBackupEnabled !== undefined
+      ? Boolean(raw.kidQrBackupEnabled)
+      : false;
   const activeMode: RoutineMode =
     raw.activeMode === 'holiday' ||
     raw.activeMode === 'weekend' ||
@@ -2656,6 +2664,8 @@ function normalizeRoutineConfig(
     instantTapDefaultApplied,
     wakeupMovedToWakeupModeApplied,
     showWindow5MinApplied,
+    kidQrPrimaryEnabled,
+    kidQrBackupEnabled,
     updatedByPin: raw.updatedByPin,
     updatedAt: raw.updatedAt,
   };
@@ -2720,6 +2730,14 @@ export async function saveRoutineConfig(
         config.showWindow5MinApplied !== undefined
           ? Boolean(config.showWindow5MinApplied)
           : true,
+      kidQrPrimaryEnabled:
+        config.kidQrPrimaryEnabled !== undefined
+          ? Boolean(config.kidQrPrimaryEnabled)
+          : true,
+      kidQrBackupEnabled:
+        config.kidQrBackupEnabled !== undefined
+          ? Boolean(config.kidQrBackupEnabled)
+          : false,
       updatedByPin: staffPin,
       updatedAt: serverTimestamp(),
     });

@@ -412,6 +412,8 @@ export const DEFAULT_ROUTINE_CONFIG: RoutineSystemConfig = {
   instantTapDefaultApplied: true,
   wakeupMovedToWakeupModeApplied: true,
   showWindow5MinApplied: true,
+  kidQrPrimaryEnabled: true,
+  kidQrBackupEnabled: false,
 };
 
 export function parseHHMMToMinutes(hhmm: string): number {

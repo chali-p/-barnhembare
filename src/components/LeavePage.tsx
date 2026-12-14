@@ -350,33 +350,39 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
         lv.leaveType !== 'swap'
     );
 
-    let absentKey: CoreStaffKey | null = null;
+    const absentKeys: CoreStaffKey[] = [];
+    for (const lv of realLeaveEntries) {
+      const k = resolveLeaveStaffKey(lv);
+      if (k && !absentKeys.includes(k)) {
+        absentKeys.push(k);
+      }
+    }
+    if (
+      effectiveRequesterKey &&
+      selectedDates.includes(targetDate) &&
+      !isWeeklyOffDay(effectiveRequesterKey, targetDate) &&
+      !absentKeys.includes(effectiveRequesterKey)
+    ) {
+      absentKeys.push(effectiveRequesterKey);
+    }
+
     const approvedEntry = realLeaveEntries.find((lv) => lv.status === 'approved');
     const submittedEntry = realLeaveEntries.find(
       (lv) => lv.status === 'submitted'
     );
-    if (approvedEntry) {
-      absentKey = resolveLeaveStaffKey(approvedEntry);
-    } else if (submittedEntry) {
-      absentKey = resolveLeaveStaffKey(submittedEntry);
-    } else if (
-      effectiveRequesterKey &&
-      selectedDates.includes(targetDate) &&
-      !isWeeklyOffDay(effectiveRequesterKey, targetDate)
-    ) {
-      absentKey = effectiveRequesterKey;
-    }
+    const absentKey: CoreStaffKey | null = absentKeys[0] ?? null;
 
     const roster = computeRosterForDate({
       dateStr: targetDate,
       rosterMode,
-      absentStaffKey: absentKey,
+      absentStaffKeys: absentKeys,
     });
 
     return {
       targetDate,
       roster,
       absentKey,
+      absentKeys,
       sourceStatus: approvedEntry
         ? 'approved'
         : submittedEntry
@@ -446,8 +452,9 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
         dateStr,
         myStaffKey: effectiveRequesterKey,
         allLeaves: leaves,
+        selectedDates,
       });
-      if (!lockInfo) continue;
+      if (!lockInfo || lockInfo.lockReasonType === 'night_watch') continue;
       items.push({
         dateStr,
         dayNum: Number(dateStr.split('-')[2]),
@@ -456,7 +463,22 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
       });
     }
     return items;
-  }, [isManager, effectiveRequesterKey, monthCells, leaves]);
+  }, [isManager, effectiveRequesterKey, monthCells, leaves, selectedDates]);
+
+  const removeSelectedDateSafe = (dateStr: string) => {
+    setSelectedDates((prev) => {
+      const next = prev.filter((d) => d !== dateStr);
+      return next.filter(
+        (d) =>
+          !getSmartShiftLockForDate({
+            dateStr: d,
+            myStaffKey: effectiveRequesterKey,
+            allLeaves: leaves,
+            selectedDates: next,
+          })
+      );
+    });
+  };
 
   const handleCellClick = (dateStr: string) => {
     setFocusedDate(dateStr);
@@ -470,6 +492,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
       dateStr,
       myStaffKey: effectiveRequesterKey,
       allLeaves: leaves,
+      selectedDates,
     });
     const weeklyOff = isWeeklyOffDay(effectiveRequesterKey, dateStr);
 
@@ -477,7 +500,9 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
       if (smartLock) {
         const statusLabel =
           smartLock.leaveStatus === 'approved' ? 'อนุมัติแล้ว' : 'รออนุมัติ';
-        const msg = `⚠️ แจ้งเตือนติดแทนกะเช้า: ${smartLock.absentNickname} ได้ระบุขอลาหยุดในวันที่ ${dateStr} (${statusLabel}) โดยตารางแทนกะกำหนดให้คุณเข้าแทน ${smartLock.shiftLabel} ค่ะ (และวันดังกล่าวตรงกับวันหยุดประจำสัปดาห์ของคุณอยู่แล้ว)`;
+        const msg =
+          smartLock.customMessage ||
+          `⚠️ แจ้งเตือนติดแทนกะเช้า: ${smartLock.absentNickname} ได้ระบุขอลาหยุดในวันที่ ${dateStr} (${statusLabel}) โดยตารางแทนกะกำหนดให้คุณเข้าแทน ${smartLock.shiftLabel} ค่ะ (และวันดังกล่าวตรงกับวันหยุดประจำสัปดาห์ของคุณอยู่แล้ว)`;
         setErrorMsg(msg);
         setCalendarNotice({ variant: 'warning', message: msg });
       } else {
@@ -491,7 +516,9 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     if (smartLock) {
       const statusLabel =
         smartLock.leaveStatus === 'approved' ? 'อนุมัติแล้ว' : 'รออนุมัติ';
-      const msg = `⚠️ แจ้งเตือน: ${smartLock.absentNickname} ได้ระบุขอลาหยุดในวันที่ ${dateStr} (${statusLabel}) แล้ว คุณต้องเข้าแทน ${smartLock.shiftLabel} จึงไม่สามารถขอลาตรงกันได้ค่ะ (วันที่ยังไม่มีผู้ขอลาสามารถเลือกได้ตามปกติ)`;
+      const msg =
+        smartLock.customMessage ||
+        `⚠️ แจ้งเตือน: ${smartLock.absentNickname} ได้ระบุขอลาหยุดในวันที่ ${dateStr} (${statusLabel}) แล้ว คุณต้องเข้าแทน ${smartLock.shiftLabel} จึงไม่สามารถขอลาตรงกันได้ค่ะ (วันที่ยังไม่มีผู้ขอลาสามารถเลือกได้ตามปกติ)`;
       setErrorMsg(msg);
       setCalendarNotice({ variant: 'warning', message: msg });
       return;
@@ -510,11 +537,11 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
       return;
     }
 
-    setSelectedDates((prev) =>
-      prev.includes(dateStr)
-        ? prev.filter((d) => d !== dateStr)
-        : [...prev, dateStr].sort()
-    );
+    if (selectedDates.includes(dateStr)) {
+      removeSelectedDateSafe(dateStr);
+    } else {
+      setSelectedDates((prev) => [...prev, dateStr].sort());
+    }
   };
 
   const handleAttachmentChange = async (
@@ -641,6 +668,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
           dateStr: d,
           myStaffKey: effectiveRequesterKey,
           allLeaves: leaves,
+          selectedDates,
         }),
       }))
       .filter(
@@ -1108,6 +1136,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                     dateStr,
                     myStaffKey: effectiveRequesterKey,
                     allLeaves: leaves,
+                    selectedDates,
                   });
                   const dayLeaves = activeTeamLeaves.filter((lv) =>
                     isDateInLeaveRange(dateStr, lv)
@@ -1172,7 +1201,11 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                         )}
                         {!weeklyOff && smartLock && (
                           <div className="rounded px-1 py-0.5 bg-[#FEF6E0] border border-[#F0D395] text-[#8A4600] text-[9px] font-bold leading-tight">
-                            🔒 ติดแทนกะเช้า ({smartLock.absentNickname})
+                            {smartLock.lockReasonType === 'night_watch'
+                              ? '🌙 มีเวรไนท์วอช'
+                              : smartLock.lockReasonType === 'thursday_d'
+                              ? '🔒 กะ D (คนเดียว)'
+                              : `🔒 ติดแทนกะเช้า (${smartLock.absentNickname})`}
                           </div>
                         )}
                         {dayLeaves.map((lv) => {
@@ -1485,10 +1518,10 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                   {focusedRosterSummary.targetDate})
                 </span>
                 <span className="text-[11px] font-bold text-[#5C3A21]">
-                  {focusedRosterSummary.absentKey
-                    ? `กรณี ${getStaffDisplayName(
-                        focusedRosterSummary.absentKey
-                      )} ลาหยุด (${
+                  {focusedRosterSummary.absentKeys.length > 0
+                    ? `กรณี ${focusedRosterSummary.absentKeys
+                        .map(getStaffDisplayName)
+                        .join(', ')} ลาหยุด (${
                         focusedRosterSummary.sourceStatus === 'approved'
                           ? 'อนุมัติแล้ว'
                           : focusedRosterSummary.sourceStatus === 'submitted'
@@ -1498,6 +1531,12 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                     : 'ตารางกะปกติ'}
                 </span>
               </div>
+
+              {focusedRosterSummary.roster.substitutionNote && (
+                <p className="text-[11px] font-semibold text-[#1F5A4F]">
+                  {focusedRosterSummary.roster.substitutionNote}
+                </p>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] text-[#5C3A21]">
                 {focusedRosterSummary.roster.shiftA.length > 0 && (
@@ -1588,9 +1627,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                       <button
                         key={d}
                         type="button"
-                        onClick={() =>
-                          setSelectedDates((prev) => prev.filter((x) => x !== d))
-                        }
+                        onClick={() => removeSelectedDateSafe(d)}
                         className="min-h-[34px] px-2.5 py-1 rounded-xl bg-[#D8F2E8] border border-[#3B947C] text-xs font-bold text-[#1E6B53] inline-flex items-center gap-1"
                       >
                         <span className="tabular-nums">

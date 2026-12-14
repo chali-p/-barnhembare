@@ -68,6 +68,7 @@ function getInitialRoute(): {
   isDeepLink: boolean;
   openQuickQa: boolean;
   isKidQuickCheckin: boolean;
+  kidCheckinCardType: 'primary' | 'backup';
   dynamicToken: string | null;
   hasDynamicToken: boolean;
   settingsReportCategory?: 'leave';
@@ -78,6 +79,7 @@ function getInitialRoute(): {
       isDeepLink: false,
       openQuickQa: false,
       isKidQuickCheckin: false,
+      kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
     };
@@ -87,12 +89,24 @@ function getInitialRoute(): {
   const rawParam = params.get('page');
   const hasDynamicToken = params.has('token');
   const dynamicToken = params.get('token');
+  if (checkinParam === 'kid-backup' || rawParam === 'kid-backup') {
+    return {
+      page: 'home',
+      isDeepLink: true,
+      openQuickQa: false,
+      isKidQuickCheckin: true,
+      kidCheckinCardType: 'backup',
+      dynamicToken: null,
+      hasDynamicToken: false,
+    };
+  }
   if (checkinParam === 'kid' || rawParam === 'kid-checkin') {
     return {
       page: 'home',
       isDeepLink: true,
       openQuickQa: false,
       isKidQuickCheckin: true,
+      kidCheckinCardType: 'primary',
       dynamicToken,
       hasDynamicToken,
     };
@@ -103,6 +117,7 @@ function getInitialRoute(): {
       isDeepLink: true,
       openQuickQa: true,
       isKidQuickCheckin: false,
+      kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
     };
@@ -113,6 +128,7 @@ function getInitialRoute(): {
       isDeepLink: true,
       openQuickQa: false,
       isKidQuickCheckin: false,
+      kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
       settingsReportCategory: 'leave',
@@ -125,6 +141,7 @@ function getInitialRoute(): {
       isDeepLink: true,
       openQuickQa: false,
       isKidQuickCheckin: false,
+      kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
     };
@@ -134,6 +151,7 @@ function getInitialRoute(): {
     isDeepLink: false,
     openQuickQa: false,
     isKidQuickCheckin: false,
+    kidCheckinCardType: 'primary',
     dynamicToken: null,
     hasDynamicToken: false,
   };
@@ -215,6 +233,9 @@ export default function App() {
   const [kidCheckinMode, setKidCheckinMode] = useState<'qr' | 'test' | false>(
     initialRoute.isKidQuickCheckin ? 'qr' : false
   );
+  const [kidCheckinCardType, setKidCheckinCardType] = useState<
+    'primary' | 'backup'
+  >(initialRoute.kidCheckinCardType);
   const [kidCheckinToken, setKidCheckinToken] = useState<string | null>(
     initialRoute.dynamicToken
   );
@@ -344,6 +365,7 @@ export default function App() {
       setQuickQaOpen(next.openQuickQa);
       setSettingsReportCategory(next.settingsReportCategory);
       setKidCheckinMode(next.isKidQuickCheckin ? 'qr' : false);
+      setKidCheckinCardType(next.kidCheckinCardType);
       setKidCheckinToken(next.dynamicToken);
       setKidCheckinHasToken(next.hasDynamicToken);
       setVerifiedUser(null);
@@ -598,12 +620,14 @@ export default function App() {
           routineConfigLoaded={routineConfigLoaded}
           logs={routineLogs}
           morningCheckins={morningCheckins}
+          cardType={kidCheckinCardType}
           dynamicToken={kidCheckinToken}
           hasDynamicToken={kidCheckinHasToken}
           onBackHome={
             kidCheckinMode === 'test'
               ? () => {
                   setKidCheckinMode(false);
+                  setKidCheckinCardType('primary');
                   setKidCheckinToken(null);
                   setKidCheckinHasToken(false);
                 }
@@ -673,8 +697,9 @@ export default function App() {
               setRoutineHubTab(null);
               setActiveRoutineButton(btn);
             }}
-            onTestKidCheckin={() => {
+            onTestKidCheckin={(cardType) => {
               setRoutineHubTab(null);
+              setKidCheckinCardType(cardType);
               setKidCheckinToken(null);
               setKidCheckinHasToken(false);
               setKidCheckinMode('test');
@@ -694,6 +719,7 @@ export default function App() {
             onClose={() => setDynamicQrOpen(false)}
             onTestDynamicScan={(token) => {
               setDynamicQrOpen(false);
+              setKidCheckinCardType('primary');
               setKidCheckinToken(token);
               setKidCheckinHasToken(true);
               setKidCheckinMode('test');

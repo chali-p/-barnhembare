@@ -551,12 +551,22 @@ export async function exportA4PngFiles(params: {
   return canvases.length;
 }
 
+export type KidCheckinBadgeVariant = 'primary' | 'backup';
+
+export interface KidCheckinBadgeOptions {
+  variant?: KidCheckinBadgeVariant;
+}
+
 /**
- * Generate a standalone high-res PNG QR card for ?checkin=kid (for display or quick sharing).
+ * Generate a standalone high-res PNG QR card for ?checkin=kid or ?checkin=kid-backup.
  */
 export async function generateKidCheckinSingleQrPng(
-  checkinUrl: string
+  checkinUrl: string,
+  options?: KidCheckinBadgeOptions
 ): Promise<string> {
+  const isBackup = options?.variant === 'backup';
+  const accentColor = isBackup ? '#287863' : '#D65A69';
+
   const canvas = document.createElement('canvas');
   const W = 900;
   const H = 1120;
@@ -574,23 +584,37 @@ export async function generateKidCheckinSingleQrPng(
   drawRoundedRect(ctx, 28, 28, W - 56, H - 56, 36);
   ctx.fill();
   ctx.lineWidth = 4;
-  ctx.strokeStyle = '#D65A69';
+  ctx.strokeStyle = accentColor;
   drawRoundedRect(ctx, 28, 28, W - 56, H - 56, 36);
   ctx.stroke();
 
   ctx.save();
   drawRoundedRect(ctx, 28, 28, W - 56, H - 56, 36);
   ctx.clip();
-  ctx.fillStyle = '#D65A69';
+  ctx.fillStyle = accentColor;
   ctx.fillRect(28, 28, W - 56, 178);
   ctx.restore();
 
-  drawMiniBearPaw(ctx, W - 78, 76, 1.5, '#FFF9F2');
+  if (isBackup) {
+    drawMiniBearPaw(ctx, 82, 76, 1.5, '#FFF9F2');
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#E6F7F1';
+    ctx.font = '700 22px monospace';
+    ctx.fillText('BACKUP', W - 56, 74);
+  } else {
+    drawMiniBearPaw(ctx, W - 78, 76, 1.5, '#FFF9F2');
+  }
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#FFF9F2';
   ctx.font = '700 22px sans-serif';
-  ctx.fillText('BARNHEM · จุดเช็กอินกิจวัตรเด็ก', W / 2, 82);
+  ctx.fillText(
+    isBackup
+      ? 'BARNHEM · บัตรสำรองเช็กอินกิจวัตรเด็ก'
+      : 'BARNHEM · จุดเช็กอินกิจวัตรเด็ก',
+    W / 2,
+    82
+  );
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '700 38px sans-serif';
@@ -633,9 +657,9 @@ export async function generateKidCheckinSingleQrPng(
   ctx.arc(cx, cy, 34, 0, Math.PI * 2);
   ctx.fill();
   ctx.lineWidth = 3;
-  ctx.strokeStyle = '#D65A69';
+  ctx.strokeStyle = accentColor;
   ctx.stroke();
-  drawMiniBearPaw(ctx, cx, cy, 1.35, '#D65A69');
+  drawMiniBearPaw(ctx, cx, cy, 1.35, accentColor);
 
   ctx.fillStyle = '#4A2E20';
   ctx.font = '700 26px sans-serif';
@@ -661,11 +685,15 @@ export async function generateKidCheckinSingleQrPng(
 
 /**
  * Render an ISO A4 Portrait sheet (1654 x 2339 px) containing 4 identical Lanyard / Door Badges (2x2)
- * for Kid Quick Check-in (?checkin=kid), complete with punched hole guides and dashed cut lines.
+ * for Kid Quick Check-in (?checkin=kid or ?checkin=kid-backup), with punched hole guides and dashed cut lines.
  */
 export async function renderKidCheckinBadgeA4Canvas(
-  checkinUrl: string
+  checkinUrl: string,
+  options?: KidCheckinBadgeOptions
 ): Promise<HTMLCanvasElement> {
+  const isBackup = options?.variant === 'backup';
+  const accentColor = isBackup ? '#287863' : '#D65A69';
+
   const A4_W = 1654;
   const A4_H = 2339;
   const marginX = 68;
@@ -696,12 +724,14 @@ export async function renderKidCheckinBadgeA4Canvas(
   ctx.lineTo(A4_W - marginX, headerStripH);
   ctx.stroke();
 
-  drawMiniBearPaw(ctx, marginX + 18, 88, 1.35, '#D65A69');
+  drawMiniBearPaw(ctx, marginX + 18, 88, 1.35, accentColor);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#4A2E20';
   ctx.font = '700 30px sans-serif';
   ctx.fillText(
-    'ป้าย QR เช็กอินกิจวัตรเด็ก BARNHEM (บัตรห้อยคอ / ป้ายจุดเช็กอิน)',
+    isBackup
+      ? 'ป้าย QR เช็กอินกิจวัตรเด็ก BARNHEM (ชุดบัตรสำรอง · BACKUP)'
+      : 'ป้าย QR เช็กอินกิจวัตรเด็ก BARNHEM (บัตรห้อยคอ / ป้ายจุดเช็กอิน)',
     marginX + 52,
     98
   );
@@ -709,7 +739,11 @@ export async function renderKidCheckinBadgeA4Canvas(
   ctx.textAlign = 'right';
   ctx.fillStyle = '#388575';
   ctx.font = '700 22px sans-serif';
-  ctx.fillText('4 ใบ / แผ่น A4', A4_W - marginX, 96);
+  ctx.fillText(
+    isBackup ? 'BACKUP · 4 ใบ / แผ่น A4' : '4 ใบ / แผ่น A4',
+    A4_W - marginX,
+    96
+  );
 
   const gridTop = headerStripH + 26;
   const gridAvailW = A4_W - marginX * 2;
@@ -749,16 +783,16 @@ export async function renderKidCheckinBadgeA4Canvas(
     drawRoundedRect(ctx, x, y, cellW, cellH, 32);
     ctx.fill();
     ctx.lineWidth = 4;
-    ctx.strokeStyle = '#D65A69';
+    ctx.strokeStyle = accentColor;
     drawRoundedRect(ctx, x, y, cellW, cellH, 32);
     ctx.stroke();
 
-    // Rose header band
+    // Header band
     const bandH = 184;
     ctx.save();
     drawRoundedRect(ctx, x, y, cellW, cellH, 32);
     ctx.clip();
-    ctx.fillStyle = '#D65A69';
+    ctx.fillStyle = accentColor;
     ctx.fillRect(x, y, cellW, bandH);
     ctx.restore();
 
@@ -773,11 +807,25 @@ export async function renderKidCheckinBadgeA4Canvas(
     ctx.strokeStyle = '#EAD5C3';
     ctx.stroke();
 
+    // Small BACKUP label in top-right corner of backup badges
+    if (isBackup) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#E6F7F1';
+      ctx.font = '700 18px monospace';
+      ctx.fillText('BACKUP', x + cellW - 24, y + 42);
+    }
+
     // Header text
     ctx.textAlign = 'center';
     ctx.fillStyle = '#FFF9F2';
     ctx.font = '700 20px sans-serif';
-    ctx.fillText('BARNHEM · จุดเช็กอินกิจวัตรเด็ก', x + cellW / 2, y + 84);
+    ctx.fillText(
+      isBackup
+        ? 'BARNHEM · บัตรสำรองเช็กอินเด็ก'
+        : 'BARNHEM · จุดเช็กอินกิจวัตรเด็ก',
+      x + cellW / 2,
+      y + 84
+    );
 
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '700 34px sans-serif';
@@ -821,9 +869,9 @@ export async function renderKidCheckinBadgeA4Canvas(
     ctx.arc(cx, cy, 28, 0, Math.PI * 2);
     ctx.fill();
     ctx.lineWidth = 2.5;
-    ctx.strokeStyle = '#D65A69';
+    ctx.strokeStyle = accentColor;
     ctx.stroke();
-    drawMiniBearPaw(ctx, cx, cy, 1.15, '#D65A69');
+    drawMiniBearPaw(ctx, cx, cy, 1.15, accentColor);
 
     // Step guide
     const textY = qrY + qrSize + framePad + 44;
@@ -855,7 +903,9 @@ export async function renderKidCheckinBadgeA4Canvas(
   ctx.fillStyle = '#8C6D5D';
   ctx.font = '500 20px sans-serif';
   ctx.fillText(
-    'ขนาดกระดาษ A4 (210 × 297 มม.) · ตัดตามเส้นประและเจาะรูด้านบนเพื่อทำบัตรห้อยคอ 4 ใบต่อแผ่น',
+    isBackup
+      ? 'ขนาดกระดาษ A4 (210 × 297 มม.) · ชุดบัตรสำรอง BACKUP · เปิดใช้งานในหน้าตั้งค่าเมื่อต้องการสับเปลี่ยนบัตร'
+      : 'ขนาดกระดาษ A4 (210 × 297 มม.) · ตัดตามเส้นประและเจาะรูด้านบนเพื่อทำบัตรห้อยคอ 4 ใบต่อแผ่น',
     A4_W / 2,
     A4_H - 34
   );
@@ -864,9 +914,11 @@ export async function renderKidCheckinBadgeA4Canvas(
 }
 
 export async function exportKidCheckinBadgeA4Pdf(
-  checkinUrl: string
+  checkinUrl: string,
+  options?: KidCheckinBadgeOptions
 ): Promise<void> {
-  const canvas = await renderKidCheckinBadgeA4Canvas(checkinUrl);
+  const isBackup = options?.variant === 'backup';
+  const canvas = await renderKidCheckinBadgeA4Canvas(checkinUrl, options);
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -875,17 +927,25 @@ export async function exportKidCheckinBadgeA4Pdf(
   });
   const imgData = canvas.toDataURL('image/jpeg', 0.95);
   pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-  pdf.save('barnhem-kid-checkin-qr-badges-4up-a4.pdf');
+  pdf.save(
+    isBackup
+      ? 'barnhem-kid-checkin-backup-badges-4up-a4.pdf'
+      : 'barnhem-kid-checkin-qr-badges-4up-a4.pdf'
+  );
 }
 
 export async function exportKidCheckinBadgeA4Png(
-  checkinUrl: string
+  checkinUrl: string,
+  options?: KidCheckinBadgeOptions
 ): Promise<void> {
-  const canvas = await renderKidCheckinBadgeA4Canvas(checkinUrl);
+  const isBackup = options?.variant === 'backup';
+  const canvas = await renderKidCheckinBadgeA4Canvas(checkinUrl, options);
   const pngUrl = canvas.toDataURL('image/png');
   const link = document.createElement('a');
   link.href = pngUrl;
-  link.download = 'barnhem-kid-checkin-qr-badges-4up-a4.png';
+  link.download = isBackup
+    ? 'barnhem-kid-checkin-backup-badges-4up-a4.png'
+    : 'barnhem-kid-checkin-qr-badges-4up-a4.png';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

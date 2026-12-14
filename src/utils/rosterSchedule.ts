@@ -19,6 +19,8 @@ export interface DailyRoster {
   driverMorning: CoreStaffKey[];
   driverEvening: CoreStaffKey[];
   absentStaffKey?: CoreStaffKey | null;
+  absentStaffKeys?: CoreStaffKey[];
+  substitutionNote?: string;
   swapSummary?: string;
   shiftTimes: {
     A: string;
@@ -148,10 +150,10 @@ export const SUBSTITUTION_ROSTERS: Record<
       driverEvening: ['kik'],
     },
     2: {
-      shiftA: ['kook'],
-      shiftD: ['ked', 'kik'],
+      shiftA: ['kik'],
+      shiftD: ['ked', 'kook'],
       off: ['ake'],
-      nightWatch: 'ked',
+      nightWatch: 'kik',
       driverMorning: [],
       driverEvening: ['kook', 'kik'],
     },
@@ -167,9 +169,9 @@ export const SUBSTITUTION_ROSTERS: Record<
       shiftA: ['kik'],
       shiftD: ['kook'],
       off: ['ked', 'ake'],
-      nightWatch: 'kik',
-      driverMorning: ['kook'],
-      driverEvening: [],
+      nightWatch: 'kook',
+      driverMorning: ['kik'],
+      driverEvening: ['kook'],
     },
     5: {
       shiftA: ['kook'],
@@ -183,17 +185,17 @@ export const SUBSTITUTION_ROSTERS: Record<
       shiftB: ['kik'],
       shiftD: ['ked'],
       off: ['kook', 'ake'],
-      nightWatch: 'ked',
+      nightWatch: 'kik',
       driverMorning: ['kik'],
       driverEvening: ['kik'],
     },
   },
 
-  // 2. กรณี "พี่เกด" ลาหยุด
+  // 2. กรณี "พี่เกด" ลาหยุด (พี่กิ๊กแทนกะเช้าวันอาทิตย์/พุธ และเวรไนท์วอช)
   ked: {
     4: {
       shiftA: ['kik'],
-      shiftD: ['ake', 'kik'],
+      shiftD: ['ake', 'kook'],
       off: ['ked'],
       nightWatch: 'kook',
       driverMorning: ['kik'],
@@ -217,7 +219,7 @@ export const SUBSTITUTION_ROSTERS: Record<
     },
     3: {
       shiftA: ['kik'],
-      shiftD: ['ake', 'kik'],
+      shiftD: ['ake', 'kook'],
       off: ['ked'],
       nightWatch: 'kik',
       driverMorning: [],
@@ -243,13 +245,13 @@ export const SUBSTITUTION_ROSTERS: Record<
       shiftB: ['kik'],
       shiftD: ['kook'],
       off: ['ake', 'ked'],
-      nightWatch: 'kook',
+      nightWatch: 'kik',
       driverMorning: ['kik'],
       driverEvening: ['kook'],
     },
   },
 
-  // 3. กรณี "พี่กุ๊ก" ลาหยุด
+  // 3. กรณี "พี่กุ๊ก" ลาหยุด (พี่กิ๊กแทนกะเช้าวันจันทร์/ศุกร์ และเวรไนท์วอช)
   kook: {
     6: {
       shiftB: ['ake'],
@@ -263,7 +265,7 @@ export const SUBSTITUTION_ROSTERS: Record<
       shiftA: ['kik'],
       shiftD: ['ake', 'ked'],
       off: ['kook'],
-      nightWatch: 'ake',
+      nightWatch: 'kik',
       driverMorning: ['kik'],
       driverEvening: [],
     },
@@ -294,7 +296,7 @@ export const SUBSTITUTION_ROSTERS: Record<
     5: {
       shiftA: ['kik'],
       shiftD: ['ake', 'ked'],
-      off: ['ked', 'kook'],
+      off: ['kook'],
       nightWatch: 'kik',
       driverMorning: ['kik'],
       driverEvening: [],
@@ -523,18 +525,25 @@ export interface SmartShiftLockInfo {
   absentNickname: string;
   shiftLabel: string;
   leaveStatus: StaffLeaveRecord['status'];
+  lockReasonType?: 'morning_sub' | 'night_watch' | 'thursday_d';
+  customMessage?: string;
 }
 
 /**
  * Smart Shift-Lock:
- * If another staff member has an Orange (submitted) or Green (approved) leave on `dateStr`,
- * check the 4 substitution tables to see if `myStaffKey` is assigned to morning Shift A or Shift B.
- * If yes, lock `dateStr` on `myStaffKey`'s calendar to prevent leaving the morning shift unstaffed.
+ * 1. พี่เลี้ยงทั้ง 4 คนไม่สามารถลาเช้าชนกันได้:
+ *    - หากมีผู้ขอลาในวันใด (รออนุมัติหรืออนุมัติแล้ว) ระบบจะล็อกวันของคนที่อยู่กะเช้า (กะ A / กะ B) ในวันนั้นทันที
+ *    - พี่กิ๊ก (kik) เป็นคนเดียวที่แทนกะเช้าของ พี่เอก พี่เกด พี่กุ๊ก รวมถึงไนท์วอช จึงถูกล็อกวันเมื่อมีคนลากะเช้า
+ *    - พี่กุ๊ก (kook) แทนพี่กิ๊กได้เฉพาะวันพฤหัส (1 วัน) กรณีพี่กิ๊กขอลาตรงกับวันพฤหัส และพี่เอกถูกล็อกวันพฤหัสด้วยเพราะเหลือประจำกะ D เพียงคนเดียว
+ * 2. คนที่มีเวรไนท์วอช (ต้องเข้ากะเช้าวันถัดไป) จะไม่สามารถลาในวันที่มีเวรไนท์วอชได้:
+ *    - จะลาได้ก็ต่อเมื่อแจ้งลาตรงวันกะเช้าของตัวเอง (หรือเลือกวันกะเช้าวันถัดไปร่วมด้วยกรณีลาหยุดยาว)
+ *    - ส่วนคนที่ไม่มีเวรไนท์วอชและไม่ได้อยู่กะเช้า (เช่น พี่เกดวันจันทร์) สามารถลาไปหาหมอ/ลาฉุกเฉินได้โดยไม่ต้องมีคนแทน
  */
 export function getSmartShiftLockForDate(params: {
   dateStr: string;
   myStaffKey: CoreStaffKey | null;
   allLeaves: StaffLeaveRecord[];
+  selectedDates?: string[];
 }): SmartShiftLockInfo | null {
   if (!params.myStaffKey) return null;
   const dayOfWeek = parseDateLocal(params.dateStr).getDay();
@@ -548,11 +557,28 @@ export function getSmartShiftLockForDate(params: {
       isDateInLeaveRange(params.dateStr, lv)
   );
 
+  const otherAbsentKeys: CoreStaffKey[] = [];
   for (const lv of activeOthers) {
     const absentKey = resolveLeaveStaffKey(lv);
     if (!absentKey || absentKey === params.myStaffKey) continue;
+    if (!otherAbsentKeys.includes(absentKey)) {
+      otherAbsentKeys.push(absentKey);
+    }
     const subDay = SUBSTITUTION_ROSTERS[absentKey]?.[dayOfWeek];
     if (!subDay) continue;
+
+    if (absentKey === 'kik' && params.myStaffKey === 'ake' && dayOfWeek === 4) {
+      return {
+        locked: true,
+        absentStaffKey: absentKey,
+        absentNickname: getStaffDisplayName(absentKey),
+        shiftLabel: 'กะ D (15:00-23:00)',
+        leaveStatus: lv.status,
+        lockReasonType: 'thursday_d',
+        customMessage:
+          'ช่วงพี่กิ๊กขอลาหยุด วันพฤหัสบดีพี่เกดหยุดประจำสัปดาห์และพี่กุ๊กต้องเข้าเช้าวันพฤหัส+ไนท์วอชแทนพี่กิ๊ก จึงเหลือพี่เอกประจำกะ D เพียงคนเดียวค่ะ',
+      };
+    }
 
     if (subDay.shiftA?.includes(params.myStaffKey)) {
       return {
@@ -561,6 +587,12 @@ export function getSmartShiftLockForDate(params: {
         absentNickname: getStaffDisplayName(absentKey),
         shiftLabel: 'กะ A (05:30-13:30)',
         leaveStatus: lv.status,
+        lockReasonType: 'morning_sub',
+        customMessage: `⚠️ ไม่สามารถลาเช้าชนกันได้: ${getStaffDisplayName(
+          absentKey
+        )} ได้ขอลาหยุดวันที่ ${
+          params.dateStr
+        } แล้ว โดยตารางกำหนดให้คุณอยู่ กะ A (05:30-13:30) ค่ะ`,
       };
     }
     if (subDay.shiftB?.includes(params.myStaffKey)) {
@@ -570,9 +602,64 @@ export function getSmartShiftLockForDate(params: {
         absentNickname: getStaffDisplayName(absentKey),
         shiftLabel: 'กะ B (07:00-15:00)',
         leaveStatus: lv.status,
+        lockReasonType: 'morning_sub',
+        customMessage: `⚠️ ไม่สามารถลาเช้าชนกันได้: ${getStaffDisplayName(
+          absentKey
+        )} ได้ขอลาหยุดวันที่ ${
+          params.dateStr
+        } แล้ว โดยตารางกำหนดให้คุณอยู่ กะ B (07:00-15:00) ค่ะ`,
       };
     }
   }
+
+  // ตรวจสอบเวรไนท์วอช: คนที่มีเวรไนท์วอชคืนนี้ (ต้องเข้ากะเช้าวันถัดไป) ไม่สามารถลาเฉพาะวันที่มีเวรได้
+  const effectiveRoster = computeRosterForDate({
+    dateStr: params.dateStr,
+    rosterMode: { schoolMode: 'normal', weekendSchool: false },
+    absentStaffKeys: otherAbsentKeys,
+  });
+  const isMorningToday =
+    effectiveRoster.shiftA.includes(params.myStaffKey) ||
+    effectiveRoster.shiftB.includes(params.myStaffKey);
+  const isWeeklyOff = Boolean(
+    NORMAL_WEEKLY_ROSTER[dayOfWeek]?.off?.includes(params.myStaffKey)
+  );
+
+  if (
+    !isMorningToday &&
+    !isWeeklyOff &&
+    effectiveRoster.nightWatch === params.myStaffKey
+  ) {
+    const nextDateObj = parseDateLocal(params.dateStr);
+    nextDateObj.setDate(nextDateObj.getDate() + 1);
+    const nextDateStr = formatDateStrLocal(nextDateObj);
+    const nextDayNameTh = THAI_DAY_NAMES[nextDateObj.getDay()] || '';
+
+    const isCoveringMorningNextDay =
+      Boolean(params.selectedDates?.includes(nextDateStr)) ||
+      params.allLeaves.some(
+        (lv) =>
+          (lv.status === 'submitted' || lv.status === 'approved') &&
+          !isAutoLateDeductionLeave(lv) &&
+          lv.requestType !== 'swap' &&
+          lv.leaveType !== 'swap' &&
+          resolveLeaveStaffKey(lv) === params.myStaffKey &&
+          isDateInLeaveRange(nextDateStr, lv)
+      );
+
+    if (!isCoveringMorningNextDay) {
+      return {
+        locked: true,
+        absentStaffKey: params.myStaffKey,
+        absentNickname: getStaffDisplayName(params.myStaffKey),
+        shiftLabel: 'เวรไนท์วอช (เข้าเช้าวันถัดไป)',
+        leaveStatus: 'approved',
+        lockReasonType: 'night_watch',
+        customMessage: `🌙 วันที่ ${params.dateStr} คุณมีเวรไนท์วอช (ต้องเข้ากะเช้าวัน${nextDayNameTh}ที่ ${nextDateStr}) ไม่สามารถลาได้ค่ะ แจ้งลาได้เฉพาะตรงวันกะเช้าของตัวเอง (หรือเลือกวัน${nextDayNameTh}ที่ ${nextDateStr} ด้วยหากต้องการลาหยุดยาว)`,
+      };
+    }
+  }
+
   return null;
 }
 
@@ -694,10 +781,135 @@ function swapKeysInArray(
   return arr.map((item) => (item === a ? b : item === b ? a : item));
 }
 
+// กรณีพิเศษเมื่อ "พี่กิ๊ก" (kik) และ "พี่เอก" (ake) ลาหยุดตรงกัน:
+// - วันอังคาร (2): พี่กุ๊กเข้ากะเช้า (กะ A) แทนพี่เอกได้ 1 วัน, พี่เกดอยู่กะ D + ไนท์วอช
+// - วันพุธ (3): พี่กุ๊กเข้าเวรไนท์วอชแทนพี่กิ๊กตามปกติ
+// - วันพฤหัสบดี (4): พี่กุ๊กเข้ากะเช้าวันพฤหัส + ไนท์วอชในเวรพี่กิ๊ก
+const DOUBLE_ABSENCE_KIK_AKE: Record<number, RawDaySchedule> = {
+  0: {
+    shiftB: ['ked'],
+    shiftD: ['kook'],
+    off: ['ake', 'kik'],
+    nightWatch: 'kook',
+    driverMorning: [],
+    driverEvening: ['kook'],
+  },
+  1: {
+    shiftA: ['kook'],
+    shiftD: ['ked'],
+    off: ['kik', 'ake'],
+    nightWatch: 'ked',
+    driverMorning: ['kook'],
+    driverEvening: [],
+  },
+  2: {
+    shiftA: ['kook'],
+    shiftD: ['ked'],
+    off: ['kik', 'ake'],
+    nightWatch: 'ked',
+    driverMorning: [],
+    driverEvening: ['kook'],
+  },
+  3: {
+    shiftA: ['ked'],
+    shiftD: ['kook'],
+    off: ['kik', 'ake'],
+    nightWatch: 'kook',
+    driverMorning: [],
+    driverEvening: ['kook'],
+  },
+  4: {
+    shiftA: ['kook'],
+    shiftD: [],
+    off: ['ked', 'kik', 'ake'],
+    nightWatch: 'kook',
+    driverMorning: ['kook'],
+    driverEvening: ['kook'],
+  },
+  5: {
+    shiftA: ['kook'],
+    shiftD: ['ked'],
+    off: ['kik', 'ake'],
+    nightWatch: 'kook',
+    driverMorning: ['kook'],
+    driverEvening: [],
+  },
+  6: {
+    shiftB: ['ked'],
+    shiftD: [],
+    off: ['kook', 'kik', 'ake'],
+    nightWatch: 'ked',
+    driverMorning: [],
+    driverEvening: [],
+  },
+};
+
+function buildMultiAbsenceSchedule(
+  dayOfWeek: number,
+  absentKeys: CoreStaffKey[]
+): { raw: RawDaySchedule; note?: string } {
+  const absentSet = new Set<CoreStaffKey>(absentKeys);
+  if (absentSet.has('kik') && absentSet.has('ake') && absentSet.size === 2) {
+    const note =
+      dayOfWeek === 2
+        ? 'พี่กิ๊กลาหยุด · พี่กุ๊กเข้ากะเช้าวันอังคารแทนพี่เอก (1 วัน)'
+        : dayOfWeek === 3
+        ? 'พี่กิ๊กลาหยุด · พี่กุ๊กเข้าเวรไนท์วอชในเวรพี่กิ๊ก'
+        : dayOfWeek === 4
+        ? 'พี่กิ๊กลาหยุด · พี่กุ๊กเข้าเช้าวันพฤหัสและไนท์วอชในเวรพี่กิ๊ก'
+        : undefined;
+    return { raw: DOUBLE_ABSENCE_KIK_AKE[dayOfWeek], note };
+  }
+
+  const base = NORMAL_WEEKLY_ROSTER[dayOfWeek];
+  const baseOff = new Set<CoreStaffKey>(base.off ?? []);
+  const allOff = Array.from(new Set<CoreStaffKey>([...baseOff, ...absentKeys]));
+  // พี่กิ๊ก (kik) เป็นคนเดียวที่สามารถแทนกะเช้าและไนท์วอชของทุกคนได้
+  const available: CoreStaffKey[] = (
+    ['kik', 'ake', 'ked', 'kook'] as CoreStaffKey[]
+  ).filter((k) => !absentSet.has(k) && !baseOff.has(k));
+
+  const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+  const origMorning = (isWeekend ? base.shiftB : base.shiftA) ?? [];
+  const keptMorning = origMorning.filter((k) => !absentSet.has(k));
+  const morningReplaced = keptMorning.length === 0;
+  const morningStaff: CoreStaffKey[] =
+    keptMorning.length > 0
+      ? keptMorning
+      : available.length > 0
+      ? [available[0]]
+      : !absentSet.has('kik')
+      ? ['kik']
+      : [];
+  const morningSet = new Set(morningStaff);
+  const afternoonStaff = available.filter((k) => !morningSet.has(k));
+
+  const nightWatch: CoreStaffKey =
+    morningReplaced && morningStaff[0] === 'kik'
+      ? 'kik'
+      : !absentSet.has(base.nightWatch)
+      ? base.nightWatch
+      : !absentSet.has('kik')
+      ? 'kik'
+      : afternoonStaff[0] || morningStaff[0] || available[0] || base.nightWatch;
+
+  return {
+    raw: {
+      ...(isWeekend ? { shiftB: morningStaff } : { shiftA: morningStaff }),
+      shiftD: afternoonStaff,
+      off: allOff.filter((k) => !morningSet.has(k)),
+      nightWatch,
+      driverMorning: (base.driverMorning ?? []).filter((k) => !absentSet.has(k)),
+      driverEvening: (base.driverEvening ?? []).filter((k) => !absentSet.has(k)),
+    },
+  };
+}
+
 export function computeRosterForDate(params: {
   dateStr: string;
   rosterMode: Pick<RosterModeConfig, 'schoolMode' | 'weekendSchool'>;
   absentStaffKey?: CoreStaffKey | null;
+  absentStaffKeys?: CoreStaffKey[];
   approvedLeaves?: StaffLeaveRecord[];
 }): DailyRoster {
   const dateObj = parseDateLocal(params.dateStr);
@@ -705,18 +917,28 @@ export function computeRosterForDate(params: {
   const dayNameTh = THAI_DAY_NAMES[dayOfWeek] || '';
   const shiftTimes = getShiftTimesForDate(dayOfWeek, params.rosterMode);
 
-  let effectiveAbsent: CoreStaffKey | null = params.absentStaffKey ?? null;
+  const absentList: CoreStaffKey[] = [];
+  const pushAbsent = (k: CoreStaffKey | null | undefined) => {
+    if (k && !absentList.includes(k)) absentList.push(k);
+  };
+
+  if (params.absentStaffKeys && params.absentStaffKeys.length > 0) {
+    params.absentStaffKeys.forEach(pushAbsent);
+  } else if (params.absentStaffKey) {
+    pushAbsent(params.absentStaffKey);
+  }
+
   let approvedSwap: { a: CoreStaffKey; b: CoreStaffKey } | null = null;
 
-  if (!effectiveAbsent && params.approvedLeaves) {
+  if (absentList.length === 0 && params.approvedLeaves) {
     const activeToday = params.approvedLeaves.filter(
       (lv) => lv.status === 'approved' && isDateInLeaveRange(params.dateStr, lv)
     );
-    const leaveEntry = activeToday.find(
+    const leaveEntries = activeToday.filter(
       (lv) => lv.requestType !== 'swap' && lv.leaveType !== 'swap'
     );
-    if (leaveEntry) {
-      effectiveAbsent = resolveLeaveStaffKey(leaveEntry);
+    for (const lv of leaveEntries) {
+      pushAbsent(resolveLeaveStaffKey(lv));
     }
     const swapEntry = activeToday.find(
       (lv) => lv.requestType === 'swap' || lv.leaveType === 'swap'
@@ -730,9 +952,30 @@ export function computeRosterForDate(params: {
     }
   }
 
-  const raw: RawDaySchedule = effectiveAbsent
-    ? SUBSTITUTION_ROSTERS[effectiveAbsent][dayOfWeek]
-    : NORMAL_WEEKLY_ROSTER[dayOfWeek];
+  const effectiveAbsent: CoreStaffKey | null = absentList[0] ?? null;
+
+  let raw: RawDaySchedule;
+  let substitutionNote: string | undefined;
+  if (absentList.length >= 2) {
+    const multi = buildMultiAbsenceSchedule(dayOfWeek, absentList);
+    raw = multi.raw;
+    substitutionNote = multi.note;
+  } else if (effectiveAbsent) {
+    raw = SUBSTITUTION_ROSTERS[effectiveAbsent][dayOfWeek];
+    const normalDay = NORMAL_WEEKLY_ROSTER[dayOfWeek];
+    const sameMorning =
+      JSON.stringify(raw.shiftA ?? []) === JSON.stringify(normalDay.shiftA ?? []) &&
+      JSON.stringify(raw.shiftB ?? []) === JSON.stringify(normalDay.shiftB ?? []);
+    const sameNightWatch = raw.nightWatch === normalDay.nightWatch;
+    const isOff = Boolean(normalDay.off?.includes(effectiveAbsent));
+    if (!isOff && sameMorning && sameNightWatch) {
+      substitutionNote = `${getStaffDisplayName(
+        effectiveAbsent
+      )} ไม่มีเวรไนท์วอชและไม่ได้อยู่กะเช้าวันนี้ สามารถลาได้โดยไม่ต้องมีคนแทนกะเช้า/ไนท์วอชค่ะ`;
+    }
+  } else {
+    raw = NORMAL_WEEKLY_ROSTER[dayOfWeek];
+  }
 
   let shiftA = [...(raw.shiftA ?? [])];
   let shiftB = [...(raw.shiftB ?? [])];
@@ -769,6 +1012,8 @@ export function computeRosterForDate(params: {
     driverMorning,
     driverEvening,
     absentStaffKey: effectiveAbsent,
+    absentStaffKeys: absentList,
+    substitutionNote,
     swapSummary,
     shiftTimes,
   };
@@ -810,9 +1055,16 @@ export function getPersonalDutyForDate(
   else if (normalRoster.shiftC.includes(staffKey)) normalShiftCode = 'C';
   else if (normalRoster.shiftD.includes(staffKey)) normalShiftCode = 'D';
 
+  const absentKeys =
+    roster.absentStaffKeys && roster.absentStaffKeys.length > 0
+      ? roster.absentStaffKeys
+      : roster.absentStaffKey
+      ? [roster.absentStaffKey]
+      : [];
+
   const isSubstituting =
-    Boolean(roster.absentStaffKey) &&
-    roster.absentStaffKey !== staffKey &&
+    absentKeys.length > 0 &&
+    !absentKeys.includes(staffKey) &&
     shiftCode !== normalShiftCode &&
     shiftCode !== 'OFF';
 
@@ -821,12 +1073,10 @@ export function getPersonalDutyForDate(
     shiftLabel = 'ขับรถรับ-ส่ง / เวรประจำวัน';
   }
 
-  const absentName = roster.absentStaffKey
-    ? getStaffDisplayName(roster.absentStaffKey)
-    : '';
+  const absentName = absentKeys.map(getStaffDisplayName).join(', ');
 
   let headline = `วันนี้คุณอยู่ ${shiftLabel}`;
-  if (roster.absentStaffKey === staffKey) {
+  if (absentKeys.includes(staffKey)) {
     headline = `วันนี้คุณลาหยุด (ระบบคำนวณผู้แทนกะอัตโนมัติแล้ว)`;
   } else if (isSubstituting) {
     headline = `วันนี้คุณเข้าแทน${shiftLabel} แทน${absentName}`;
