@@ -26,6 +26,7 @@ export const ROUTINE_MODE_LABELS: Record<RoutineMode, string> = {
   school: 'โหมดไปโรงเรียน',
   holiday: 'โหมดวันหยุด',
   weekend: 'โหมดวันหยุดสุดสัปดาห์',
+  wakeup: 'โหมดเช็คอินตื่นนอน',
 };
 
 export const ROUTINE_VERIFICATION_LABELS: Record<RoutineVerificationMethod, string> = {
@@ -73,7 +74,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: LITTLE_WITH_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
-    verificationMethod: 'nanny_unlock_persistent',
+    verificationMethod: 'instant_tap',
     anonymousCode: '4821',
     penaltyType: 'clean_kitchen',
     finePerMinute: 0,
@@ -95,7 +96,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: LITTLE_WITH_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
-    verificationMethod: 'nanny_unlock_persistent',
+    verificationMethod: 'instant_tap',
     anonymousCode: '5190',
     penaltyType: 'fine',
     finePerMinute: 5,
@@ -117,7 +118,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: BIG_ALL_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
-    verificationMethod: 'nanny_unlock_persistent',
+    verificationMethod: 'instant_tap',
     anonymousCode: '7342',
     penaltyType: 'fine',
     finePerMinute: 5,
@@ -139,7 +140,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: MOBILE_WITH_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '6018',
     penaltyType: 'deduct_free_day',
     finePerMinute: 0,
@@ -161,7 +162,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: BIG_AND_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '3914',
     penaltyType: 'clean_kitchen',
     finePerMinute: 0,
@@ -205,7 +206,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: MOBILE_WITH_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '8420',
     penaltyType: 'deduct_free_day',
     finePerMinute: 0,
@@ -227,7 +228,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: ALL_NON_SUEA_PINS,
     selectionMode: 'custom_selectable',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '9104',
     penaltyType: 'deduct_free_day',
     finePerMinute: 0,
@@ -236,10 +237,10 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     sortOrder: 8,
   },
 
-  // === 2. โหมดวันหยุด (3 ปุ่ม) ===
+  // === 2. โหมดเช็คอินตื่นนอน (แยกเฉพาะโหมดตื่นนอน) ===
   {
     id: 'holiday_sunday_wakeup',
-    mode: 'holiday',
+    mode: 'wakeup',
     period: 'เช้า (วันอาทิตย์)',
     emoji: '⏰',
     title: 'เช็คอินตื่นนอน',
@@ -252,7 +253,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: ALL_NON_SUEA_PINS,
     selectionMode: 'custom_selectable',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '1753',
     penaltyType: 'fine',
     finePerMinute: 5,
@@ -260,6 +261,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     enabled: true,
     sortOrder: 9,
   },
+
+  // === 3. โหมดวันหยุด (2 ปุ่ม) ===
   {
     id: 'holiday_phone_extend',
     mode: 'holiday',
@@ -274,7 +277,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: MOBILE_WITH_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '6532',
     penaltyType: 'deduct_free_day',
     finePerMinute: 0,
@@ -296,7 +299,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: BIG_AND_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '4498',
     penaltyType: 'deduct_free_day',
     finePerMinute: 0,
@@ -320,7 +323,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: ALL_NON_SUEA_PINS,
     selectionMode: 'custom_selectable',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '3091',
     penaltyType: 'clean_kitchen',
     finePerMinute: 0,
@@ -342,7 +345,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: BIG_AND_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '7741',
     penaltyType: 'deduct_free_day',
     finePerMinute: 0,
@@ -367,7 +370,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: [SUEA_PIN],
     selectionMode: 'fixed_list',
     isSueaOnly: true,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '1092',
     penaltyType: 'fine',
     finePerMinute: 5,
@@ -390,7 +393,7 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     memberPins: [SUEA_PIN],
     selectionMode: 'fixed_list',
     isSueaOnly: true,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: '8812',
     penaltyType: 'deduct_free_day',
     finePerMinute: 0,
@@ -405,6 +408,7 @@ export const DEFAULT_ROUTINE_CONFIG: RoutineSystemConfig = {
   buttons: DEFAULT_ROUTINE_BUTTONS,
   lastAutoCleanupCycleKey: '',
   lastFridaySummaryCycleKey: '',
+  instantTapDefaultApplied: true,
 };
 
 export function parseHHMMToMinutes(hhmm: string): number {
@@ -647,6 +651,43 @@ export function buildWeeklySummaryItems(
       details: lateNotes.length > 0 ? lateNotes.join(' · ') : 'ไม่มีรายการสาย/บทลงโทษ',
     };
   });
+}
+
+export const KID_EMOJIS: Record<string, string> = {
+  '1012': '🐯', // เสือ
+  '9090': '🎀', // โบว์
+  '3674': '🦌', // กวาง
+  '8042': '💵', // แบงค์
+  '2111': '🌿', // ใบเตย
+  '2424': '😊', // ยิ้ม
+  '2279': '🌤️', // ฟ้า
+  '2703': '🍉', // แตงโม
+  '2855': '⚡', // แน็ก
+  '0311': '🎵', // ฟา
+  '1000': '🐻', // เก้า
+  '2000': '🏀', // บาส
+  '3000': '🦁', // ลีโอ
+  '4000': '💎', // เพชร
+  '5000': '💚', // หยก
+  เสือ: '🐯',
+  โบว์: '🎀',
+  กวาง: '🦌',
+  แบงค์: '💵',
+  ใบเตย: '🌿',
+  ยิ้ม: '😊',
+  ฟ้า: '🌤️',
+  แตงโม: '🍉',
+  แน็ก: '⚡',
+  ฟา: '🎵',
+  เก้า: '🐻',
+  บาส: '🏀',
+  ลีโอ: '🦁',
+  เพชร: '💎',
+  หยก: '💚',
+};
+
+export function getKidEmoji(pinOrName: string): string {
+  return KID_EMOJIS[pinOrName] || '🐾';
 }
 
 export function getKidNameByPin(pin: string): string {

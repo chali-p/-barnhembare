@@ -12,7 +12,7 @@ import {
 } from '../types';
 import { DEFAULT_ROUTINE_CONFIG } from '../utils/routineEngine';
 import { isSundayWakeupWindowOpen } from '../utils/imageCompress';
-import { BearAvatar, BearPawIcon } from './BearIcons';
+import { BearAvatar } from './BearIcons';
 import { RoutineBellyDock } from './RoutineBellyDock';
 
 interface HomeViewProps {
@@ -262,12 +262,6 @@ export function HomeView({
           </div>
         </section>
       </div>
-
-      {/* Subtle footer helper */}
-      <footer className="mt-6 flex items-center justify-center gap-2 text-xs text-[#7C5C4C]">
-        <BearPawIcon className="w-3.5 h-3.5 text-[#A6744E]" />
-        <span>แตะเมนูบนภาพเพื่อกรอกรหัส PIN 4 หลัก</span>
-      </footer>
     </main>
   );
 }

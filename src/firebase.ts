@@ -43,6 +43,7 @@ import {
   RoutineUnlockRecord,
   RoutineVerificationMethod,
   RoutineWeeklySummaryRecord,
+  SecretPromptVaultRecord,
   StaffAttendanceRecord,
   StaffLeaveRecord,
   StaffLeaveType,
@@ -50,6 +51,7 @@ import {
   SystemConfig,
   SystemThemeAssets,
   UserRole,
+  VaultBlock,
   WeatherMood,
   WeatherPinConfig,
   formatKidDisplayName,
@@ -759,7 +761,7 @@ export async function fetchThalangOpenMeteoWeather(): Promise<{
       weather = 'rain';
     } else if (temp <= 24) {
       weather = 'cold';
-    } else if (code <= 1 && temp >= 31) {
+    } else if ((code <= 1 && temp >= 31) || (code <= 2 && temp >= 32)) {
       weather = 'hot';
     } else {
       weather = 'clear';
@@ -2568,21 +2570,32 @@ function normalizeRoutineConfig(
   raw?: Partial<RoutineSystemConfig> | null
 ): RoutineSystemConfig {
   if (!raw) return DEFAULT_ROUTINE_CONFIG;
+  const instantTapDefaultApplied = Boolean(raw.instantTapDefaultApplied);
   const activeMode: RoutineMode =
-    raw.activeMode === 'holiday' || raw.activeMode === 'weekend'
+    raw.activeMode === 'holiday' ||
+    raw.activeMode === 'weekend' ||
+    raw.activeMode === 'wakeup'
       ? raw.activeMode
       : 'school';
   const buttons: RoutineButtonConfig[] =
     Array.isArray(raw.buttons) && raw.buttons.length > 0
-      ? raw.buttons.map((b, idx) => ({
-          id: String(b.id || `btn_${idx + 1}`),
-          mode:
+      ? raw.buttons.map((b, idx) => {
+          const btnId = String(b.id || `btn_${idx + 1}`);
+          const rawMode =
             b.mode === 'holiday' ||
             b.mode === 'weekend' ||
+            b.mode === 'wakeup' ||
             b.mode === 'suea_special'
               ? b.mode
-              : 'school',
-          period: String(b.period || 'เช้า'),
+              : 'school';
+          const resolvedMode: RoutineButtonConfig['mode'] =
+            btnId === 'holiday_sunday_wakeup' && rawMode === 'holiday'
+              ? 'wakeup'
+              : rawMode;
+          return {
+            id: btnId,
+            mode: resolvedMode,
+            period: String(b.period || 'เช้า'),
           emoji: String(b.emoji || '🐾'),
           title: String(b.title || 'ปุ่มคำสั่ง'),
           ruleStart: String(b.ruleStart || '08:00'),
@@ -2597,14 +2610,17 @@ function normalizeRoutineConfig(
               ? 'custom_selectable'
               : 'fixed_list',
           isSueaOnly: Boolean(b.isSueaOnly),
-          verificationMethod: b.verificationMethod || 'name_then_pin',
+          verificationMethod: instantTapDefaultApplied
+            ? b.verificationMethod || 'instant_tap'
+            : 'instant_tap',
           anonymousCode: b.anonymousCode ? String(b.anonymousCode) : '1234',
           penaltyType: b.penaltyType || 'fine',
           finePerMinute: Number(b.finePerMinute) || 0,
           maxFineBaht: Number(b.maxFineBaht) || 0,
           enabled: b.enabled !== undefined ? Boolean(b.enabled) : true,
           sortOrder: Number(b.sortOrder) || idx + 1,
-        }))
+          };
+        })
       : DEFAULT_ROUTINE_BUTTONS;
 
   return {
@@ -2612,6 +2628,7 @@ function normalizeRoutineConfig(
     buttons,
     lastAutoCleanupCycleKey: raw.lastAutoCleanupCycleKey || '',
     lastFridaySummaryCycleKey: raw.lastFridaySummaryCycleKey || '',
+    instantTapDefaultApplied,
     updatedByPin: raw.updatedByPin,
     updatedAt: raw.updatedAt,
   };
@@ -2668,11 +2685,42 @@ export async function saveRoutineConfig(
       buttons: sanitizedButtons,
       lastAutoCleanupCycleKey: (config.lastAutoCleanupCycleKey || '').slice(0, 20),
       lastFridaySummaryCycleKey: (config.lastFridaySummaryCycleKey || '').slice(0, 20),
+      instantTapDefaultApplied:
+        config.instantTapDefaultApplied !== undefined
+          ? Boolean(config.instantTapDefaultApplied)
+          : true,
       updatedByPin: staffPin,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function switchRoutineModeInstant(
+  nextMode: RoutineMode,
+  currentConfig: RoutineSystemConfig
+): Promise<void> {
+  const path = 'system_settings/routine_config';
+  try {
+    const docRef = doc(db, 'system_settings', 'routine_config');
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      await updateDoc(docRef, {
+        activeMode: nextMode,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await saveRoutineConfig(
+        {
+          ...currentConfig,
+          activeMode: nextMode,
+        },
+        'quick_mode'
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -3023,4 +3071,132 @@ export async function runRoutineLifecycleCheck(params: {
   return { summarySavedWeek, cleanedCount };
 }
 
+// --- Hidden Prompt Vault (secret_prompt_vault) ---
+const SECRET_VAULT_SCOPE = 'barnh_secret_92' as const;
 
+function sanitizeVaultBlocks(blocks: VaultBlock[]): VaultBlock[] {
+  const cleaned = blocks.slice(0, 40).map((b, idx) => ({
+    id: (b.id || `blk_${idx}_${Date.now()}`).trim().slice(0, 64),
+    type: b.type === 'code' ? ('code' as const) : ('prompt' as const),
+    label: (b.label || '').trim().slice(0, 120),
+    content: (b.content || '').slice(0, 100000),
+  }));
+  if (cleaned.length === 0) {
+    cleaned.push({
+      id: `blk_0_${Date.now()}`,
+      type: 'prompt',
+      label: 'Prompt #1',
+      content: '',
+    });
+  }
+  return cleaned;
+}
+
+function sanitizeVaultTags(tags: string[]): string[] {
+  const unique = new Set<string>();
+  for (const t of tags) {
+    const clean = t.trim().slice(0, 40);
+    if (clean) unique.add(clean);
+    if (unique.size >= 10) break;
+  }
+  return Array.from(unique);
+}
+
+export function subscribeSecretPromptVault(
+  maxRows: number,
+  onData: (items: SecretPromptVaultRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'secret_prompt_vault';
+  const q = query(
+    collection(db, colName),
+    where('vaultScope', '==', SECRET_VAULT_SCOPE),
+    limit(Math.max(maxRows, 100))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) =>
+          ({
+            id: d.id,
+            ...(d.data() as Omit<SecretPromptVaultRecord, 'id'>),
+          })
+      );
+      items.sort(
+        (a, b) =>
+          (b.updatedAtMs || getCreatedAtSortScore(b.updatedAt)) -
+          (a.updatedAtMs || getCreatedAtSortScore(a.updatedAt))
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export async function createSecretPromptVaultEntry(params: {
+  title: string;
+  tags: string[];
+  blocks: VaultBlock[];
+}): Promise<string> {
+  const path = 'secret_prompt_vault';
+  const cleanTitle = params.title.trim().slice(0, 160);
+  if (!cleanTitle) {
+    throw new Error('กรุณาระบุชื่อหัวข้อโปรเจกต์');
+  }
+  const cleanBlocks = sanitizeVaultBlocks(params.blocks);
+  const cleanTags = sanitizeVaultTags(params.tags);
+  const nowMs = Date.now();
+  try {
+    const docRef = await addDoc(collection(db, path), {
+      vaultScope: SECRET_VAULT_SCOPE,
+      title: cleanTitle,
+      tags: cleanTags,
+      blocks: cleanBlocks,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSecretPromptVaultEntry(params: {
+  id: string;
+  title: string;
+  tags: string[];
+  blocks: VaultBlock[];
+}): Promise<void> {
+  const path = `secret_prompt_vault/${params.id}`;
+  const cleanTitle = params.title.trim().slice(0, 160);
+  if (!cleanTitle) {
+    throw new Error('กรุณาระบุชื่อหัวข้อโปรเจกต์');
+  }
+  const cleanBlocks = sanitizeVaultBlocks(params.blocks);
+  const cleanTags = sanitizeVaultTags(params.tags);
+  try {
+    await updateDoc(doc(db, 'secret_prompt_vault', params.id), {
+      title: cleanTitle,
+      tags: cleanTags,
+      blocks: cleanBlocks,
+      updatedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSecretPromptVaultEntry(id: string): Promise<void> {
+  const path = `secret_prompt_vault/${id}`;
+  try {
+    await deleteDoc(doc(db, 'secret_prompt_vault', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

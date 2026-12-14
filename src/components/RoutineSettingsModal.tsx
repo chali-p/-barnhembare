@@ -15,7 +15,6 @@ import {
   Save,
   Settings,
   ShieldCheck,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -25,6 +24,7 @@ import {
   getUserByPin,
   saveRoutineConfig,
   saveRoutineWeeklySummary,
+  switchRoutineModeInstant,
 } from '../firebase';
 import {
   BUILT_IN_KIDS,
@@ -56,6 +56,7 @@ import {
   formatDateKeyLocal,
   generateAnonymousCode,
   getCompletedPinsForButtonToday,
+  getKidEmoji,
   getWeekCycleKey,
   isButtonAllCompleted,
   isButtonScheduledDay,
@@ -91,7 +92,7 @@ function createEmptyButton(mode: RoutineMode, sortOrder: number): RoutineButtonC
     memberPins: ALL_NON_SUEA_PINS,
     selectionMode: 'custom_selectable',
     isSueaOnly: false,
-    verificationMethod: 'name_then_pin',
+    verificationMethod: 'instant_tap',
     anonymousCode: generateAnonymousCode(),
     penaltyType: 'fine',
     finePerMinute: 5,
@@ -135,35 +136,10 @@ export function RoutineSettingsModal({
   >(routineConfig.activeMode);
   const [showAllTodayOverride, setShowAllTodayOverride] = useState(false);
   const [copiedCodeId, setCopiedCodeId] = useState('');
-  const [pendingModeSwitch, setPendingModeSwitch] =
-    useState<RoutineMode | null>(null);
 
   const now = new Date();
   const dateKey = formatDateKeyLocal(now);
   const weekCycleKey = getWeekCycleKey(now);
-
-  const applyModeSwitch = async (nextMode: RoutineMode, actor: BarnhemUser) => {
-    setSaving(true);
-    setStatusMsg('');
-    setErrorMsg('');
-    try {
-      await saveRoutineConfig(
-        {
-          ...routineConfig,
-          activeMode: nextMode,
-        },
-        actor.pin
-      );
-      setSettingsModeFilter(nextMode);
-      setStatusMsg(`เปลี่ยนเป็น "${ROUTINE_MODE_LABELS[nextMode]}" แล้ว`);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'เปลี่ยนโหมดไม่สำเร็จ'
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const handleStaffDigit = async (digit: string) => {
     if (pinBusy || pinInput.length >= 4) return;
@@ -199,11 +175,6 @@ export function RoutineSettingsModal({
       setStaffUser(found);
       setPinInput('');
       setErrorMsg('');
-      if (pendingModeSwitch) {
-        const target = pendingModeSwitch;
-        setPendingModeSwitch(null);
-        await applyModeSwitch(target, found);
-      }
     } catch {
       setErrorMsg('ตรวจสอบรหัส PIN ไม่สำเร็จ');
     } finally {
@@ -247,14 +218,22 @@ export function RoutineSettingsModal({
   );
 
   const handleSwitchMode = async (nextMode: RoutineMode) => {
-    if (nextMode === routineConfig.activeMode && !pendingModeSwitch) return;
-    if (!staffUser) {
-      setPinInput('');
-      setErrorMsg('');
-      setPendingModeSwitch(nextMode);
-      return;
+    setActiveTab('today');
+    setSettingsModeFilter(nextMode);
+    if (nextMode === routineConfig.activeMode) return;
+    setSaving(true);
+    setStatusMsg('');
+    setErrorMsg('');
+    try {
+      await switchRoutineModeInstant(nextMode, routineConfig);
+      setStatusMsg(`เปลี่ยนเป็น "${ROUTINE_MODE_LABELS[nextMode]}" แล้ว`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'เปลี่ยนโหมดไม่สำเร็จ'
+      );
+    } finally {
+      setSaving(false);
     }
-    await applyModeSwitch(nextMode, staffUser);
   };
 
   const handleSaveEditedButton = async (e: React.FormEvent) => {
@@ -362,6 +341,7 @@ export function RoutineSettingsModal({
         {
           ...routineConfig,
           buttons: DEFAULT_ROUTINE_BUTTONS,
+          instantTapDefaultApplied: true,
         },
         staffUser.pin
       );
@@ -593,110 +573,94 @@ export function RoutineSettingsModal({
         className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-3xl bg-[#FFF9F2] border-2 border-[#EDD8C7] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Minimal Header with 3-Mode Quick Switcher directly above ปุ่มวันนี้ */}
-        <header className="px-4 sm:px-6 py-3.5 bg-white border-b border-[#EAD5C3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0 flex items-center justify-between gap-2.5">
-            <div className="min-w-0 flex items-center gap-2.5">
-              <BearPawIcon className="w-5 h-5 text-[#D65A69] shrink-0" />
-              <div className="min-w-0">
-                <h2 className="text-base sm:text-lg font-bold text-[#4A2E20] font-display truncate">
-                  กิจวัตรเด็ก BARNHEM
-                </h2>
-                <p className="text-[11px] text-[#7C5C4C] truncate">
-                  {ROUTINE_MODE_LABELS[routineConfig.activeMode]} · รอบสัปดาห์{' '}
-                  {weekCycleKey}
-                </p>
-              </div>
+        {/* Single-Row Clean Minimalist Header */}
+        <header className="px-4 sm:px-6 py-3.5 bg-white border-b border-[#EAD5C3] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="min-w-0 flex items-center gap-2.5">
+            <BearPawIcon className="w-5 h-5 text-[#D65A69] shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-bold text-[#4A2E20] font-display truncate">
+                กิจวัตรเด็ก BARNHEM
+              </h2>
+              <p className="text-[11px] text-[#7C5C4C] truncate">
+                {ROUTINE_MODE_LABELS[routineConfig.activeMode]} · รอบสัปดาห์{' '}
+                {weekCycleKey}
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="ปิดหน้าต่าง"
-              className="sm:hidden min-w-[38px] min-h-[38px] rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] flex items-center justify-center shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
 
-          <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0">
-            {/* Quick 3-Mode Switcher directly above ปุ่มวันนี้ */}
+          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-1.5 shrink-0">
+            {/* 4-Mode Instant Switcher (No PIN required) */}
             <div
               className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4]"
               role="group"
               aria-label="สลับโหมดทันที"
             >
-              {(['school', 'holiday', 'weekend'] as RoutineMode[]).map(
-                (mode) => {
-                  const active = routineConfig.activeMode === mode;
-                  const shortLabel =
-                    mode === 'school'
-                      ? 'ไปโรงเรียน'
-                      : mode === 'holiday'
-                      ? 'วันหยุด'
-                      : 'วันหยุดสุดสัปดาห์';
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void handleSwitchMode(mode)}
-                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer ${
-                        active
+              {(
+                ['school', 'holiday', 'weekend', 'wakeup'] as RoutineMode[]
+              ).map((mode) => {
+                const active = routineConfig.activeMode === mode;
+                const shortLabel =
+                  mode === 'school'
+                    ? 'ไปโรงเรียน'
+                    : mode === 'holiday'
+                    ? 'วันหยุด'
+                    : mode === 'weekend'
+                    ? 'วันหยุดสุดสัปดาห์'
+                    : 'เช็คอินตื่นนอน';
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSwitchMode(mode)}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                      active
+                        ? activeTab === 'today'
                           ? 'bg-[#388575] text-white shadow-xs'
-                          : 'bg-white/75 text-[#1F5A4F] hover:bg-white'
-                      }`}
-                    >
-                      {shortLabel}
-                    </button>
-                  );
-                }
-              )}
+                          : 'bg-[#388575]/80 text-white'
+                        : 'bg-white/80 text-[#1F5A4F] hover:bg-white'
+                    }`}
+                  >
+                    {shortLabel}
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="flex items-center justify-end gap-1.5 sm:gap-2">
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] flex-1 sm:flex-initial justify-center">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('today')}
-                  className={`min-h-[36px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                    activeTab === 'today'
-                      ? 'bg-white text-[#4A2E20] shadow-xs'
-                      : 'text-[#7C5C4C]'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>ปุ่มวันนี้</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('history')}
-                  className={`min-h-[36px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                    activeTab === 'history'
-                      ? 'bg-white text-[#4A2E20] shadow-xs'
-                      : 'text-[#7C5C4C]'
-                  }`}
-                >
-                  <History className="w-3.5 h-3.5" />
-                  <span>ประวัติ</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('settings')}
-                  className={`min-h-[36px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                    activeTab === 'settings'
-                      ? 'bg-white text-[#4A2E20] shadow-xs'
-                      : 'text-[#7C5C4C]'
-                  }`}
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                  <span>ตั้งค่า</span>
-                </button>
-              </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                  activeTab === 'history'
+                    ? 'bg-[#FFF3E8] border-[#D9B89C] text-[#4A2E20] shadow-xs'
+                    : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:text-[#4A2E20] hover:bg-[#FFF9F2]'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>ประวัติ</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                aria-label="ตั้งค่า"
+                title="ตั้งค่า"
+                className={`min-w-[36px] min-h-[36px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                  activeTab === 'settings'
+                    ? 'bg-[#4A2E20] border-[#4A2E20] text-white shadow-xs'
+                    : 'bg-[#FFF3E8] border-[#EAD5C3] text-[#4A2E20] hover:bg-[#FFEAD6]'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="ปิดหน้าต่าง"
-                className="hidden sm:flex min-w-[38px] min-h-[38px] rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] items-center justify-center cursor-pointer"
+                title="ปิด"
+                className="min-w-[36px] min-h-[36px] rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] hover:bg-[#FCE8EB] flex items-center justify-center cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -940,6 +904,7 @@ export function RoutineSettingsModal({
                         <option value="school">โหมดไปโรงเรียน</option>
                         <option value="holiday">โหมดวันหยุด</option>
                         <option value="weekend">โหมดวันหยุดสุดสัปดาห์</option>
+                        <option value="wakeup">โหมดเช็คอินตื่นนอน</option>
                         <option value="suea_special">
                           เฉพาะเสือ (ไปฝึกงาน)
                         </option>
@@ -1175,13 +1140,14 @@ export function RoutineSettingsModal({
                                     memberPins: next,
                                   });
                                 }}
-                                className={`min-h-[38px] rounded-lg border px-2 text-xs font-bold flex items-center justify-center gap-1 ${
+                                className={`min-h-[42px] rounded-xl border px-2 text-xs font-bold flex items-center justify-center gap-1 ${
                                   checked
                                     ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F]'
                                     : 'bg-white border-[#EAD5C3] text-[#7C5C4C]'
                                 }`}
                               >
-                                {checked && <Check className="w-3 h-3" />}
+                                {checked && <Check className="w-3 h-3 shrink-0" />}
+                                <span>{getKidEmoji(kid.pin)}</span>
                                 <span>{kid.nickname}</span>
                               </button>
                             );
@@ -1344,6 +1310,7 @@ export function RoutineSettingsModal({
                             { id: 'school', label: 'ไปโรงเรียน' },
                             { id: 'holiday', label: 'วันหยุด' },
                             { id: 'weekend', label: 'วันหยุดสุดสัปดาห์' },
+                            { id: 'wakeup', label: 'เช็คอินตื่นนอน' },
                             { id: 'suea_special', label: 'เฉพาะเสือ (2 ปุ่ม)' },
                           ] as const
                         ).map((tab) => (
@@ -1512,46 +1479,6 @@ export function RoutineSettingsModal({
           )}
         </div>
       </div>
-
-      {pendingModeSwitch && !staffUser && (
-        <div
-          className="fixed inset-0 z-60 bg-[#3B2618]/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => {
-            setPendingModeSwitch(null);
-            setPinInput('');
-            setErrorMsg('');
-          }}
-        >
-          <div
-            className="w-full max-w-sm rounded-3xl bg-[#FFF9F2] border-2 border-[#EDD8C7] p-5 shadow-2xl space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-bold text-[#287863]">
-                สลับเป็น {ROUTINE_MODE_LABELS[pendingModeSwitch]}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setPendingModeSwitch(null);
-                  setPinInput('');
-                  setErrorMsg('');
-                }}
-                aria-label="ยกเลิกการสลับโหมด"
-                className="w-8 h-8 rounded-xl bg-white border border-[#EAD5C3] text-[#4A2E20] flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            {errorMsg && (
-              <BearAlertBox variant="error">
-                <p className="text-xs font-semibold">{errorMsg}</p>
-              </BearAlertBox>
-            )}
-            {renderPinGate()}
-          </div>
-        </div>
-      )}
 
       {previewPhoto && (
         <div

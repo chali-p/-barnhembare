@@ -5,9 +5,11 @@ import { DeviceModeBar } from './components/DeviceModeBar';
 import { DriverStatusPage } from './components/DriverStatusPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HealthPage } from './components/HealthPage';
+import { HiddenPromptVault } from './components/HiddenPromptVault';
 import { HomeView } from './components/HomeView';
 import { LeavePage } from './components/LeavePage';
 import { PinPadScreen } from './components/PinPadScreen';
+import { QuickQaModal } from './components/QuickQaModal';
 import { RegisterPage } from './components/RegisterPage';
 import { RoutineCheckinModal } from './components/RoutineCheckinModal';
 import { RoutineSettingsModal } from './components/RoutineSettingsModal';
@@ -17,6 +19,7 @@ import { WakeupPage } from './components/WakeupPage';
 import {
   DEFAULT_SYSTEM_CONFIG,
   runRoutineLifecycleCheck,
+  saveRoutineConfig,
   subscribeRoutineConfig,
   subscribeRoutineLogs,
   subscribeRoutineUnlocks,
@@ -115,7 +118,18 @@ export default function App() {
   const [routineHubTab, setRoutineHubTab] = useState<
     'today' | 'history' | 'settings' | null
   >(null);
+  const [routineConfigLoaded, setRoutineConfigLoaded] = useState(false);
+  const migratedInstantTapRef = useRef(false);
   const lastLifecycleSigRef = useRef<string>('');
+
+  // Hidden Prompt Vault trigger & view state (invisible until 4 empty-space taps within 2s)
+  const [vaultPinOpen, setVaultPinOpen] = useState(false);
+  const [vaultPinInput, setVaultPinInput] = useState('');
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const emptyTapTimestampsRef = useRef<number[]>([]);
+
+  // Quick Q&A & Instant Data Search modal
+  const [quickQaOpen, setQuickQaOpen] = useState(false);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 20000);
@@ -132,7 +146,10 @@ export default function App() {
       (err) => console.error('Failed to sync BARNHEM theme:', err)
     );
     const unsubRoutineCfg = subscribeRoutineConfig(
-      (cfg) => setRoutineConfig(cfg),
+      (cfg) => {
+        setRoutineConfig(cfg);
+        setRoutineConfigLoaded(true);
+      },
       (err) => console.error('Failed to sync routine config:', err)
     );
     const unsubRoutineLogs = subscribeRoutineLogs(
@@ -166,6 +183,26 @@ export default function App() {
       unsubRoutineSummaries();
     };
   }, []);
+
+  useEffect(() => {
+    if (!routineConfigLoaded) return;
+    if (routineConfig.instantTapDefaultApplied) return;
+    if (migratedInstantTapRef.current) return;
+    migratedInstantTapRef.current = true;
+    void saveRoutineConfig(
+      {
+        ...routineConfig,
+        buttons: routineConfig.buttons.map((b) => ({
+          ...b,
+          verificationMethod: 'instant_tap',
+        })),
+        instantTapDefaultApplied: true,
+      },
+      '1942'
+    ).catch((err) => {
+      console.error('Failed to migrate routine buttons to instant_tap:', err);
+    });
+  }, [routineConfigLoaded, routineConfig]);
 
   useEffect(() => {
     if (!routineDataReady.logs || !routineDataReady.summaries) return;
@@ -364,9 +401,56 @@ export default function App() {
       ? 'bg-[#EEF9F4]'
       : 'bg-[#FFF9F2]';
 
+  const handleEmptySpaceTap = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (vaultOpen || vaultPinOpen) return;
+    const target = e.target;
+    if (
+      target instanceof Element &&
+      target.closest(
+        'button, a, input, textarea, select, option, label, summary, [role="button"], [role="dialog"], [contenteditable="true"]'
+      )
+    ) {
+      emptyTapTimestampsRef.current = [];
+      return;
+    }
+    const nowMs = Date.now();
+    const recent = emptyTapTimestampsRef.current.filter(
+      (ts) => nowMs - ts <= 2000
+    );
+    recent.push(nowMs);
+    if (recent.length >= 4) {
+      emptyTapTimestampsRef.current = [];
+      setVaultPinInput('');
+      setVaultPinOpen(true);
+    } else {
+      emptyTapTimestampsRef.current = recent;
+    }
+  };
+
+  const verifyVaultPin = (rawVal: string) => {
+    const clean = rawVal.replace(/\D/g, '').slice(0, 2);
+    setVaultPinInput(clean);
+    if (clean.length === 2) {
+      setVaultPinOpen(false);
+      setVaultPinInput('');
+      if (clean === '92') {
+        setVaultOpen(true);
+      }
+    }
+  };
+
+  if (vaultOpen) {
+    return (
+      <ErrorBoundary>
+        <HiddenPromptVault onExit={() => setVaultOpen(false)} />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <div
+        onClick={handleEmptySpaceTap}
         className={`min-h-screen ${activePageBg} text-[#4A2E20] flex flex-col transition-colors duration-200`}
       >
         <DeviceModeBar
@@ -376,6 +460,7 @@ export default function App() {
           isHome={currentPage === 'home'}
           onBackHome={() => navigateTo('home', false)}
           onOpenOverview={() => navigateTo('settings', false)}
+          onOpenQuickQa={() => setQuickQaOpen(true)}
         />
 
         <div className="flex-1">{renderPage()}</div>
@@ -387,11 +472,17 @@ export default function App() {
             logs={routineLogs}
             unlocks={routineUnlocks}
             onClose={() => setActiveRoutineButton(null)}
-            onCompleted={(msg, allDone) => {
-              setCelebrationMsg(msg);
-              setTimeout(() => setCelebrationMsg(null), 1800);
+            onCompleted={(msg, allDone, opts) => {
+              if (!opts?.silent) {
+                setCelebrationMsg(msg);
+                setTimeout(() => setCelebrationMsg(null), 1800);
+              }
               if (allDone) {
-                setActiveRoutineButton(null);
+                if (opts?.silent) {
+                  setTimeout(() => setActiveRoutineButton(null), 550);
+                } else {
+                  setActiveRoutineButton(null);
+                }
               }
             }}
           />
@@ -417,6 +508,76 @@ export default function App() {
             title="บันทึกสำเร็จ!"
             subtitle={celebrationMsg}
           />
+        )}
+
+        {quickQaOpen && (
+          <QuickQaModal
+            routineConfig={routineConfig}
+            routineLogs={routineLogs}
+            now={now}
+            onClose={() => setQuickQaOpen(false)}
+          />
+        )}
+
+        {vaultPinOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={() => {
+              setVaultPinOpen(false);
+              setVaultPinInput('');
+            }}
+            className="fixed inset-0 z-50 bg-black/25 backdrop-blur-[2px] flex items-center justify-center p-4"
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (vaultPinInput === '92') {
+                  setVaultPinOpen(false);
+                  setVaultPinInput('');
+                  setVaultOpen(true);
+                } else {
+                  setVaultPinOpen(false);
+                  setVaultPinInput('');
+                }
+              }}
+              className="w-full max-w-[260px] rounded-2xl bg-white border border-[#F2CFD6] shadow-lg p-5 space-y-3 text-center"
+            >
+              <p className="text-sm font-bold text-[#3A2429]">
+                กรอกรหัสผ่าน 2 หลัก
+              </p>
+              <input
+                type="password"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                autoFocus
+                maxLength={2}
+                value={vaultPinInput}
+                onChange={(e) => verifyVaultPin(e.target.value)}
+                placeholder="••"
+                className="w-28 mx-auto block text-center text-2xl tracking-[0.4em] font-bold rounded-xl border border-[#F2CFD6] bg-[#FFF9FA] py-2 text-[#3A2429] focus:outline-none focus:ring-2 focus:ring-[#E58A98]"
+              />
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVaultPinOpen(false);
+                    setVaultPinInput('');
+                  }}
+                  className="flex-1 rounded-xl bg-[#FFF2F4] text-[#7A4D56] text-xs font-semibold py-2 cursor-pointer"
+                >
+                  ปิด
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-xl bg-[#D65A69] text-white text-xs font-bold py-2 cursor-pointer"
+                >
+                  ตกลง
+                </button>
+              </div>
+            </form>
+          </div>
         )}
       </div>
     </ErrorBoundary>

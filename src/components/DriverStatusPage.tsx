@@ -113,6 +113,7 @@ const QUICK_DESTINATION_CHIPS = [
 const WEATHER_OPTIONS: {
   id: WeatherMood;
   label: string;
+  shortLabel: string;
   emoji: string;
   Icon: React.ComponentType<{ className?: string }>;
   badgeCls: string;
@@ -120,6 +121,7 @@ const WEATHER_OPTIONS: {
   {
     id: 'rain',
     label: '🌧️ ฝนตก',
+    shortLabel: 'ฝนตก',
     emoji: '🌧️',
     Icon: CloudRain,
     badgeCls: 'bg-[#E3F2FD] border-[#90CAF9] text-[#1565C0]',
@@ -127,6 +129,7 @@ const WEATHER_OPTIONS: {
   {
     id: 'hot',
     label: '☀️ แดดจัด (เหงื่อตก)',
+    shortLabel: 'แดดจัด',
     emoji: '☀️',
     Icon: Sun,
     badgeCls: 'bg-[#FFF3E0] border-[#FFB74D] text-[#B45309]',
@@ -134,6 +137,7 @@ const WEATHER_OPTIONS: {
   {
     id: 'clear',
     label: '⛅ แจ่มใส',
+    shortLabel: 'แจ่มใส',
     emoji: '⛅',
     Icon: CloudSun,
     badgeCls: 'bg-[#E8F8F2] border-[#8FD0B9] text-[#287863]',
@@ -141,6 +145,7 @@ const WEATHER_OPTIONS: {
   {
     id: 'cold',
     label: '❄️ อากาศหนาว',
+    shortLabel: 'อากาศหนาว',
     emoji: '❄️',
     Icon: Snowflake,
     badgeCls: 'bg-[#EEF6FB] border-[#B3D8F2] text-[#2B6CB0]',
@@ -454,7 +459,14 @@ export function DriverStatusPage({
         pinData?.source === 'manual' && pinnedDateKey === getTodayDateInput();
 
       if (pinData && isManualToday) {
-        setWeatherPin(pinData);
+        if (syncWeather) {
+          const liveW = await fetchThalangOpenMeteoWeather();
+          setWeatherPin(
+            liveW ? { ...pinData, tempC: liveW.tempC } : pinData
+          );
+        } else {
+          setWeatherPin(pinData);
+        }
       } else if (syncWeather) {
         const autoW = await fetchThalangOpenMeteoWeather();
         if (autoW) {
@@ -1159,9 +1171,17 @@ export function DriverStatusPage({
         <span className="font-bold text-base sm:text-lg text-[#5C3A21] font-display">
           🐻 พี่กุ๊ก (KOOK) &amp; 🐻 พี่กิ๊ก (KIK)
         </span>
-        <span className="rounded-xl bg-[#D8F2E8] border border-[#62B59E] px-3 py-1 text-xs font-bold text-[#287863]">
-          🟢 ยังไม่ถูกเรียกใช้งาน (อยู่ที่มูลนิธิ 2 คน)
-        </span>
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <span className="rounded-xl bg-[#D8F2E8] border border-[#62B59E] px-3 py-1 text-xs font-bold text-[#287863]">
+            🟢 ยังไม่ถูกเรียกใช้งาน (อยู่ที่มูลนิธิ 2 คน)
+          </span>
+          <span
+            className={`rounded-xl border px-3 py-1 text-xs font-bold tabular-nums ${activeWeatherOpt.badgeCls}`}
+          >
+            {activeWeatherOpt.emoji} {activeWeatherOpt.shortLabel} ·{' '}
+            {weatherPin.tempC}°C
+          </span>
+        </div>
       </div>
 
       {/* Bear-in-Car Interactive Image: Tap Left for KOOK, Right for KIK */}
@@ -1277,15 +1297,25 @@ export function DriverStatusPage({
 
     return (
       <div className="rounded-3xl bg-[#EEF9F4] border-2 border-[#B6E4D4] p-4 space-y-3 shadow-xs">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-bold text-base sm:text-lg text-[#5C3A21] font-display">
-            {isKook ? '🌻 ' : '🦋 '}
-            {title}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${badge.dotColor}`} />
+            <span className="font-bold text-base sm:text-lg text-[#5C3A21] font-display truncate">
+              {isKook ? '🌻 ' : '🦋 '}
+              {title}
+            </span>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold tabular-nums shrink-0 ${activeWeatherOpt.badgeCls}`}
+          >
+            <span>{activeWeatherOpt.emoji}</span>
+            <span>{activeWeatherOpt.shortLabel}</span>
+            <span>·</span>
+            <span>{weatherPin.tempC}°C</span>
           </span>
-          <span className={`w-3 h-3 rounded-full ${badge.dotColor}`} />
         </div>
 
-        {/* Clickable Seasonal Solo Photo + Rain Overlay */}
+        {/* Clickable Seasonal Solo Photo + Live Weather Identity Overlay */}
         <button
           type="button"
           onClick={() => openDriverLoginModal(driver)}
@@ -1295,8 +1325,14 @@ export function DriverStatusPage({
         >
           <img
             src={photoSrc}
-            alt={`${title} สภาพอากาศ ${activeWeatherOpt.label}`}
+            alt={`${title} สภาพอากาศ ${activeWeatherOpt.label} ${weatherPin.tempC}°C`}
             referrerPolicy="no-referrer"
+            onError={(e) => {
+              const target = e.currentTarget;
+              if (target.dataset.fallbackApplied) return;
+              target.dataset.fallbackApplied = '1';
+              target.src = DEFAULT_DRIVER_IMAGE;
+            }}
             className="w-full h-full object-cover block"
           />
           {weatherPin.weather === 'rain' && (
@@ -1317,6 +1353,27 @@ export function DriverStatusPage({
               ))}
             </div>
           )}
+          {weatherPin.weather === 'hot' && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-linear-to-b from-[#F59E0B]/15 via-transparent to-transparent"
+            />
+          )}
+          {weatherPin.weather === 'cold' && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-linear-to-b from-[#60A5FA]/15 via-transparent to-[#E0F2FE]/15"
+            />
+          )}
+          <span
+            className={`absolute top-2.5 left-2.5 rounded-xl border px-2.5 py-1 text-[11px] font-bold shadow-xs backdrop-blur-xs inline-flex items-center gap-1 tabular-nums ${activeWeatherOpt.badgeCls}`}
+          >
+            <span>{activeWeatherOpt.emoji}</span>
+            <span>
+              {activeWeatherOpt.shortLabel} {weatherPin.tempC}°C
+            </span>
+            <span className="opacity-75 font-semibold">· อ.ถลาง</span>
+          </span>
           <span className="absolute bottom-2.5 right-2.5 rounded-xl bg-white/85 backdrop-blur-xs border border-[#B6E4D4] px-2.5 py-1 text-[11px] font-bold text-[#5C3A21] shadow-xs inline-flex items-center gap-1 opacity-90 group-hover:opacity-100">
             <KeyRound className="w-3 h-3 text-[#287863]" />
             <span>แตะเพื่อเข้าสู่ระบบ {isKook ? 'KOOK' : 'KIK'}</span>

@@ -249,13 +249,33 @@ service cloud.firestore {
     match /system_settings/{settingId} {
       allow get: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode', 'routine_config'];
       allow list: if false;
-      allow create, update: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode', 'routine_config']
-        && isStaff(request.resource.data.updatedByPin)
+      allow create: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode', 'routine_config']
         && request.resource.data.updatedAt == request.time
-        && (settingId != 'routine_config'
-          || (request.resource.data.activeMode in ['school', 'holiday', 'weekend']
+        && (
+          (isStaff(request.resource.data.updatedByPin)
+            && (settingId != 'routine_config'
+              || (request.resource.data.activeMode in ['school', 'holiday', 'weekend', 'wakeup']
+                && request.resource.data.buttons is list
+                && request.resource.data.buttons.size() <= 40)))
+          || (settingId == 'routine_config'
+            && request.resource.data.keys().hasAll(['activeMode', 'buttons', 'updatedAt'])
+            && request.resource.data.keys().hasOnly(['activeMode', 'buttons', 'lastAutoCleanupCycleKey', 'lastFridaySummaryCycleKey', 'instantTapDefaultApplied', 'updatedByPin', 'updatedAt'])
+            && request.resource.data.activeMode in ['school', 'holiday', 'weekend', 'wakeup']
             && request.resource.data.buttons is list
-            && request.resource.data.buttons.size() <= 40));
+            && request.resource.data.buttons.size() <= 40)
+        );
+      allow update: if settingId in ['config', 'theme_assets', 'driver_status', 'roster_mode', 'routine_config']
+        && request.resource.data.updatedAt == request.time
+        && (
+          (isStaff(request.resource.data.updatedByPin)
+            && (settingId != 'routine_config'
+              || (request.resource.data.activeMode in ['school', 'holiday', 'weekend', 'wakeup']
+                && request.resource.data.buttons is list
+                && request.resource.data.buttons.size() <= 40)))
+          || (settingId == 'routine_config'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeMode', 'updatedAt'])
+            && request.resource.data.activeMode in ['school', 'holiday', 'weekend', 'wakeup'])
+        );
       allow delete: if false;
     }
 
@@ -316,6 +336,33 @@ service cloud.firestore {
         && request.resource.data.items is list && request.resource.data.items.size() <= 30
         && request.resource.data.updatedAt == request.time;
       allow delete: if false;
+    }
+
+    match /secret_prompt_vault/{entryId} {
+      allow get: if entryId.size() <= 128;
+      allow list: if resource.data.vaultScope == 'barnh_secret_92';
+      allow create: if entryId.size() <= 128
+        && request.resource.data.keys().hasAll(['vaultScope', 'title', 'tags', 'blocks', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['vaultScope', 'title', 'tags', 'blocks', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && request.resource.data.vaultScope == 'barnh_secret_92'
+        && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 160
+        && request.resource.data.tags is list && request.resource.data.tags.size() <= 10
+        && request.resource.data.blocks is list && request.resource.data.blocks.size() >= 1 && request.resource.data.blocks.size() <= 40
+        && request.resource.data.createdAtMs is number
+        && request.resource.data.updatedAtMs is number
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if entryId.size() <= 128
+        && request.resource.data.keys().hasAll(['vaultScope', 'title', 'tags', 'blocks', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['vaultScope', 'title', 'tags', 'blocks', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && request.resource.data.vaultScope == 'barnh_secret_92'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'tags', 'blocks', 'updatedAtMs', 'updatedAt'])
+        && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 160
+        && request.resource.data.tags is list && request.resource.data.tags.size() <= 10
+        && request.resource.data.blocks is list && request.resource.data.blocks.size() >= 1 && request.resource.data.blocks.size() <= 40
+        && request.resource.data.updatedAtMs is number
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if entryId.size() <= 128;
     }
   }
 }

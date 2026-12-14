@@ -26,6 +26,7 @@ import {
 import {
   formatDateKeyLocal,
   getCompletedPinsForButtonToday,
+  getKidEmoji,
   getWeekCycleKey,
   evaluateRoutineLateness,
   ROUTINE_VERIFICATION_SHORT_LABELS,
@@ -40,7 +41,11 @@ interface RoutineCheckinModalProps {
   logs: RoutineLogRecord[];
   unlocks: RoutineUnlockRecord[];
   onClose: () => void;
-  onCompleted: (message: string, allDone: boolean) => void;
+  onCompleted: (
+    message: string,
+    allDone: boolean,
+    options?: { silent?: boolean }
+  ) => void;
 }
 
 const KEYPAD_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -57,15 +62,20 @@ export function RoutineCheckinModal({
   const dateKey = formatDateKeyLocal(now);
   const weekCycleKey = getWeekCycleKey(now);
 
+  const [optimisticDonePins, setOptimisticDonePins] = useState<Set<string>>(
+    () => new Set()
+  );
+
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 15000);
     return () => clearInterval(timer);
   }, []);
 
-  const completedPins = useMemo(
-    () => getCompletedPinsForButtonToday(button.id, dateKey, logs),
-    [button.id, dateKey, logs]
-  );
+  const completedPins = useMemo(() => {
+    const base = getCompletedPinsForButtonToday(button.id, dateKey, logs);
+    for (const p of optimisticDonePins) base.add(p);
+    return base;
+  }, [button.id, dateKey, logs, optimisticDonePins]);
 
   const isUnlockedByNanny = useMemo(
     () =>
@@ -126,7 +136,20 @@ export function RoutineCheckinModal({
       return;
     }
 
-    setBusy(true);
+    const isDirectTapMode =
+      button.verificationMethod === 'instant_tap' ||
+      button.verificationMethod === 'nanny_unlock_persistent';
+
+    if (isDirectTapMode) {
+      setOptimisticDonePins((prev) => {
+        const next = new Set(prev);
+        next.add(member.pin);
+        return next;
+      });
+    } else {
+      setBusy(true);
+    }
+
     setErrorMsg('');
     try {
       const latestNow = new Date();
@@ -158,9 +181,11 @@ export function RoutineCheckinModal({
         fineBaht: latestLate.fineBaht,
       });
 
+      const nextCompleted = new Set(completedPins);
+      nextCompleted.add(member.pin);
       const willAllDone =
-        pendingMembers.length <= 1 &&
-        pendingMembers.some((m) => m.pin === member.pin);
+        buttonMembers.length > 0 &&
+        buttonMembers.every((m) => nextCompleted.has(m.pin));
 
       setPinInput('');
       setRawPhoto('');
@@ -169,14 +194,24 @@ export function RoutineCheckinModal({
 
       onCompleted(
         `${member.nickname} · ${button.title} (${latestLate.penaltyLabel})`,
-        willAllDone
+        willAllDone,
+        { silent: isDirectTapMode }
       );
     } catch (err) {
+      if (isDirectTapMode) {
+        setOptimisticDonePins((prev) => {
+          const next = new Set(prev);
+          next.delete(member.pin);
+          return next;
+        });
+      }
       setErrorMsg(
         err instanceof Error ? err.message : 'บันทึกไม่สำเร็จ กรุณาลองใหม่'
       );
     } finally {
-      setBusy(false);
+      if (!isDirectTapMode) {
+        setBusy(false);
+      }
     }
   };
 
@@ -368,7 +403,7 @@ export function RoutineCheckinModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-white border-2 border-[#EDD8C7] p-5 shadow-xl space-y-4"
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl bg-white border-2 border-[#EDD8C7] p-5 shadow-xl space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Minimalist Header */}
@@ -431,14 +466,15 @@ export function RoutineCheckinModal({
               </div>
             )}
 
-            {/* Member Grid */}
-            <div className="grid grid-cols-3 gap-2">
+            {/* Member Grid (Roomy touch area + fitting kid emoji + crisp checkmark) */}
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
               {buttonMembers.map((m) => {
                 const done = completedPins.has(m.pin);
-                const active = selectedPin === m.pin && !done;
                 const instantTap =
                   button.verificationMethod === 'instant_tap' ||
                   button.verificationMethod === 'nanny_unlock_persistent';
+                const active = !instantTap && selectedPin === m.pin && !done;
+                const kidEmoji = getKidEmoji(m.pin);
 
                 return (
                   <button
@@ -454,16 +490,25 @@ export function RoutineCheckinModal({
                         setSelectedPin(m.pin);
                       }
                     }}
-                    className={`min-h-[46px] rounded-xl border-2 px-2 py-1.5 text-xs font-bold transition-all flex items-center justify-center gap-1 ${
+                    className={`min-h-[62px] sm:min-h-[68px] rounded-2xl border-2 px-3.5 py-2.5 text-sm sm:text-base font-bold transition-all flex items-center justify-between gap-2 cursor-pointer ${
                       done
-                        ? 'bg-[#EEF9F4] border-[#A7DACD] text-[#287863] opacity-75 cursor-not-allowed'
+                        ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F] cursor-default'
                         : active
-                        ? 'bg-[#D65A69] border-[#B64150] text-white shadow-xs'
-                        : 'bg-white border-[#EAD5C3] text-[#4A2E20] hover:border-[#D65A69]/60 active:scale-[0.97]'
+                        ? 'bg-[#D65A69] border-[#B64150] text-white shadow-sm'
+                        : 'bg-[#FFFDF9] border-[#EAD5C3] text-[#4A2E20] hover:border-[#D65A69]/70 hover:bg-[#FFF5F6] active:scale-[0.97]'
                     }`}
                   >
-                    {done && <Check className="w-3.5 h-3.5 shrink-0" />}
-                    <span>{m.nickname}</span>
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="text-xl sm:text-2xl leading-none shrink-0">
+                        {kidEmoji}
+                      </span>
+                      <span className="truncate">{m.nickname}</span>
+                    </span>
+                    {done && (
+                      <span className="w-7 h-7 rounded-full bg-[#388575] text-white flex items-center justify-center shrink-0 shadow-xs">
+                        <Check className="w-4 h-4 stroke-[3]" />
+                      </span>
+                    )}
                   </button>
                 );
               })}

@@ -599,7 +599,7 @@ export const DEFAULT_DRIVER_WEATHER_IMAGES: Record<DriverWeatherSlotId, string> 
 };
 
 // --- Routine Commands & Penalty System ---
-export type RoutineMode = 'school' | 'holiday' | 'weekend';
+export type RoutineMode = 'school' | 'holiday' | 'weekend' | 'wakeup';
 
 export type RoutineVerificationMethod =
   | 'nanny_unlock_persistent'
@@ -642,6 +642,7 @@ export interface RoutineSystemConfig {
   buttons: RoutineButtonConfig[];
   lastAutoCleanupCycleKey?: string;
   lastFridaySummaryCycleKey?: string;
+  instantTapDefaultApplied?: boolean;
   updatedByPin?: string;
   updatedAt?: unknown;
 }
@@ -697,6 +698,28 @@ export interface RoutineWeeklySummaryRecord {
   generatedAtMs: number;
   generatedBy: string;
   items: RoutineMemberPenaltySummary[];
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+  updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+// --- Hidden Prompt Vault ---
+export type VaultBlockType = 'prompt' | 'code';
+
+export interface VaultBlock {
+  id: string;
+  type: VaultBlockType;
+  label: string;
+  content: string;
+}
+
+export interface SecretPromptVaultRecord {
+  id: string;
+  vaultScope: 'barnh_secret_92';
+  title: string;
+  tags: string[];
+  blocks: VaultBlock[];
+  createdAtMs: number;
+  updatedAtMs: number;
   createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
   updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
 }

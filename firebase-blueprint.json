@@ -521,10 +521,11 @@
       "description": "Routine schedule modes, customizable command buttons, verification methods, and weekly auto-cleanup state",
       "type": "object",
       "properties": {
-        "activeMode": { "type": "string", "enum": ["school", "holiday", "weekend"] },
+        "activeMode": { "type": "string", "enum": ["school", "holiday", "weekend", "wakeup"] },
         "buttons": { "type": "array", "items": { "type": "object" } },
         "lastAutoCleanupCycleKey": { "type": "string", "maxLength": 20 },
         "lastFridaySummaryCycleKey": { "type": "string", "maxLength": 20 },
+        "instantTapDefaultApplied": { "type": "boolean" },
         "updatedByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -584,6 +585,36 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["weekKey", "periodLabel", "generatedAtMs", "generatedBy", "items", "updatedAt"]
+    },
+    "SecretPromptVaultEntry": {
+      "title": "SecretPromptVaultEntry",
+      "description": "Private hidden prompt and code snippet vault entry",
+      "type": "object",
+      "properties": {
+        "vaultScope": { "type": "string", "minLength": 15, "maxLength": 15 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "tags": { "type": "array", "items": { "type": "string", "maxLength": 40 }, "maxItems": 10 },
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 40,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "type": { "type": "string", "enum": ["prompt", "code"] },
+              "label": { "type": "string", "maxLength": 120 },
+              "content": { "type": "string", "maxLength": 100000 }
+            },
+            "required": ["id", "type", "label", "content"]
+          }
+        },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vaultScope", "title", "tags", "blocks", "createdAtMs", "updatedAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -650,6 +681,10 @@
     "/routine_weekly_summaries/{weekKey}": {
       "schema": { "$ref": "#/entities/RoutineWeeklySummary" },
       "description": "Archived Friday 22:45 weekly penalty summaries for Manager Page"
+    },
+    "/secret_prompt_vault/{entryId}": {
+      "schema": { "$ref": "#/entities/SecretPromptVaultEntry" },
+      "description": "Private hidden prompt and code snippet vault entries"
     }
   }
 }
