@@ -4,7 +4,6 @@ import {
   Copy,
   RefreshCw,
   Send,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -203,8 +202,8 @@ export function QuickQaModal({
         {/* Top Header */}
         <div className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 bg-[#FFF6EC] border-b border-[#EDD8C7]">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="inline-flex w-9 h-9 items-center justify-center rounded-xl bg-[#D98A36] text-white shrink-0 shadow-xs">
-              <Sparkles className="w-4 h-4" />
+            <span className="inline-flex w-10 h-10 items-center justify-center rounded-xl bg-white border border-[#EDD8C7] shrink-0 shadow-xs">
+              <BearAvatar className="w-8 h-8" />
             </span>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-[#4A2E20] truncate">

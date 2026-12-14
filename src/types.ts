@@ -7,6 +7,7 @@ export type AppPage =
   | 'attendance'
   | 'leave'
   | 'driver'
+  | 'gallery'
   | 'settings';
 
 export type UserRole = 'kid' | 'staff';
@@ -555,6 +556,11 @@ export const MENU_METADATA: Record<
     subtitle: 'สถานะสด KOOK & KIK · สภาพอากาศถลาง · ปฏิทิน · กระปุกดาว OT',
     audience: 'staff',
   },
+  gallery: {
+    title: 'ผลงานและกิจกรรมน้องๆ มูลนิธิ BARNHEM',
+    subtitle: 'ภาพกิจกรรม เกียรติบัตร และคำชื่นชมจากผู้เยี่ยมชม',
+    audience: 'staff',
+  },
   settings: {
     title: 'ภาพรวมส่วนตัว & รายงานระบบ',
     subtitle: 'สำหรับผู้จัดการและผู้ดูแลระบบเท่านั้น',
@@ -643,6 +649,7 @@ export interface RoutineSystemConfig {
   lastAutoCleanupCycleKey?: string;
   lastFridaySummaryCycleKey?: string;
   instantTapDefaultApplied?: boolean;
+  wakeupMovedToWakeupModeApplied?: boolean;
   updatedByPin?: string;
   updatedAt?: unknown;
 }
@@ -722,5 +729,35 @@ export interface SecretPromptVaultRecord {
   updatedAtMs: number;
   createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
   updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+// --- BARNHEM Gallery & Student Achievements ---
+export interface GalleryCategory {
+  id: string;
+  name: string;
+  order: number;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+export interface GalleryComment {
+  id: string;
+  text: string;
+  authorName?: string;
+  createdAtMs: number;
+}
+
+export interface GalleryItem {
+  id: string;
+  categoryId: string;
+  categoryName: string;
+  title: string;
+  kidsNames: string;
+  activityDate: string; // YYYY-MM-DD
+  description: string;
+  imageUrl: string;
+  storagePath: string;
+  likes: number;
+  comments: GalleryComment[];
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
 }
 

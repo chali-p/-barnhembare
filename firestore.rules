@@ -364,5 +364,71 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
       allow delete: if entryId.size() <= 128;
     }
+
+    function isValidGalleryId(val) {
+      return val is string && val.size() >= 1 && val.size() <= 128 && val.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidGalleryCategory(data) {
+      return data.keys().hasAll(['id', 'name', 'order', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'order', 'createdAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.order is number && data.order >= 0 && data.order <= 1000;
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll(['id', 'categoryId', 'categoryName', 'title', 'kidsNames', 'activityDate', 'description', 'imageUrl', 'storagePath', 'likes', 'comments', 'createdAt'])
+        && data.keys().hasOnly(['id', 'categoryId', 'categoryName', 'title', 'kidsNames', 'activityDate', 'description', 'imageUrl', 'storagePath', 'likes', 'comments', 'createdAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 128
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.kidsNames is string && data.kidsNames.size() <= 200
+        && data.activityDate is string && data.activityDate.size() == 10
+        && data.description is string && data.description.size() <= 1000
+        && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 450000
+        && data.storagePath is string && data.storagePath.size() <= 300
+        && data.likes is number && data.likes >= 0
+        && data.comments is list && data.comments.size() <= 150
+        && (data.comments.size() == 0 || data.comments[0] is map);
+    }
+
+    match /gallery_categories/{categoryId} {
+      allow get: if isValidGalleryId(categoryId);
+      allow list: if resource.data.name is string && resource.data.order is number;
+      allow create: if isValidGalleryId(categoryId)
+        && isValidGalleryCategory(request.resource.data)
+        && request.resource.data.id == categoryId
+        && request.resource.data.createdAt == request.time;
+      allow update: if isValidGalleryId(categoryId)
+        && isValidGalleryCategory(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'order']);
+      allow delete: if isValidGalleryId(categoryId);
+    }
+
+    match /gallery_items/{itemId} {
+      allow get: if isValidGalleryId(itemId);
+      allow list: if resource.data.likes is number && resource.data.title is string;
+      allow create: if isValidGalleryId(itemId)
+        && isValidGalleryItem(request.resource.data)
+        && request.resource.data.id == itemId
+        && request.resource.data.likes == 0
+        && request.resource.data.comments.size() == 0
+        && request.resource.data.createdAt == request.time;
+      allow update: if isValidGalleryId(itemId)
+        && isValidGalleryItem(request.resource.data)
+        && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
+            && request.resource.data.likes >= resource.data.likes
+            && request.resource.data.likes <= resource.data.likes + 1)
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments'])
+            && request.resource.data.comments.size() >= resource.data.comments.size()
+            && request.resource.data.comments.size() <= 150)
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['categoryId', 'categoryName', 'title', 'kidsNames', 'activityDate', 'description', 'imageUrl', 'storagePath'])
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['categoryName'])
+        );
+      allow delete: if isValidGalleryId(itemId);
+    }
   }
 }

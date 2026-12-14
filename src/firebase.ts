@@ -3,6 +3,7 @@ import { getAuth } from 'firebase/auth';
 import {
   Unsubscribe,
   addDoc,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -10,6 +11,7 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  increment,
   limit,
   onSnapshot,
   query,
@@ -18,6 +20,13 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import {
+  deleteObject,
+  getDownloadURL,
+  getStorage,
+  ref,
+  uploadBytes,
+} from 'firebase/storage';
 import { firebaseConfig } from './firebaseConfig';
 import {
   BUILT_IN_USERS,
@@ -30,6 +39,9 @@ import {
   DriverUnavailabilityRecord,
   DriverWeatherAssetsMap,
   DriverWeatherSlotId,
+  GalleryCategory,
+  GalleryComment,
+  GalleryItem,
   HealthLogRecord,
   MorningCheckinRecord,
   OtLogRecord,
@@ -76,6 +88,7 @@ export const db = firebaseConfig.firestoreDatabaseId
   ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
   : getFirestore(app);
 export const auth = getAuth(app);
+export const storage = getStorage(app);
 
 export enum OperationType {
   CREATE = 'create',
@@ -2571,6 +2584,9 @@ function normalizeRoutineConfig(
 ): RoutineSystemConfig {
   if (!raw) return DEFAULT_ROUTINE_CONFIG;
   const instantTapDefaultApplied = Boolean(raw.instantTapDefaultApplied);
+  const wakeupMovedToWakeupModeApplied = Boolean(
+    raw.wakeupMovedToWakeupModeApplied
+  );
   const activeMode: RoutineMode =
     raw.activeMode === 'holiday' ||
     raw.activeMode === 'weekend' ||
@@ -2581,6 +2597,7 @@ function normalizeRoutineConfig(
     Array.isArray(raw.buttons) && raw.buttons.length > 0
       ? raw.buttons.map((b, idx) => {
           const btnId = String(b.id || `btn_${idx + 1}`);
+          const btnTitle = String(b.title || 'ปุ่มคำสั่ง');
           const rawMode =
             b.mode === 'holiday' ||
             b.mode === 'weekend' ||
@@ -2588,37 +2605,44 @@ function normalizeRoutineConfig(
             b.mode === 'suea_special'
               ? b.mode
               : 'school';
+          const isWakeupRoutineButton =
+            btnId === 'holiday_sunday_wakeup' ||
+            (!b.isSueaOnly && btnTitle.trim() === 'เช็คอินตื่นนอน');
           const resolvedMode: RoutineButtonConfig['mode'] =
-            btnId === 'holiday_sunday_wakeup' && rawMode === 'holiday'
+            !wakeupMovedToWakeupModeApplied &&
+            isWakeupRoutineButton &&
+            rawMode !== 'suea_special'
+              ? 'wakeup'
+              : btnId === 'holiday_sunday_wakeup' && rawMode === 'holiday'
               ? 'wakeup'
               : rawMode;
           return {
             id: btnId,
             mode: resolvedMode,
             period: String(b.period || 'เช้า'),
-          emoji: String(b.emoji || '🐾'),
-          title: String(b.title || 'ปุ่มคำสั่ง'),
-          ruleStart: String(b.ruleStart || '08:00'),
-          ruleEnd: String(b.ruleEnd || '08:20'),
-          lateStart: b.lateStart ? String(b.lateStart) : undefined,
-          showStart: String(b.showStart || '07:30'),
-          showEnd: String(b.showEnd || '08:50'),
-          daysOfWeek: Array.isArray(b.daysOfWeek) ? b.daysOfWeek : undefined,
-          memberPins: Array.isArray(b.memberPins) ? b.memberPins : [],
-          selectionMode:
-            b.selectionMode === 'custom_selectable'
-              ? 'custom_selectable'
-              : 'fixed_list',
-          isSueaOnly: Boolean(b.isSueaOnly),
-          verificationMethod: instantTapDefaultApplied
-            ? b.verificationMethod || 'instant_tap'
-            : 'instant_tap',
-          anonymousCode: b.anonymousCode ? String(b.anonymousCode) : '1234',
-          penaltyType: b.penaltyType || 'fine',
-          finePerMinute: Number(b.finePerMinute) || 0,
-          maxFineBaht: Number(b.maxFineBaht) || 0,
-          enabled: b.enabled !== undefined ? Boolean(b.enabled) : true,
-          sortOrder: Number(b.sortOrder) || idx + 1,
+            emoji: String(b.emoji || '🐾'),
+            title: btnTitle,
+            ruleStart: String(b.ruleStart || '08:00'),
+            ruleEnd: String(b.ruleEnd || '08:20'),
+            lateStart: b.lateStart ? String(b.lateStart) : undefined,
+            showStart: String(b.showStart || '07:30'),
+            showEnd: String(b.showEnd || '08:50'),
+            daysOfWeek: Array.isArray(b.daysOfWeek) ? b.daysOfWeek : undefined,
+            memberPins: Array.isArray(b.memberPins) ? b.memberPins : [],
+            selectionMode:
+              b.selectionMode === 'custom_selectable'
+                ? 'custom_selectable'
+                : 'fixed_list',
+            isSueaOnly: Boolean(b.isSueaOnly),
+            verificationMethod: instantTapDefaultApplied
+              ? b.verificationMethod || 'instant_tap'
+              : 'instant_tap',
+            anonymousCode: b.anonymousCode ? String(b.anonymousCode) : '1234',
+            penaltyType: b.penaltyType || 'fine',
+            finePerMinute: Number(b.finePerMinute) || 0,
+            maxFineBaht: Number(b.maxFineBaht) || 0,
+            enabled: b.enabled !== undefined ? Boolean(b.enabled) : true,
+            sortOrder: Number(b.sortOrder) || idx + 1,
           };
         })
       : DEFAULT_ROUTINE_BUTTONS;
@@ -2629,6 +2653,7 @@ function normalizeRoutineConfig(
     lastAutoCleanupCycleKey: raw.lastAutoCleanupCycleKey || '',
     lastFridaySummaryCycleKey: raw.lastFridaySummaryCycleKey || '',
     instantTapDefaultApplied,
+    wakeupMovedToWakeupModeApplied,
     updatedByPin: raw.updatedByPin,
     updatedAt: raw.updatedAt,
   };
@@ -3200,3 +3225,344 @@ export async function deleteSecretPromptVaultEntry(id: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// --- BARNHEM Gallery & Student Achievements ---
+export const DEFAULT_GALLERY_CATEGORIES: Array<{
+  id: string;
+  name: string;
+  order: number;
+}> = [
+  { id: 'cat_foundation', name: 'กิจกรรมในมูลนิธิ', order: 1 },
+  { id: 'cat_school', name: 'กิจกรรมที่โรงเรียน', order: 2 },
+];
+
+export async function ensureDefaultGalleryCategories(): Promise<void> {
+  const path = 'gallery_categories';
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, path),
+        where('order', '>=', 0),
+        limit(5)
+      )
+    );
+    if (!snap.empty) return;
+    await Promise.all(
+      DEFAULT_GALLERY_CATEGORIES.map((cat) =>
+        setDoc(doc(db, path, cat.id), {
+          id: cat.id,
+          name: cat.name,
+          order: cat.order,
+          createdAt: serverTimestamp(),
+        })
+      )
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeGalleryCategories(
+  onData: (categories: GalleryCategory[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'gallery_categories';
+  const q = query(
+    collection(db, colName),
+    where('order', '>=', 0),
+    limit(50)
+  );
+  let seededChecked = false;
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (snap.empty && !seededChecked) {
+        seededChecked = true;
+        void ensureDefaultGalleryCategories().catch((err) => {
+          onError?.(err instanceof Error ? err : new Error('ไม่สามารถสร้างหัวข้อเริ่มต้นได้'));
+        });
+        return;
+      }
+      seededChecked = true;
+      const list = snap.docs.map((d) => {
+        const data = d.data() as Omit<GalleryCategory, 'id'> & { id?: string };
+        return {
+          ...data,
+          id: data.id || d.id,
+        };
+      });
+      list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      onData(list);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export async function createGalleryCategory(params: {
+  name: string;
+  order?: number;
+}): Promise<string> {
+  const path = 'gallery_categories';
+  const cleanName = params.name.trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('กรุณาระบุชื่อหัวข้อ');
+  }
+  try {
+    const newRef = doc(collection(db, path));
+    await setDoc(newRef, {
+      id: newRef.id,
+      name: cleanName,
+      order: Math.max(0, Math.min(1000, Number(params.order) || 10)),
+      createdAt: serverTimestamp(),
+    });
+    return newRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateGalleryCategory(params: {
+  id: string;
+  name: string;
+  order?: number;
+}): Promise<void> {
+  const cleanName = params.name.trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('กรุณาระบุชื่อหัวข้อ');
+  }
+  const path = `gallery_categories/${params.id}`;
+  try {
+    const payload: { name: string; order?: number } = { name: cleanName };
+    if (params.order !== undefined) {
+      payload.order = Math.max(0, Math.min(1000, Number(params.order) || 1));
+    }
+    await updateDoc(doc(db, 'gallery_categories', params.id), payload);
+
+    // Sync categoryName across existing items in this category
+    const itemSnap = await getDocs(
+      query(
+        collection(db, 'gallery_items'),
+        where('likes', '>=', 0),
+        limit(200)
+      )
+    );
+    const matching = itemSnap.docs.filter(
+      (d) => (d.data() as { categoryId?: string }).categoryId === params.id
+    );
+    await Promise.all(
+      matching.map((d) => updateDoc(d.ref, { categoryName: cleanName }))
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteGalleryCategory(categoryId: string): Promise<void> {
+  const path = `gallery_categories/${categoryId}`;
+  try {
+    await deleteDoc(doc(db, 'gallery_categories', categoryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function uploadGalleryImageToStorage(
+  blob: Blob
+): Promise<{ imageUrl: string; storagePath: string }> {
+  const fileKey = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
+  const storagePath = `barnhem_gallery/${fileKey}`;
+  const storageRef = ref(storage, storagePath);
+  await uploadBytes(storageRef, blob, {
+    contentType: 'image/jpeg',
+    cacheControl: 'public,max-age=31536000',
+  });
+  const imageUrl = await getDownloadURL(storageRef);
+  return { imageUrl, storagePath };
+}
+
+async function deleteGalleryStorageFileSafely(storagePath?: string): Promise<void> {
+  if (!storagePath || !storagePath.startsWith('barnhem_gallery/')) return;
+  try {
+    await deleteObject(ref(storage, storagePath));
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code !== 'storage/object-not-found') {
+      console.warn('Could not delete gallery image from Storage:', err);
+    }
+  }
+}
+
+export function subscribeGalleryItems(
+  onData: (items: GalleryItem[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'gallery_items';
+  const q = query(
+    collection(db, colName),
+    where('likes', '>=', 0),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => {
+        const data = d.data() as Omit<GalleryItem, 'id'> & { id?: string };
+        return {
+          ...data,
+          id: data.id || d.id,
+          likes: Number(data.likes) || 0,
+          comments: Array.isArray(data.comments) ? data.comments : [],
+        };
+      });
+      items.sort((a, b) => {
+        const dateCmp = (b.activityDate || '').localeCompare(
+          a.activityDate || ''
+        );
+        if (dateCmp !== 0) return dateCmp;
+        return (
+          getCreatedAtSortScore(b.createdAt) -
+          getCreatedAtSortScore(a.createdAt)
+        );
+      });
+      onData(items);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export async function createGalleryItem(params: {
+  categoryId: string;
+  categoryName: string;
+  title: string;
+  kidsNames: string;
+  activityDate: string;
+  description: string;
+  imageBlob: Blob;
+}): Promise<string> {
+  const path = 'gallery_items';
+  const cleanTitle = params.title.trim().slice(0, 160);
+  if (!cleanTitle) {
+    throw new Error('กรุณากรอกชื่อกิจกรรมหรือเกียรติบัตร');
+  }
+  try {
+    const { imageUrl, storagePath } = await uploadGalleryImageToStorage(
+      params.imageBlob
+    );
+    const newRef = doc(collection(db, path));
+    await setDoc(newRef, {
+      id: newRef.id,
+      categoryId: params.categoryId.trim().slice(0, 128),
+      categoryName: params.categoryName.trim().slice(0, 80),
+      title: cleanTitle,
+      kidsNames: params.kidsNames.trim().slice(0, 200),
+      activityDate: params.activityDate.trim().slice(0, 10),
+      description: params.description.trim().slice(0, 1000),
+      imageUrl,
+      storagePath,
+      likes: 0,
+      comments: [],
+      createdAt: serverTimestamp(),
+    });
+    return newRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateGalleryItem(params: {
+  id: string;
+  categoryId: string;
+  categoryName: string;
+  title: string;
+  kidsNames: string;
+  activityDate: string;
+  description: string;
+  currentImageUrl: string;
+  currentStoragePath: string;
+  newImageBlob?: Blob | null;
+}): Promise<void> {
+  const path = `gallery_items/${params.id}`;
+  const cleanTitle = params.title.trim().slice(0, 160);
+  if (!cleanTitle) {
+    throw new Error('กรุณากรอกชื่อกิจกรรมหรือเกียรติบัตร');
+  }
+  try {
+    let imageUrl = params.currentImageUrl;
+    let storagePath = params.currentStoragePath;
+    if (params.newImageBlob) {
+      const uploaded = await uploadGalleryImageToStorage(params.newImageBlob);
+      imageUrl = uploaded.imageUrl;
+      storagePath = uploaded.storagePath;
+      if (params.currentStoragePath && params.currentStoragePath !== storagePath) {
+        await deleteGalleryStorageFileSafely(params.currentStoragePath);
+      }
+    }
+    await updateDoc(doc(db, 'gallery_items', params.id), {
+      categoryId: params.categoryId.trim().slice(0, 128),
+      categoryName: params.categoryName.trim().slice(0, 80),
+      title: cleanTitle,
+      kidsNames: params.kidsNames.trim().slice(0, 200),
+      activityDate: params.activityDate.trim().slice(0, 10),
+      description: params.description.trim().slice(0, 1000),
+      imageUrl,
+      storagePath,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteGalleryItem(item: {
+  id: string;
+  storagePath?: string;
+}): Promise<void> {
+  const path = `gallery_items/${item.id}`;
+  try {
+    await deleteGalleryStorageFileSafely(item.storagePath);
+    await deleteDoc(doc(db, 'gallery_items', item.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function likeGalleryItem(itemId: string): Promise<void> {
+  const path = `gallery_items/${itemId}`;
+  try {
+    await updateDoc(doc(db, 'gallery_items', itemId), {
+      likes: increment(1),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function addGalleryComment(params: {
+  itemId: string;
+  text: string;
+  authorName?: string;
+}): Promise<void> {
+  const cleanText = params.text.trim().slice(0, 400);
+  if (!cleanText) {
+    throw new Error('กรุณาพิมพ์คำชื่นชมก่อนส่งค่ะ');
+  }
+  const cleanAuthor = (params.authorName || '').trim().slice(0, 60);
+  const path = `gallery_items/${params.itemId}`;
+  const newComment: GalleryComment = {
+    id: `c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    text: cleanText,
+    ...(cleanAuthor ? { authorName: cleanAuthor } : {}),
+    createdAtMs: Date.now(),
+  };
+  try {
+    await updateDoc(doc(db, 'gallery_items', params.itemId), {
+      comments: arrayUnion(newComment),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+

@@ -4,6 +4,7 @@ import { HappyBearCelebration } from './components/BearIcons';
 import { DeviceModeBar } from './components/DeviceModeBar';
 import { DriverStatusPage } from './components/DriverStatusPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GalleryPage } from './components/GalleryPage';
 import { HealthPage } from './components/HealthPage';
 import { HiddenPromptVault } from './components/HiddenPromptVault';
 import { HomeView } from './components/HomeView';
@@ -20,6 +21,7 @@ import {
   DEFAULT_SYSTEM_CONFIG,
   runRoutineLifecycleCheck,
   saveRoutineConfig,
+  subscribeMorningCheckins,
   subscribeRoutineConfig,
   subscribeRoutineLogs,
   subscribeRoutineUnlocks,
@@ -32,6 +34,7 @@ import {
   AppPage,
   BarnhemUser,
   DeviceMode,
+  MorningCheckinRecord,
   RoutineButtonConfig,
   RoutineLogRecord,
   RoutineSystemConfig,
@@ -50,6 +53,7 @@ const VALID_PAGES: AppPage[] = [
   'attendance',
   'leave',
   'driver',
+  'gallery',
   'settings',
 ];
 
@@ -118,6 +122,9 @@ export default function App() {
     DEFAULT_ROUTINE_CONFIG
   );
   const [routineLogs, setRoutineLogs] = useState<RoutineLogRecord[]>([]);
+  const [morningCheckins, setMorningCheckins] = useState<
+    MorningCheckinRecord[]
+  >([]);
   const [routineUnlocks, setRoutineUnlocks] = useState<RoutineUnlockRecord[]>(
     []
   );
@@ -195,6 +202,11 @@ export default function App() {
       },
       (err) => console.error('Failed to sync routine summaries:', err)
     );
+    const unsubMorningCheckins = subscribeMorningCheckins(
+      120,
+      (items) => setMorningCheckins(items),
+      (err) => console.error('Failed to sync morning check-ins:', err)
+    );
     return () => {
       unsubConfig();
       unsubTheme();
@@ -202,6 +214,7 @@ export default function App() {
       unsubRoutineLogs();
       unsubRoutineUnlocks();
       unsubRoutineSummaries();
+      unsubMorningCheckins();
     };
   }, []);
 
@@ -312,6 +325,7 @@ export default function App() {
           themeAssets={themeAssets}
           routineConfig={routineConfig}
           routineLogs={routineLogs}
+          morningCheckins={morningCheckins}
           now={now}
           onSelectMenu={(menuPage) => navigateTo(menuPage, isLineDeepLink)}
           onSelectRegister={() => navigateTo('register', isLineDeepLink)}
@@ -336,12 +350,19 @@ export default function App() {
       );
     }
 
+    if (currentPage === 'gallery') {
+      return <GalleryPage deviceMode={deviceMode} />;
+    }
+
     if (currentPage === 'wakeup') {
       return (
         <WakeupPage
           user={verifiedUser}
           deviceMode={deviceMode}
           systemConfig={systemConfig}
+          routineConfig={routineConfig}
+          routineLogs={routineLogs}
+          morningCheckins={morningCheckins}
           onSuccess={handleFormSuccess}
           onUserUpdated={(updated) => setVerifiedUser(updated)}
           onLogout={() => setVerifiedUser(null)}
@@ -427,6 +448,8 @@ export default function App() {
       ? 'bg-[#FFF9F2]'
       : currentPage === 'driver'
       ? 'bg-[#EEF9F4]'
+      : currentPage === 'gallery'
+      ? PAGE_PASTEL_THEMES.gallery.pageBg
       : !verifiedUser ||
         currentPage === 'register' ||
         currentPage === 'shopping' ||
@@ -488,15 +511,17 @@ export default function App() {
         onClick={handleEmptySpaceTap}
         className={`min-h-screen ${activePageBg} text-[#4A2E20] flex flex-col transition-colors duration-200`}
       >
-        <DeviceModeBar
-          deviceMode={deviceMode}
-          onChangeDeviceMode={handleChangeDeviceMode}
-          isLineDeepLink={isLineDeepLink}
-          isHome={currentPage === 'home'}
-          onBackHome={() => navigateTo('home', false)}
-          onOpenOverview={() => navigateTo('settings', false)}
-          onOpenQuickQa={() => setQuickQaOpen(true)}
-        />
+        {currentPage !== 'gallery' && (
+          <DeviceModeBar
+            deviceMode={deviceMode}
+            onChangeDeviceMode={handleChangeDeviceMode}
+            isLineDeepLink={isLineDeepLink}
+            isHome={currentPage === 'home'}
+            onBackHome={() => navigateTo('home', false)}
+            onOpenOverview={() => navigateTo('settings', false)}
+            onOpenQuickQa={() => setQuickQaOpen(true)}
+          />
+        )}
 
         <div className="flex-1">{renderPage()}</div>
 
@@ -506,6 +531,7 @@ export default function App() {
             deviceMode={deviceMode}
             logs={routineLogs}
             unlocks={routineUnlocks}
+            morningCheckins={morningCheckins}
             onClose={() => setActiveRoutineButton(null)}
             onCompleted={(msg, allDone, opts) => {
               if (!opts?.silent) {
@@ -530,6 +556,7 @@ export default function App() {
             logs={routineLogs}
             unlocks={routineUnlocks}
             summaries={routineSummaries}
+            morningCheckins={morningCheckins}
             onClose={() => setRoutineHubTab(null)}
             onSelectButton={(btn) => {
               setRoutineHubTab(null);

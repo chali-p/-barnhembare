@@ -4,6 +4,7 @@ import {
   AppPage,
   DEFAULT_MENU_GRID_IMAGE,
   DEFAULT_REGISTER_BANNER_IMAGE,
+  MorningCheckinRecord,
   RoutineButtonConfig,
   RoutineLogRecord,
   RoutineSystemConfig,
@@ -20,6 +21,7 @@ interface HomeViewProps {
   themeAssets: SystemThemeAssets;
   routineConfig?: RoutineSystemConfig;
   routineLogs?: RoutineLogRecord[];
+  morningCheckins?: MorningCheckinRecord[];
   now?: Date;
   onSelectMenu: (page: Exclude<AppPage, 'home' | 'register'>) => void;
   onSelectRegister: () => void;
@@ -81,6 +83,7 @@ export function HomeView({
   themeAssets,
   routineConfig = DEFAULT_ROUTINE_CONFIG,
   routineLogs = [],
+  morningCheckins = [],
   now = new Date(),
   onSelectMenu,
   onSelectRegister,
@@ -214,6 +217,7 @@ export function HomeView({
                   <RoutineBellyDock
                     routineConfig={routineConfig}
                     logs={routineLogs}
+                    morningCheckins={morningCheckins}
                     now={now}
                     onSelectButton={(btn) => onSelectRoutineButton?.(btn)}
                     onOpenHub={(tab) => onOpenRoutineHub?.(tab)}
@@ -239,6 +243,7 @@ export function HomeView({
                 <RoutineBellyDock
                   routineConfig={routineConfig}
                   logs={routineLogs}
+                  morningCheckins={morningCheckins}
                   now={now}
                   fallbackMode
                   onSelectButton={(btn) => onSelectRoutineButton?.(btn)}

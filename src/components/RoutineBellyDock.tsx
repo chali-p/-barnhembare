@@ -1,5 +1,6 @@
 import { Heart } from 'lucide-react';
 import {
+  MorningCheckinRecord,
   RoutineButtonConfig,
   RoutineLogRecord,
   RoutineSystemConfig,
@@ -9,11 +10,13 @@ import {
   getCompletedPinsForButtonToday,
   isButtonAllCompleted,
   isButtonVisibleNow,
+  isWakeupRoutineButton,
 } from '../utils/routineEngine';
 
 interface RoutineBellyDockProps {
   routineConfig: RoutineSystemConfig;
   logs: RoutineLogRecord[];
+  morningCheckins?: MorningCheckinRecord[];
   now: Date;
   fallbackMode?: boolean;
   onSelectButton?: (btn: RoutineButtonConfig) => void;
@@ -23,6 +26,7 @@ interface RoutineBellyDockProps {
 export function RoutineBellyDock({
   routineConfig,
   logs,
+  morningCheckins = [],
   now,
   fallbackMode = false,
   onOpenHub,
@@ -31,7 +35,10 @@ export function RoutineBellyDock({
 
   const activePendingCount = routineConfig.buttons.filter((btn) => {
     if (!isButtonVisibleNow(btn, routineConfig.activeMode, now)) return false;
-    const donePins = getCompletedPinsForButtonToday(btn.id, dateKey, logs);
+    const donePins = getCompletedPinsForButtonToday(btn.id, dateKey, logs, {
+      isWakeupButton: isWakeupRoutineButton(btn),
+      morningCheckins,
+    });
     return !isButtonAllCompleted(btn, donePins);
   }).length;
 

@@ -19,6 +19,7 @@ import {
   BUILT_IN_KIDS,
   BarnhemUser,
   DeviceMode,
+  MorningCheckinRecord,
   RoutineButtonConfig,
   RoutineLogRecord,
   RoutineUnlockRecord,
@@ -27,8 +28,10 @@ import {
   formatDateKeyLocal,
   getCompletedPinsForButtonToday,
   getKidEmoji,
+  getMorningCheckinPinsForDate,
   getWeekCycleKey,
   evaluateRoutineLateness,
+  isWakeupRoutineButton,
   ROUTINE_VERIFICATION_SHORT_LABELS,
 } from '../utils/routineEngine';
 import { stampDiagonalWatermark } from '../utils/imageCompress';
@@ -40,6 +43,7 @@ interface RoutineCheckinModalProps {
   deviceMode: DeviceMode;
   logs: RoutineLogRecord[];
   unlocks: RoutineUnlockRecord[];
+  morningCheckins?: MorningCheckinRecord[];
   onClose: () => void;
   onCompleted: (
     message: string,
@@ -55,6 +59,7 @@ export function RoutineCheckinModal({
   deviceMode,
   logs,
   unlocks,
+  morningCheckins = [],
   onClose,
   onCompleted,
 }: RoutineCheckinModalProps) {
@@ -71,11 +76,21 @@ export function RoutineCheckinModal({
     return () => clearInterval(timer);
   }, []);
 
+  const isWakeupBtn = useMemo(() => isWakeupRoutineButton(button), [button]);
+
+  const morningCheckedPinsToday = useMemo(() => {
+    if (!isWakeupBtn) return new Set<string>();
+    return getMorningCheckinPinsForDate(morningCheckins, dateKey);
+  }, [isWakeupBtn, morningCheckins, dateKey]);
+
   const completedPins = useMemo(() => {
-    const base = getCompletedPinsForButtonToday(button.id, dateKey, logs);
+    const base = getCompletedPinsForButtonToday(button.id, dateKey, logs, {
+      isWakeupButton: isWakeupBtn,
+      morningCheckins,
+    });
     for (const p of optimisticDonePins) base.add(p);
     return base;
-  }, [button.id, dateKey, logs, optimisticDonePins]);
+  }, [button.id, dateKey, logs, optimisticDonePins, isWakeupBtn, morningCheckins]);
 
   const isUnlockedByNanny = useMemo(
     () =>
@@ -131,6 +146,12 @@ export function RoutineCheckinModal({
   };
 
   const commitCheckin = async (member: { pin: string; nickname: string }, photoUrl?: string) => {
+    if (morningCheckedPinsToday.has(member.pin)) {
+      setErrorMsg(
+        `${member.nickname} ยืนยันตัวตนไปแล้วว่าตื่นแล้ว (ผ่านช่องเช็กอินตื่นเช้า) ไม่สามารถทำรายการซ้ำได้ค่ะ`
+      );
+      return;
+    }
     if (completedPins.has(member.pin)) {
       setErrorMsg(`${member.nickname} กดยืนยันรอบนี้ไปแล้ว (กดซ้ำไม่ได้)`);
       return;
@@ -466,10 +487,17 @@ export function RoutineCheckinModal({
               </div>
             )}
 
+            {isWakeupBtn && morningCheckedPinsToday.size > 0 && (
+              <div className="rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] px-3 py-2 text-[11px] font-semibold text-[#1F5A4F]">
+                เชื่อมสถานะกับช่อง &ldquo;เช็กอินตื่นเช้า&rdquo; อัตโนมัติ — น้องที่ยืนยันตื่นแล้วจะไม่สามารถกดซ้ำได้ค่ะ
+              </div>
+            )}
+
             {/* Member Grid (Roomy touch area + fitting kid emoji + crisp checkmark) */}
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
               {buttonMembers.map((m) => {
                 const done = completedPins.has(m.pin);
+                const doneViaMorning = morningCheckedPinsToday.has(m.pin);
                 const instantTap =
                   button.verificationMethod === 'instant_tap' ||
                   button.verificationMethod === 'nanny_unlock_persistent';
@@ -502,7 +530,14 @@ export function RoutineCheckinModal({
                       <span className="text-xl sm:text-2xl leading-none shrink-0">
                         {kidEmoji}
                       </span>
-                      <span className="truncate">{m.nickname}</span>
+                      <span className="min-w-0 text-left">
+                        <span className="block truncate">{m.nickname}</span>
+                        {doneViaMorning && (
+                          <span className="block text-[10px] font-semibold text-[#287863] truncate">
+                            ตื่นแล้ว (เช็กอินตื่นเช้า)
+                          </span>
+                        )}
+                      </span>
                     </span>
                     {done && (
                       <span className="w-7 h-7 rounded-full bg-[#388575] text-white flex items-center justify-center shrink-0 shadow-xs">

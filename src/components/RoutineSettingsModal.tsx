@@ -29,6 +29,7 @@ import {
 import {
   BUILT_IN_KIDS,
   BarnhemUser,
+  MorningCheckinRecord,
   RoutineButtonConfig,
   RoutineLogRecord,
   RoutineMode,
@@ -61,6 +62,7 @@ import {
   isButtonAllCompleted,
   isButtonScheduledDay,
   isButtonVisibleNow,
+  isWakeupRoutineButton,
 } from '../utils/routineEngine';
 import { formatThaiDateTime } from '../utils/imageCompress';
 import { BearAlertBox, BearPawIcon } from './BearIcons';
@@ -71,6 +73,7 @@ interface RoutineSettingsModalProps {
   logs: RoutineLogRecord[];
   unlocks: RoutineUnlockRecord[];
   summaries: RoutineWeeklySummaryRecord[];
+  morningCheckins?: MorningCheckinRecord[];
   onClose: () => void;
   onSelectButton: (btn: RoutineButtonConfig) => void;
 }
@@ -108,6 +111,7 @@ export function RoutineSettingsModal({
   logs,
   unlocks,
   summaries,
+  morningCheckins = [],
   onClose,
   onSelectButton,
 }: RoutineSettingsModalProps) {
@@ -479,7 +483,10 @@ export function RoutineSettingsModal({
   );
 
   const renderTodayCard = (btn: RoutineButtonConfig) => {
-    const completed = getCompletedPinsForButtonToday(btn.id, dateKey, logs);
+    const completed = getCompletedPinsForButtonToday(btn.id, dateKey, logs, {
+      isWakeupButton: isWakeupRoutineButton(btn),
+      morningCheckins,
+    });
     const allDone = isButtonAllCompleted(btn, completed);
     const visibleNow = isButtonVisibleNow(btn, routineConfig.activeMode, now);
     const scheduledToday = isButtonScheduledDay(btn, now);

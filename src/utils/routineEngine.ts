@@ -1,5 +1,6 @@
 import {
   BUILT_IN_KIDS,
+  MorningCheckinRecord,
   RoutineButtonConfig,
   RoutineLogRecord,
   RoutineMemberPenaltySummary,
@@ -409,6 +410,7 @@ export const DEFAULT_ROUTINE_CONFIG: RoutineSystemConfig = {
   lastAutoCleanupCycleKey: '',
   lastFridaySummaryCycleKey: '',
   instantTapDefaultApplied: true,
+  wakeupMovedToWakeupModeApplied: true,
 };
 
 export function parseHHMMToMinutes(hhmm: string): number {
@@ -456,15 +458,76 @@ export function isButtonVisibleNow(
   return isWithinTimeWindow(now, button.showStart, button.showEnd);
 }
 
+export function isWakeupRoutineButton(
+  button: Pick<RoutineButtonConfig, 'id' | 'mode' | 'title'>
+): boolean {
+  return (
+    button.id === 'holiday_sunday_wakeup' ||
+    button.id === 'suea_sunday_wakeup' ||
+    button.mode === 'wakeup' ||
+    (button.title || '').includes('เช็คอินตื่นนอน')
+  );
+}
+
+export function getMorningCheckinPinsForDate(
+  morningCheckins: MorningCheckinRecord[],
+  dateKey: string
+): Set<string> {
+  const set = new Set<string>();
+  for (const row of morningCheckins) {
+    if (row.checkedInDate === dateKey && row.userId) {
+      set.add(row.userId);
+    }
+  }
+  return set;
+}
+
+export function getRoutineWakeupPinsForDate(
+  routineConfig: RoutineSystemConfig,
+  logs: RoutineLogRecord[],
+  dateKey: string
+): Set<string> {
+  const wakeupButtonIds = new Set(
+    routineConfig.buttons
+      .filter((b) => isWakeupRoutineButton(b))
+      .map((b) => b.id)
+  );
+  const set = new Set<string>();
+  for (const log of logs) {
+    if (log.dateKey !== dateKey) continue;
+    const isWakeupLog =
+      wakeupButtonIds.has(log.buttonId) ||
+      log.buttonId === 'holiday_sunday_wakeup' ||
+      log.buttonId === 'suea_sunday_wakeup' ||
+      log.mode === 'wakeup' ||
+      (log.buttonTitle || '').includes('เช็คอินตื่นนอน');
+    if (isWakeupLog && log.userId) {
+      set.add(log.userId);
+    }
+  }
+  return set;
+}
+
 export function getCompletedPinsForButtonToday(
   buttonId: string,
   dateKey: string,
-  logs: RoutineLogRecord[]
+  logs: RoutineLogRecord[],
+  morningSync?: {
+    isWakeupButton?: boolean;
+    morningCheckins?: MorningCheckinRecord[];
+  }
 ): Set<string> {
   const set = new Set<string>();
   for (const log of logs) {
     if (log.buttonId === buttonId && log.dateKey === dateKey) {
       set.add(log.userId);
+    }
+  }
+  if (morningSync?.isWakeupButton && morningSync.morningCheckins) {
+    for (const row of morningSync.morningCheckins) {
+      if (row.checkedInDate === dateKey && row.userId) {
+        set.add(row.userId);
+      }
     }
   }
   return set;

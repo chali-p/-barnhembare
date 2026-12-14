@@ -21,6 +21,7 @@ import {
   getKidNameByPin,
   getWeekCycleKey,
   isButtonScheduledDay,
+  isWakeupRoutineButton,
 } from './routineEngine';
 
 export interface QuickQaDataset {
@@ -361,7 +362,11 @@ function buildMissingAnswer(
     const donePins = getCompletedPinsForButtonToday(
       btn.id,
       todayKey,
-      dataset.routineLogs
+      dataset.routineLogs,
+      {
+        isWakeupButton: isWakeupRoutineButton(btn),
+        morningCheckins: dataset.wakeups,
+      }
     );
     const missingPins = btn.memberPins.filter((pin) => !donePins.has(pin));
     if (missingPins.length > 0 && missingPins.length < btn.memberPins.length) {

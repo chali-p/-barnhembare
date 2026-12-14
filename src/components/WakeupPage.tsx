@@ -10,7 +10,6 @@ import {
   ShieldCheck,
   Smartphone,
   Sun,
-  Tablet,
   Trash2,
   Unlock,
   UserPlus,
@@ -31,11 +30,18 @@ import {
   DeviceMode,
   MorningCheckinRecord,
   PIN_VERIFIED_WAKEUP_TOKEN,
+  RoutineLogRecord,
+  RoutineSystemConfig,
   SystemConfig,
   formatKidDisplayName,
   hasMobilePhone,
   isManagerUser,
 } from '../types';
+import {
+  DEFAULT_ROUTINE_CONFIG,
+  getMorningCheckinPinsForDate,
+  getRoutineWakeupPinsForDate,
+} from '../utils/routineEngine';
 import {
   formatThaiDateTime,
   getTodayDateInput,
@@ -50,6 +56,9 @@ interface WakeupPageProps {
   user: BarnhemUser | null;
   deviceMode: DeviceMode;
   systemConfig: SystemConfig;
+  routineConfig?: RoutineSystemConfig;
+  routineLogs?: RoutineLogRecord[];
+  morningCheckins?: MorningCheckinRecord[];
   onSuccess: (
     message: string,
     options?: { returnHome?: boolean; keepUser?: boolean }
@@ -59,9 +68,6 @@ interface WakeupPageProps {
   onGoRegister?: () => void;
 }
 
-const NO_MOBILE_KIDS: BarnhemDirectoryUser[] = BUILT_IN_KIDS.filter(
-  (k) => !k.hasMobile
-);
 const MOBILE_KIDS: BarnhemDirectoryUser[] = BUILT_IN_KIDS.filter(
   (k) => k.hasMobile
 );
@@ -70,6 +76,9 @@ export function WakeupPage({
   user,
   deviceMode,
   systemConfig,
+  routineConfig = DEFAULT_ROUTINE_CONFIG,
+  routineLogs = [],
+  morningCheckins = [],
   onSuccess,
   onUserUpdated,
   onLogout,
@@ -158,28 +167,43 @@ export function WakeupPage({
   }, [canManage, isUnlocked]);
 
   const todayDateStr = getTodayDateInput();
+  const effectiveWakeups = useMemo(() => {
+    const map = new Map<string, MorningCheckinRecord>();
+    for (const row of morningCheckins) map.set(row.id, row);
+    for (const row of recentWakeups) map.set(row.id, row);
+    return Array.from(map.values());
+  }, [morningCheckins, recentWakeups]);
+
+  const todayMorningCheckedPins = useMemo(
+    () => getMorningCheckinPinsForDate(effectiveWakeups, todayDateStr),
+    [effectiveWakeups, todayDateStr]
+  );
+
+  const todayRoutineWakeupPins = useMemo(
+    () => getRoutineWakeupPinsForDate(routineConfig, routineLogs, todayDateStr),
+    [routineConfig, routineLogs, todayDateStr]
+  );
+
   const todayCheckedInPins = useMemo(() => {
-    const set = new Set<string>();
-    for (const row of recentWakeups) {
-      if (row.checkedInDate === todayDateStr) {
-        set.add(row.userId);
-      }
+    const set = new Set<string>(todayMorningCheckedPins);
+    for (const pin of todayRoutineWakeupPins) {
+      set.add(pin);
     }
     return set;
-  }, [recentWakeups, todayDateStr]);
+  }, [todayMorningCheckedPins, todayRoutineWakeupPins]);
 
-  // Selected kid default: logged-in kid if matched, otherwise first non-mobile tablet kid
+  // Selected kid default: logged-in mobile kid if matched, otherwise first mobile kid
   const [selectedKidPin, setSelectedKidPin] = useState<string>(() => {
     if (user?.role === 'kid') {
-      const matched = BUILT_IN_KIDS.find((k) => k.pin === user.pin);
+      const matched = MOBILE_KIDS.find((k) => k.pin === user.pin);
       if (matched) return matched.pin;
     }
-    return NO_MOBILE_KIDS[0]?.pin || BUILT_IN_KIDS[0]?.pin || '';
+    return MOBILE_KIDS[0]?.pin || '';
   });
 
   useEffect(() => {
     if (user?.role === 'kid') {
-      const matched = BUILT_IN_KIDS.find((k) => k.pin === user.pin);
+      const matched = MOBILE_KIDS.find((k) => k.pin === user.pin);
       if (matched) {
         setSelectedKidPin(matched.pin);
         setDirectPinMode(false);
@@ -187,16 +211,19 @@ export function WakeupPage({
     }
   }, [user]);
 
-  const isCustomLoggedKid = Boolean(
+  const isNonMobileLoggedKid = Boolean(
+    user && user.role === 'kid' && !hasMobilePhone(user)
+  );
+
+  const isCustomLoggedMobileKid = Boolean(
     user &&
       user.role === 'kid' &&
-      !BUILT_IN_KIDS.some((k) => k.pin === user.pin)
+      hasMobilePhone(user) &&
+      !MOBILE_KIDS.some((k) => k.pin === user.pin)
   );
 
   const selectedBuiltInKid =
-    BUILT_IN_KIDS.find((k) => k.pin === selectedKidPin) ||
-    NO_MOBILE_KIDS[0] ||
-    BUILT_IN_KIDS[0];
+    MOBILE_KIDS.find((k) => k.pin === selectedKidPin) || MOBILE_KIDS[0];
 
   const activeKidProfile: {
     pin: string;
@@ -204,11 +231,11 @@ export function WakeupPage({
     hasMobile: boolean;
     position?: BarnhemUser['position'];
     displayName: string;
-  } = isCustomLoggedKid && user
+  } = isCustomLoggedMobileKid && user
     ? {
         pin: user.pin,
         nickname: user.nickname,
-        hasMobile: hasMobilePhone(user),
+        hasMobile: true,
         position: user.position,
         displayName: formatKidDisplayName(user.nickname, user),
       }
@@ -223,16 +250,20 @@ export function WakeupPage({
         ),
       };
 
-  // Non-mobile kids ONLY have PIN mode. Mobile kids have 2 modes (PIN & Photo) controlled by Admin settings.
+  const activeKidAlreadyChecked = todayCheckedInPins.has(activeKidProfile.pin);
+  const activeKidCheckedViaRoutine = todayRoutineWakeupPins.has(
+    activeKidProfile.pin
+  );
+
+  // Mobile kids have 2 selectable modes (PIN & Photo).
   const canKidUsePhoto = activeKidProfile.hasMobile && allowPhoto;
-  const canKidUsePin = !activeKidProfile.hasMobile || allowPin;
-  const effectiveMethod: 'pin' | 'photo' = !activeKidProfile.hasMobile
-    ? 'pin'
-    : canKidUsePin && canKidUsePhoto
-    ? mobileCheckinMethod
-    : canKidUsePhoto
-    ? 'photo'
-    : 'pin';
+  const canKidUsePin = allowPin || !allowPhoto;
+  const effectiveMethod: 'pin' | 'photo' =
+    canKidUsePin && canKidUsePhoto
+      ? mobileCheckinMethod
+      : canKidUsePhoto
+      ? 'photo'
+      : 'pin';
 
   const todayLabel = new Intl.DateTimeFormat('th-TH', {
     weekday: 'long',
@@ -262,6 +293,19 @@ export function WakeupPage({
     hasMobile: boolean;
     position?: BarnhemUser['position'];
   }) => {
+    if (todayCheckedInPins.has(target.pin)) {
+      const viaRoutine = todayRoutineWakeupPins.has(target.pin);
+      setErrorMsg(
+        `"${target.displayName}" ยืนยันตัวตนไปแล้วว่าตื่นแล้ว (${
+          viaRoutine
+            ? 'ผ่านปุ่มคำสั่ง "เช็คอินตื่นนอน"'
+            : 'ผ่านช่อง "เช็กอินตื่นเช้า"'
+        }) ไม่สามารถทำรายการซ้ำได้ค่ะ`
+      );
+      setPinInput('');
+      return;
+    }
+
     const targetUser: BarnhemUser = {
       userId: target.pin,
       pin: target.pin,
@@ -327,10 +371,30 @@ export function WakeupPage({
           triggerPinError('ไม่พบรหัสนี้ กรุณากดลงทะเบียนใช้งานครั้งแรก', true);
           return;
         }
+        if (found.role === 'kid' && !hasMobilePhone(found)) {
+          triggerPinError(
+            'ช่องเช็กอินตื่นเช้านี้เปิดเฉพาะน้องที่มีโทรศัพท์มือถือเท่านั้นค่ะ น้องที่ไม่มีมือถือสามารถกดชื่อเช็กอินที่ปุ่มคำสั่ง "เช็คอินตื่นนอน" หน้าหลักได้เลยนะคะ',
+            false
+          );
+          return;
+        }
+        if (todayCheckedInPins.has(found.pin)) {
+          const viaRoutine = todayRoutineWakeupPins.has(found.pin);
+          const foundName = formatKidDisplayName(found.nickname, found);
+          triggerPinError(
+            `"${foundName}" ยืนยันตัวตนไปแล้วว่าตื่นแล้ว (${
+              viaRoutine
+                ? 'ผ่านปุ่มคำสั่ง "เช็คอินตื่นนอน"'
+                : 'ผ่านช่อง "เช็กอินตื่นเช้า"'
+            }) ไม่สามารถทำรายการซ้ำได้ค่ะ`,
+            false
+          );
+          return;
+        }
         onUserUpdated?.(found);
         setPinInput('');
         setDirectPinMode(false);
-        const matched = BUILT_IN_KIDS.find((k) => k.pin === found.pin);
+        const matched = MOBILE_KIDS.find((k) => k.pin === found.pin);
         if (matched) {
           setSelectedKidPin(matched.pin);
         }
@@ -452,6 +516,17 @@ export function WakeupPage({
     if (!isUnlocked) {
       setErrorMsg(
         'จันทร์–เสาร์ ไม่มีเช็กอินตื่นเช้าค่ะ · เปิดเฉพาะวันอาทิตย์ เวลา 08:00 - 08:20 น.'
+      );
+      return;
+    }
+    if (todayCheckedInPins.has(activeKidProfile.pin)) {
+      const viaRoutine = todayRoutineWakeupPins.has(activeKidProfile.pin);
+      setErrorMsg(
+        `"${activeKidProfile.displayName}" ยืนยันตัวตนไปแล้วว่าตื่นแล้ว (${
+          viaRoutine
+            ? 'ผ่านปุ่มคำสั่ง "เช็คอินตื่นนอน"'
+            : 'ผ่านช่อง "เช็กอินตื่นเช้า"'
+        }) ไม่สามารถทำรายการซ้ำได้ค่ะ`
       );
       return;
     }
@@ -587,7 +662,9 @@ export function WakeupPage({
 
   const renderKidButton = (kid: BarnhemDirectoryUser) => {
     const active = !directPinMode && activeKidProfile.pin === kid.pin;
-    const checkedToday = todayCheckedInPins.has(kid.pin);
+    const checkedRoutine = todayRoutineWakeupPins.has(kid.pin);
+    const checkedMorning = todayMorningCheckedPins.has(kid.pin);
+    const checkedToday = checkedRoutine || checkedMorning;
     const label = formatKidDisplayName(kid.nickname, kid);
     return (
       <button
@@ -609,7 +686,9 @@ export function WakeupPage({
               active ? 'text-white/90' : 'text-[#287863]'
             }`}
           >
-            ✅ เช็กอินแล้ว
+            {checkedRoutine && !checkedMorning
+              ? '✅ ตื่นแล้ว (ปุ่มคำสั่ง)'
+              : '✅ ตื่นแล้ว'}
           </span>
         )}
       </button>
@@ -629,8 +708,8 @@ export function WakeupPage({
           เปิดเช็กอินเฉพาะวันอาทิตย์ เวลา 08:00 - 08:20 น. เท่านั้น
         </p>
         <p className="text-xs text-[#7C5C4C] leading-relaxed">
-          วันอาทิตย์น้องที่ไม่มีมือถือสามารถกดชื่อตัวเองบนแท็บเล็ตพี่เลี้ยงแล้วใส่รหัส PIN 4 หลัก
-          ส่วนน้องที่มีมือถือสามารถเลือกเช็กอินได้ทั้งรหัส PIN หรือถ่ายรูปค่ะ
+          ช่องนี้เปิดเฉพาะน้องที่มีโทรศัพท์มือถือ (เลือกเช็กอินได้ 2 แบบ: ใส่รหัส PIN หรือ ถ่ายรูป)
+          ส่วนน้องทุกคนสามารถกดชื่อเช็กอินได้ที่ปุ่มคำสั่ง &ldquo;เช็คอินตื่นนอน&rdquo; บนหน้าหลักค่ะ
         </p>
       </div>
       <button
@@ -833,49 +912,54 @@ export function WakeupPage({
           renderLockedBanner()
         ) : (
           <div className="space-y-5">
-            {/* STEP 1: KID NAME SELECTOR (Tablet & Phone) */}
+            {isNonMobileLoggedKid ? (
+              <BearAlertBox variant="warning">
+                <div className="space-y-1 text-xs sm:text-sm">
+                  <p className="font-bold text-[#5C3A21]">
+                    ช่องเช็กอินตื่นเช้านี้เปิดเฉพาะน้องที่มีโทรศัพท์มือถือเท่านั้นค่ะ
+                  </p>
+                  <p className="text-[#7C5C4C]">
+                    น้องที่ไม่มีโทรศัพท์มือถือสามารถกดชื่อเช็กอินได้ทันทีที่ปุ่มคำสั่ง{' '}
+                    <span className="font-bold text-[#5C3A21]">
+                      &ldquo;เช็คอินตื่นนอน&rdquo;
+                    </span>{' '}
+                    บนหน้าหลักได้เลยค่ะ
+                  </p>
+                </div>
+              </BearAlertBox>
+            ) : (
+              <>
+            {/* STEP 1: KID NAME SELECTOR (Mobile-Phone Kids Only) */}
             <section className="rounded-2xl bg-[#FFF6EE] border-2 border-[#F4CEB7] p-4 space-y-4">
               <div className="flex items-start justify-between gap-2">
                 <div className="space-y-0.5">
                   <div className="flex items-center gap-1.5 text-sm font-bold text-[#5C3A21]">
                     <Users className="w-4 h-4 text-[#D65A69]" />
-                    <span>กดเลือกชื่อน้องเพื่อเช็กอินวันอาทิตย์</span>
+                    <span>เช็กอินตื่นเช้า (เฉพาะน้องที่มีโทรศัพท์มือถือ)</span>
                   </div>
                   <p className="text-xs text-[#7C5C4C]">
-                    พี่เลี้ยงเปิดหน้านี้บนแท็บเล็ตให้น้องกดชื่อตัวเองได้เลยค่ะ
+                    เลือกชื่อตัวเองแล้วเลือกเช็กอินได้ 2 แบบ (ใส่รหัส PIN หรือ ถ่ายรูป) · น้องที่ไม่มีมือถือให้กดชื่อผ่านปุ่มคำสั่ง &ldquo;เช็คอินตื่นนอน&rdquo; หน้าหลักค่ะ
                   </p>
                 </div>
                 <span className="shrink-0 px-2.5 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[11px] font-bold text-[#8F2835]">
-                  {todayCheckedInPins.size}/{BUILT_IN_KIDS.length} คน
+                  {
+                    MOBILE_KIDS.filter((k) => todayCheckedInPins.has(k.pin))
+                      .length
+                  }
+                  /{MOBILE_KIDS.length} คน
                 </span>
               </div>
 
-              {/* Group 1: Kids WITHOUT Mobile (Tablet PIN-only) */}
-              <div className="space-y-2 rounded-2xl bg-white/80 border border-[#EAD5C3] p-3">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#5C3A21]">
-                    <Tablet className="w-4 h-4 text-[#C85A2B]" />
-                    <span>กลุ่มไม่มีมือถือ — กดชื่อบนแท็บเล็ต (7 คน)</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-lg bg-[#FFF3E8] border border-[#F4CEB7] text-[10px] font-bold text-[#C85A2B]">
-                    ใส่รหัสผ่าน (PIN) เท่านั้น
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                  {NO_MOBILE_KIDS.map(renderKidButton)}
-                </div>
-              </div>
-
-              {/* Group 2: Kids WITH Mobile (2 modes: PIN & Photo) */}
+              {/* Mobile-Phone Kids Group ONLY */}
               <div className="space-y-2 rounded-2xl bg-white/80 border border-[#EAD5C3] p-3">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-[#5C3A21]">
                     <Smartphone className="w-4 h-4 text-[#2E6FA3]" />
-                    <span>กลุ่มมีมือถือ 📱 (8 คน)</span>
+                    <span>น้องที่มีโทรศัพท์มือถือ 📱 ({MOBILE_KIDS.length} คน)</span>
                   </div>
                   <span className="px-2 py-0.5 rounded-lg bg-[#DBEEFC] border border-[#A9D4F5] text-[10px] font-bold text-[#2E6FA3]">
                     {allowPin && allowPhoto
-                      ? '2 โหมด: รหัส PIN / ถ่ายรูป'
+                      ? 'เลือกได้ 2 แบบ: รหัส PIN / ถ่ายรูป'
                       : allowPhoto
                       ? 'โหมดถ่ายรูปเท่านั้น'
                       : 'โหมดรหัส PIN เท่านั้น'}
@@ -886,7 +970,7 @@ export function WakeupPage({
                 </div>
               </div>
 
-              {/* Discreet button for newly registered kids */}
+              {/* Discreet button for newly registered mobile kids */}
               <button
                 type="button"
                 onClick={() => {
@@ -904,18 +988,18 @@ export function WakeupPage({
                 <KeyRound className="w-3.5 h-3.5" />
                 <span>
                   {directPinMode
-                    ? 'กลับไปเลือกรายชื่อน้องด้านบน'
-                    : 'น้องที่ลงทะเบียนใหม่ (ไม่มีชื่อด้านบน) — กรอกรหัส PIN ตรง'}
+                    ? 'กลับไปเลือกรายชื่อน้องที่มีมือถือด้านบน'
+                    : 'น้องที่มีมือถือที่ลงทะเบียนใหม่ — กรอกรหัส PIN ตรง'}
                 </span>
               </button>
             </section>
 
-            {/* STEP 2: DIRECT PIN ENTRY FOR NEWLY REGISTERED KIDS */}
+            {/* STEP 2: DIRECT PIN ENTRY FOR NEWLY REGISTERED MOBILE KIDS */}
             {directPinMode ? (
               <div className="space-y-3">
                 {renderKeypad(
-                  'กรอกรหัส PIN 4 หลักของบัญชีที่ลงทะเบียนใหม่',
-                  'ระบบจะตรวจสอบชื่อและสิทธิ์โหมดเช็กอินให้อัตโนมัติ'
+                  'กรอกรหัส PIN 4 หลักของบัญชีที่ลงทะเบียนใหม่ (เฉพาะผู้มีมือถือ)',
+                  'ระบบจะตรวจสอบชื่อและสิทธิ์การใช้โทรศัพท์มือถือให้อัตโนมัติ'
                 )}
                 {onGoRegister && (
                   <div className="text-center">
@@ -931,174 +1015,175 @@ export function WakeupPage({
                 )}
               </div>
             ) : (
-              /* STEP 2: SELECTED KID CHECK-IN AREA */
+              /* STEP 2: SELECTED MOBILE KID CHECK-IN AREA */
               <div className="space-y-4">
-                {/* Active Kid Banner & Mode Rules */}
-                {!activeKidProfile.hasMobile ? (
-                  <div className="rounded-2xl bg-[#FFF3E8] border-2 border-[#F4CEB7] px-4 py-3 flex items-center justify-between gap-2">
+                <div className="space-y-2">
+                  <div className="rounded-2xl bg-[#EEF6FD] border border-[#A9D4F5] px-4 py-2.5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <Tablet className="w-4 h-4 text-[#C85A2B] shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-[#5C3A21] truncate">
-                          เช็กอินบนแท็บเล็ต: {activeKidProfile.displayName}
-                        </div>
-                        <div className="text-[11px] text-[#7C5C4C]">
-                          กลุ่มไม่มีมือถือ · มีโหมดเดียวคือใส่รหัสผ่าน (PIN 4 หลัก)
-                        </div>
-                      </div>
-                    </div>
-                    <span className="shrink-0 rounded-xl bg-white border border-[#F4CEB7] px-2.5 py-1 text-[11px] font-bold text-[#C85A2B]">
-                      PIN เท่านั้น
-                    </span>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="rounded-2xl bg-[#EEF6FD] border border-[#A9D4F5] px-4 py-2.5 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Smartphone className="w-4 h-4 text-[#2E6FA3] shrink-0" />
-                        <span className="text-sm font-bold text-[#1E4B73] truncate">
-                          เช็กอินกลุ่มมีมือถือ: {activeKidProfile.displayName}
-                        </span>
-                      </div>
-                      <span className="shrink-0 rounded-xl bg-white border border-[#A9D4F5] px-2.5 py-0.5 text-[11px] font-bold text-[#2E6FA3]">
-                        {canKidUsePin && canKidUsePhoto
-                          ? 'เลือกได้ 2 โหมด'
-                          : canKidUsePhoto
-                          ? 'โหมดถ่ายรูป'
-                          : 'โหมดรหัส PIN'}
+                      <Smartphone className="w-4 h-4 text-[#2E6FA3] shrink-0" />
+                      <span className="text-sm font-bold text-[#1E4B73] truncate">
+                        เช็กอินกลุ่มมีมือถือ: {activeKidProfile.displayName}
                       </span>
                     </div>
-
-                    {canKidUsePin && canKidUsePhoto ? (
-                      <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#FFF6EE] border-2 border-[#F4CEB7]">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMobileCheckinMethod('pin');
-                            setErrorMsg('');
-                          }}
-                          className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                            effectiveMethod === 'pin'
-                              ? 'bg-[#D65A69] text-white shadow-xs'
-                              : 'text-[#5C3A21] hover:bg-white/80'
-                          }`}
-                        >
-                          <KeyRound className="w-4 h-4 shrink-0" />
-                          <span>ใส่รหัส PIN เช็กอิน</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMobileCheckinMethod('photo');
-                            setErrorMsg('');
-                          }}
-                          className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                            effectiveMethod === 'photo'
-                              ? 'bg-[#D65A69] text-white shadow-xs'
-                              : 'text-[#5C3A21] hover:bg-white/80'
-                          }`}
-                        >
-                          <Camera className="w-4 h-4 shrink-0" />
-                          <span>ถ่ายรูปเช็กอิน</span>
-                        </button>
-                      </div>
-                    ) : null}
+                    <span className="shrink-0 rounded-xl bg-white border border-[#A9D4F5] px-2.5 py-0.5 text-[11px] font-bold text-[#2E6FA3]">
+                      {activeKidAlreadyChecked
+                        ? 'ยืนยันตื่นแล้ว'
+                        : canKidUsePin && canKidUsePhoto
+                        ? 'เลือกได้ 2 แบบ'
+                        : canKidUsePhoto
+                        ? 'โหมดถ่ายรูป'
+                        : 'โหมดรหัส PIN'}
+                    </span>
                   </div>
-                )}
 
-                {errorMsg && (
-                  <BearAlertBox variant="error">
-                    <p className="font-semibold">{errorMsg}</p>
-                  </BearAlertBox>
-                )}
-
-                {/* Optional Note */}
-                <div>
-                  <label
-                    htmlFor="wakeup-note"
-                    className="block text-xs sm:text-sm font-bold text-[#5C3A21] mb-1.5"
-                  >
-                    ข้อความเพิ่มเติม (ถ้ามี)
-                  </label>
-                  <input
-                    id="wakeup-note"
-                    type="text"
-                    maxLength={300}
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder="เช่น ตื่นสดชื่นพร้อมทานอาหารเช้าครับ"
-                    className="w-full min-h-[46px] rounded-2xl bg-[#FFF9F4] border-2 border-[#F4CEB7] px-4 py-2 text-sm text-[#5C3A21] placeholder:text-[#A98D7B] focus:outline-none focus:border-[#E58A5E]"
-                  />
+                  {!activeKidAlreadyChecked && canKidUsePin && canKidUsePhoto ? (
+                    <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#FFF6EE] border-2 border-[#F4CEB7]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileCheckinMethod('pin');
+                          setErrorMsg('');
+                        }}
+                        className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                          effectiveMethod === 'pin'
+                            ? 'bg-[#D65A69] text-white shadow-xs'
+                            : 'text-[#5C3A21] hover:bg-white/80'
+                        }`}
+                      >
+                        <KeyRound className="w-4 h-4 shrink-0" />
+                        <span>ใส่รหัส PIN เช็กอิน</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileCheckinMethod('photo');
+                          setErrorMsg('');
+                        }}
+                        className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                          effectiveMethod === 'photo'
+                            ? 'bg-[#D65A69] text-white shadow-xs'
+                            : 'text-[#5C3A21] hover:bg-white/80'
+                        }`}
+                      >
+                        <Camera className="w-4 h-4 shrink-0" />
+                        <span>ถ่ายรูปเช็กอิน</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
 
-                {/* MODE A: PIN CHECK-IN */}
-                {effectiveMethod === 'pin' && (
+                {activeKidAlreadyChecked ? (
+                  <BearAlertBox variant="success">
+                    <div className="space-y-1 text-xs sm:text-sm">
+                      <p className="font-bold text-[#1F5A4F]">
+                        {activeKidProfile.displayName} ยืนยันตัวตนไปแล้วว่าตื่นแล้วค่ะ
+                      </p>
+                      <p className="text-[#287863]">
+                        {activeKidCheckedViaRoutine
+                          ? 'รายการนี้ยืนยันแล้วผ่านปุ่มคำสั่ง "เช็คอินตื่นนอน" วันนี้ จึงไม่สามารถทำรายการในช่องนี้ซ้ำได้ค่ะ'
+                          : 'รายการนี้ยืนยันแล้วผ่านช่อง "เช็กอินตื่นเช้า" วันนี้ จึงไม่สามารถทำรายการซ้ำได้ค่ะ'}
+                      </p>
+                    </div>
+                  </BearAlertBox>
+                ) : (
                   <>
-                    {user && user.pin === activeKidProfile.pin ? (
-                      <form
-                        onSubmit={handleSubmitAlreadyLoggedPin}
-                        className="space-y-3"
+                    {errorMsg && (
+                      <BearAlertBox variant="error">
+                        <p className="font-semibold">{errorMsg}</p>
+                      </BearAlertBox>
+                    )}
+
+                    {/* Optional Note */}
+                    <div>
+                      <label
+                        htmlFor="wakeup-note"
+                        className="block text-xs sm:text-sm font-bold text-[#5C3A21] mb-1.5"
                       >
+                        ข้อความเพิ่มเติม (ถ้ามี)
+                      </label>
+                      <input
+                        id="wakeup-note"
+                        type="text"
+                        maxLength={300}
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                        placeholder="เช่น ตื่นสดชื่นพร้อมทานอาหารเช้าครับ"
+                        className="w-full min-h-[46px] rounded-2xl bg-[#FFF9F4] border-2 border-[#F4CEB7] px-4 py-2 text-sm text-[#5C3A21] placeholder:text-[#A98D7B] focus:outline-none focus:border-[#E58A5E]"
+                      />
+                    </div>
+
+                    {/* MODE A: PIN CHECK-IN */}
+                    {effectiveMethod === 'pin' && (
+                      <>
+                        {user && user.pin === activeKidProfile.pin ? (
+                          <form
+                            onSubmit={handleSubmitAlreadyLoggedPin}
+                            className="space-y-3"
+                          >
+                            <button
+                              type="submit"
+                              disabled={submitting}
+                              className="w-full min-h-[54px] rounded-2xl bg-[#D65A69] text-white font-bold text-base px-6 py-3.5 flex items-center justify-center gap-2 shadow-sm hover:bg-[#C24A59] active:scale-[0.98] transition-all disabled:opacity-50"
+                            >
+                              <BearPawIcon className="w-5 h-5" />
+                              <span>
+                                {submitting
+                                  ? 'กำลังบันทึกเช็กอิน...'
+                                  : `ยืนยันเช็กอินด้วยรหัส PIN (${activeKidProfile.displayName})`}
+                              </span>
+                              <CheckCircle2 className="w-5 h-5" />
+                            </button>
+                          </form>
+                        ) : (
+                          renderKeypad(
+                            `ใส่รหัสผ่าน (PIN 4 หลัก) ของ "${activeKidProfile.displayName}"`,
+                            'กดรหัส PIN 4 หลักครบแล้ว ระบบจะยืนยันเช็กอินตื่นเช้าให้อัตโนมัติ'
+                          )
+                        )}
+                      </>
+                    )}
+
+                    {/* MODE B: PHOTO CHECK-IN (Mobile Kids Only) */}
+                    {effectiveMethod === 'photo' && canKidUsePhoto && (
+                      <form onSubmit={handleSubmitPhoto} className="space-y-4">
+                        <div className="rounded-2xl bg-[#FFF6EE] border border-[#F4CEB7] p-3.5 flex items-center gap-2.5 text-xs sm:text-sm text-[#5C3A21]">
+                          <Sun className="w-5 h-5 text-[#D98A36] shrink-0" />
+                          <span>
+                            {isWithinWindow
+                              ? 'สุขสันต์วันอาทิตย์ 08:00 - 08:20 น.! พร้อมถ่ายรูปเช็กอินตื่นเช้าแล้ว'
+                              : 'โหมดถ่ายรูปเช็กอิน (ประทับลายน้ำเวลาจริงอัตโนมัติ)'}
+                          </span>
+                        </div>
+
+                        <CameraCapture
+                          deviceMode={deviceMode}
+                          photoDataUrl={previewPhotoUrl}
+                          onCapture={(url) => void handleCapturedPhoto(url)}
+                          label={`ถ่ายรูปยืนยันตอนตื่นเช้า (${activeKidProfile.displayName})`}
+                          maxDimension={800}
+                          quality={0.75}
+                        />
+
                         <button
                           type="submit"
-                          disabled={submitting}
+                          disabled={submitting || !rawPhotoDataUrl}
                           className="w-full min-h-[54px] rounded-2xl bg-[#D65A69] text-white font-bold text-base px-6 py-3.5 flex items-center justify-center gap-2 shadow-sm hover:bg-[#C24A59] active:scale-[0.98] transition-all disabled:opacity-50"
                         >
                           <BearPawIcon className="w-5 h-5" />
                           <span>
                             {submitting
-                              ? 'กำลังบันทึกเช็กอิน...'
-                              : `ยืนยันเช็กอินด้วยรหัส PIN (${activeKidProfile.displayName})`}
+                              ? 'กำลังประทับลายน้ำและส่งรูป...'
+                              : `ยืนยันส่งรูปเช็กอิน (${activeKidProfile.displayName})`}
                           </span>
                           <CheckCircle2 className="w-5 h-5" />
                         </button>
                       </form>
-                    ) : (
-                      renderKeypad(
-                        `ใส่รหัสผ่าน (PIN 4 หลัก) ของ "${activeKidProfile.displayName}"`,
-                        'กดรหัส PIN 4 หลักครบแล้ว ระบบจะยืนยันเช็กอินตื่นเช้าให้อัตโนมัติ'
-                      )
                     )}
                   </>
                 )}
-
-                {/* MODE B: PHOTO CHECK-IN (Mobile Kids Only) */}
-                {effectiveMethod === 'photo' && canKidUsePhoto && (
-                  <form onSubmit={handleSubmitPhoto} className="space-y-4">
-                    <div className="rounded-2xl bg-[#FFF6EE] border border-[#F4CEB7] p-3.5 flex items-center gap-2.5 text-xs sm:text-sm text-[#5C3A21]">
-                      <Sun className="w-5 h-5 text-[#D98A36] shrink-0" />
-                      <span>
-                        {isWithinWindow
-                          ? 'สุขสันต์วันอาทิตย์ 08:00 - 08:20 น.! พร้อมถ่ายรูปเช็กอินตื่นเช้าแล้ว'
-                          : 'โหมดถ่ายรูปเช็กอิน (ประทับลายน้ำเวลาจริงอัตโนมัติ)'}
-                      </span>
-                    </div>
-
-                    <CameraCapture
-                      deviceMode={deviceMode}
-                      photoDataUrl={previewPhotoUrl}
-                      onCapture={(url) => void handleCapturedPhoto(url)}
-                      label={`ถ่ายรูปยืนยันตอนตื่นเช้า (${activeKidProfile.displayName})`}
-                      maxDimension={800}
-                      quality={0.75}
-                    />
-
-                    <button
-                      type="submit"
-                      disabled={submitting || !rawPhotoDataUrl}
-                      className="w-full min-h-[54px] rounded-2xl bg-[#D65A69] text-white font-bold text-base px-6 py-3.5 flex items-center justify-center gap-2 shadow-sm hover:bg-[#C24A59] active:scale-[0.98] transition-all disabled:opacity-50"
-                    >
-                      <BearPawIcon className="w-5 h-5" />
-                      <span>
-                        {submitting
-                          ? 'กำลังประทับลายน้ำและส่งรูป...'
-                          : `ยืนยันส่งรูปเช็กอิน (${activeKidProfile.displayName})`}
-                      </span>
-                      <CheckCircle2 className="w-5 h-5" />
-                    </button>
-                  </form>
-                )}
               </div>
+            )}
+              </>
             )}
           </div>
         )}

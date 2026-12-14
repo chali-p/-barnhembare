@@ -73,6 +73,97 @@ export async function compressImageFile(
   return result;
 }
 
+export async function compressImageToJpegBlob(
+  source: File | string,
+  options: { maxDimension?: number; quality?: number; maxBytes?: number } = {}
+): Promise<{ blob: Blob; previewDataUrl: string }> {
+  const maxDimension = options.maxDimension ?? 1280;
+  const initialQuality = options.quality ?? 0.78;
+  const maxBytes = options.maxBytes ?? 350000;
+
+  const rawDataUrl =
+    typeof source === 'string'
+      ? source
+      : await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
+          reader.readAsDataURL(source);
+        });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('ไฟล์รูปภาพไม่ถูกต้อง'));
+    image.src = rawDataUrl;
+  });
+
+  let width = img.naturalWidth || img.width;
+  let height = img.naturalHeight || img.height;
+
+  if (width > maxDimension || height > maxDimension) {
+    if (width >= height) {
+      height = Math.round((height * maxDimension) / width);
+      width = maxDimension;
+    } else {
+      width = Math.round((width * maxDimension) / height);
+      height = maxDimension;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, width);
+  canvas.height = Math.max(1, height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('เบราว์เซอร์ไม่รองรับการย่อรูปภาพ');
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  const toBlob = (c: HTMLCanvasElement, q: number) =>
+    new Promise<Blob>((resolve, reject) => {
+      c.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('ไม่สามารถบีบอัดรูปภาพได้'))),
+        'image/jpeg',
+        q
+      );
+    });
+
+  let quality = initialQuality;
+  let activeCanvas = canvas;
+  let blob = await toBlob(activeCanvas, quality);
+
+  while (blob.size > maxBytes && quality > 0.35) {
+    quality -= 0.12;
+    blob = await toBlob(activeCanvas, quality);
+  }
+
+  if (blob.size > maxBytes) {
+    const smallerCanvas = document.createElement('canvas');
+    smallerCanvas.width = Math.max(1, Math.round(activeCanvas.width * 0.7));
+    smallerCanvas.height = Math.max(1, Math.round(activeCanvas.height * 0.7));
+    const sCtx = smallerCanvas.getContext('2d');
+    if (sCtx) {
+      sCtx.fillStyle = '#FFFFFF';
+      sCtx.fillRect(0, 0, smallerCanvas.width, smallerCanvas.height);
+      sCtx.drawImage(
+        activeCanvas,
+        0,
+        0,
+        smallerCanvas.width,
+        smallerCanvas.height
+      );
+      activeCanvas = smallerCanvas;
+      blob = await toBlob(activeCanvas, 0.7);
+    }
+  }
+
+  const previewDataUrl = activeCanvas.toDataURL('image/jpeg', 0.75);
+  return { blob, previewDataUrl };
+}
+
 export function compressVideoFrame(
   video: HTMLVideoElement,
   options: { maxDimension?: number; quality?: number } = {}

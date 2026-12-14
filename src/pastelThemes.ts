@@ -274,4 +274,31 @@ export const PAGE_PASTEL_THEMES: Record<
       glowColor: '#FCE9E4',
     },
   },
+
+  // 8. แกลเลอรีผลงานและกิจกรรมน้องๆ (Pastel Warm Cream & Honey)
+  gallery: {
+    name: 'ครีมพาสเทล',
+    pageBg: 'bg-[#FFF9F2]',
+    cardClass: 'bg-white border-[#EDD8C7]',
+    softSurface: 'bg-[#FFF3E8]',
+    accentText: 'text-[#D65A69]',
+    filledBox: 'bg-[#FCE8EB] border-[#D65A69] text-[#D65A69]',
+    emptyBox: 'bg-[#FFF9F2] border-[#E6D0BE] text-[#D6C1AF]',
+    emptyDot: 'bg-[#DEC9B8]',
+    keyClass:
+      'bg-[#FFF9F2] border-[#EAD5C3] hover:bg-[#FFF0E2] hover:border-[#D98A36]',
+    keyPawColor: 'text-[#EAD5C3]',
+    actionKeyClass: 'bg-[#FFF3E8] border-[#EAD5C3] hover:bg-[#FFE8D6]',
+    primaryBtn: 'bg-[#D65A69] hover:bg-[#C24A59] text-white',
+    inputClass: 'bg-[#FFF9F2] border-[#E6D0BE] focus:border-[#D65A69]',
+    dividerClass: 'border-[#F2E4D8]',
+    doorFrameStyle: {
+      frameBg: '#F9D8C8',
+      leafBg: '#FFE7DC',
+      panelBg: '#FFF7F3',
+      panelBorder: '#EAB9A5',
+      stepBg: '#F2C3AE',
+      glowColor: '#FFF3E8',
+    },
+  },
 };

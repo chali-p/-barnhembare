@@ -1025,6 +1025,7 @@ export function SettingsPage({
     { key: 'leave', label: 'แจ้งลางาน' },
     { key: 'leave-approve', label: 'อนุมัติวันลา (ผู้จัดการ)' },
     { key: 'driver', label: 'เช็คสถานะคนขับรถ' },
+    { key: 'gallery', label: 'ผลงานและกิจกรรมน้องๆ (QR / LINE)' },
     { key: 'settings', label: 'ตั้งค่าปุ่มคำสั่งเด็ก' },
     { key: 'quick-qa', label: 'ถามตอบอัตโนมัติ' },
   ];
