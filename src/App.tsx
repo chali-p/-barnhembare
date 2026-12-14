@@ -3,6 +3,7 @@ import { AttendancePage } from './components/AttendancePage';
 import { HappyBearCelebration } from './components/BearIcons';
 import { DeviceModeBar } from './components/DeviceModeBar';
 import { DriverStatusPage } from './components/DriverStatusPage';
+import { DynamicLiveQrModal } from './components/DynamicLiveQrModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GalleryPage } from './components/GalleryPage';
 import { HealthPage } from './components/HealthPage';
@@ -44,7 +45,11 @@ import {
   SystemConfig,
   SystemThemeAssets,
 } from './types';
-import { DEFAULT_ROUTINE_CONFIG } from './utils/routineEngine';
+import {
+  DEFAULT_ROUTINE_CONFIG,
+  computeRecommendedShowWindow,
+  isMorningSchoolRoutineButton,
+} from './utils/routineEngine';
 
 const VALID_PAGES: AppPage[] = [
   'register',
@@ -63,6 +68,8 @@ function getInitialRoute(): {
   isDeepLink: boolean;
   openQuickQa: boolean;
   isKidQuickCheckin: boolean;
+  dynamicToken: string | null;
+  hasDynamicToken: boolean;
   settingsReportCategory?: 'leave';
 } {
   if (typeof window === 'undefined') {
@@ -71,17 +78,23 @@ function getInitialRoute(): {
       isDeepLink: false,
       openQuickQa: false,
       isKidQuickCheckin: false,
+      dynamicToken: null,
+      hasDynamicToken: false,
     };
   }
   const params = new URLSearchParams(window.location.search);
   const checkinParam = params.get('checkin');
   const rawParam = params.get('page');
+  const hasDynamicToken = params.has('token');
+  const dynamicToken = params.get('token');
   if (checkinParam === 'kid' || rawParam === 'kid-checkin') {
     return {
       page: 'home',
       isDeepLink: true,
       openQuickQa: false,
       isKidQuickCheckin: true,
+      dynamicToken,
+      hasDynamicToken,
     };
   }
   if (rawParam === 'quick-qa' || rawParam === 'qa') {
@@ -90,6 +103,8 @@ function getInitialRoute(): {
       isDeepLink: true,
       openQuickQa: true,
       isKidQuickCheckin: false,
+      dynamicToken: null,
+      hasDynamicToken: false,
     };
   }
   if (rawParam === 'leave-approve' || rawParam === 'manager-leave') {
@@ -98,6 +113,8 @@ function getInitialRoute(): {
       isDeepLink: true,
       openQuickQa: false,
       isKidQuickCheckin: false,
+      dynamicToken: null,
+      hasDynamicToken: false,
       settingsReportCategory: 'leave',
     };
   }
@@ -108,6 +125,8 @@ function getInitialRoute(): {
       isDeepLink: true,
       openQuickQa: false,
       isKidQuickCheckin: false,
+      dynamicToken: null,
+      hasDynamicToken: false,
     };
   }
   return {
@@ -115,6 +134,8 @@ function getInitialRoute(): {
     isDeepLink: false,
     openQuickQa: false,
     isKidQuickCheckin: false,
+    dynamicToken: null,
+    hasDynamicToken: false,
   };
 }
 
@@ -194,6 +215,13 @@ export default function App() {
   const [kidCheckinMode, setKidCheckinMode] = useState<'qr' | 'test' | false>(
     initialRoute.isKidQuickCheckin ? 'qr' : false
   );
+  const [kidCheckinToken, setKidCheckinToken] = useState<string | null>(
+    initialRoute.dynamicToken
+  );
+  const [kidCheckinHasToken, setKidCheckinHasToken] = useState<boolean>(
+    initialRoute.hasDynamicToken
+  );
+  const [dynamicQrOpen, setDynamicQrOpen] = useState(false);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 20000);
@@ -256,21 +284,38 @@ export default function App() {
 
   useEffect(() => {
     if (!routineConfigLoaded) return;
-    if (routineConfig.instantTapDefaultApplied) return;
+    const needsInstantTap = !routineConfig.instantTapDefaultApplied;
+    const needsShowWindow5Min = !routineConfig.showWindow5MinApplied;
+    if (!needsInstantTap && !needsShowWindow5Min) return;
     if (migratedInstantTapRef.current) return;
     migratedInstantTapRef.current = true;
+
+    const nextButtons = routineConfig.buttons.map((b) => {
+      let updated = b;
+      if (needsInstantTap) {
+        updated = { ...updated, verificationMethod: 'instant_tap' };
+      }
+      if (needsShowWindow5Min && !isMorningSchoolRoutineButton(updated)) {
+        const win = computeRecommendedShowWindow(updated);
+        updated = {
+          ...updated,
+          showStart: win.showStart,
+          showEnd: win.showEnd,
+        };
+      }
+      return updated;
+    });
+
     void saveRoutineConfig(
       {
         ...routineConfig,
-        buttons: routineConfig.buttons.map((b) => ({
-          ...b,
-          verificationMethod: 'instant_tap',
-        })),
+        buttons: nextButtons,
         instantTapDefaultApplied: true,
+        showWindow5MinApplied: true,
       },
       '1942'
     ).catch((err) => {
-      console.error('Failed to migrate routine buttons to instant_tap:', err);
+      console.error('Failed to migrate routine config defaults:', err);
     });
   }, [routineConfigLoaded, routineConfig]);
 
@@ -299,6 +344,8 @@ export default function App() {
       setQuickQaOpen(next.openQuickQa);
       setSettingsReportCategory(next.settingsReportCategory);
       setKidCheckinMode(next.isKidQuickCheckin ? 'qr' : false);
+      setKidCheckinToken(next.dynamicToken);
+      setKidCheckinHasToken(next.hasDynamicToken);
       setVerifiedUser(null);
     };
     window.addEventListener('popstate', handlePopState);
@@ -368,6 +415,7 @@ export default function App() {
           onSelectRegister={() => navigateTo('register', isLineDeepLink)}
           onSelectRoutineButton={(btn) => setActiveRoutineButton(btn)}
           onOpenRoutineHub={(tab) => setRoutineHubTab(tab)}
+          onOpenDynamicQr={() => setDynamicQrOpen(true)}
         />
       );
     }
@@ -550,9 +598,15 @@ export default function App() {
           routineConfigLoaded={routineConfigLoaded}
           logs={routineLogs}
           morningCheckins={morningCheckins}
+          dynamicToken={kidCheckinToken}
+          hasDynamicToken={kidCheckinHasToken}
           onBackHome={
             kidCheckinMode === 'test'
-              ? () => setKidCheckinMode(false)
+              ? () => {
+                  setKidCheckinMode(false);
+                  setKidCheckinToken(null);
+                  setKidCheckinHasToken(false);
+                }
               : undefined
           }
         />
@@ -621,6 +675,27 @@ export default function App() {
             }}
             onTestKidCheckin={() => {
               setRoutineHubTab(null);
+              setKidCheckinToken(null);
+              setKidCheckinHasToken(false);
+              setKidCheckinMode('test');
+            }}
+            onOpenDynamicQr={() => {
+              setRoutineHubTab(null);
+              setDynamicQrOpen(true);
+            }}
+          />
+        )}
+
+        {dynamicQrOpen && (
+          <DynamicLiveQrModal
+            routineConfig={routineConfig}
+            logs={routineLogs}
+            morningCheckins={morningCheckins}
+            onClose={() => setDynamicQrOpen(false)}
+            onTestDynamicScan={(token) => {
+              setDynamicQrOpen(false);
+              setKidCheckinToken(token);
+              setKidCheckinHasToken(true);
               setKidCheckinMode('test');
             }}
           />

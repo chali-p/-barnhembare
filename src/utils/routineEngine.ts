@@ -136,8 +136,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '15:00',
     ruleEnd: '18:30',
     lateStart: '18:31',
-    showStart: '14:30',
-    showEnd: '19:00',
+    showStart: '14:55',
+    showEnd: '18:35',
     memberPins: MOBILE_WITH_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
@@ -158,8 +158,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '18:30',
     ruleEnd: '21:00',
     lateStart: '21:01',
-    showStart: '18:00',
-    showEnd: '21:30',
+    showStart: '18:25',
+    showEnd: '21:05',
     memberPins: BIG_AND_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
@@ -180,8 +180,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '19:45',
     ruleEnd: '20:00',
     lateStart: '20:01',
-    showStart: '19:15',
-    showEnd: '20:30',
+    showStart: '19:40',
+    showEnd: '20:05',
     memberPins: LITTLE_KIDS_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
@@ -202,8 +202,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '20:30',
     ruleEnd: '20:45',
     lateStart: '20:46',
-    showStart: '20:00',
-    showEnd: '21:15',
+    showStart: '20:25',
+    showEnd: '20:50',
     memberPins: MOBILE_WITH_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
@@ -224,8 +224,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '20:30',
     ruleEnd: '22:45',
     lateStart: '22:46',
-    showStart: '22:15',
-    showEnd: '23:00',
+    showStart: '20:25',
+    showEnd: '22:50',
     memberPins: ALL_NON_SUEA_PINS,
     selectionMode: 'custom_selectable',
     isSueaOnly: false,
@@ -248,8 +248,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '08:00',
     ruleEnd: '08:20',
     lateStart: '08:21',
-    showStart: '07:30',
-    showEnd: '08:50',
+    showStart: '07:55',
+    showEnd: '08:25',
     daysOfWeek: [0],
     memberPins: ALL_NON_SUEA_PINS,
     selectionMode: 'custom_selectable',
@@ -273,8 +273,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '19:00',
     ruleEnd: '20:45',
     lateStart: '20:46',
-    showStart: '20:15',
-    showEnd: '21:15',
+    showStart: '18:55',
+    showEnd: '20:50',
     memberPins: MOBILE_WITH_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
@@ -295,8 +295,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '19:30',
     ruleEnd: '21:00',
     lateStart: '21:01',
-    showStart: '20:30',
-    showEnd: '21:30',
+    showStart: '19:25',
+    showEnd: '21:05',
     memberPins: BIG_AND_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
@@ -319,8 +319,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '18:15',
     ruleEnd: '20:30',
     lateStart: '20:31',
-    showStart: '17:45',
-    showEnd: '21:00',
+    showStart: '18:10',
+    showEnd: '20:35',
     memberPins: ALL_NON_SUEA_PINS,
     selectionMode: 'custom_selectable',
     isSueaOnly: false,
@@ -341,8 +341,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '19:30',
     ruleEnd: '21:00',
     lateStart: '21:01',
-    showStart: '20:30',
-    showEnd: '21:30',
+    showStart: '19:25',
+    showEnd: '21:05',
     memberPins: BIG_AND_BOW_PINS,
     selectionMode: 'fixed_list',
     isSueaOnly: false,
@@ -365,8 +365,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '08:00',
     ruleEnd: '08:20',
     lateStart: '08:21',
-    showStart: '07:30',
-    showEnd: '08:50',
+    showStart: '07:55',
+    showEnd: '08:25',
     daysOfWeek: [0],
     memberPins: [SUEA_PIN],
     selectionMode: 'fixed_list',
@@ -388,8 +388,8 @@ export const DEFAULT_ROUTINE_BUTTONS: RoutineButtonConfig[] = [
     ruleStart: '21:00',
     ruleEnd: '22:45',
     lateStart: '22:46',
-    showStart: '22:15',
-    showEnd: '23:00',
+    showStart: '20:55',
+    showEnd: '22:50',
     daysOfWeek: [0, 1, 2, 3, 4, 5], // ทุกคืน ยกเว้นวันเสาร์ (day 6 วันฟรีเดย์)
     memberPins: [SUEA_PIN],
     selectionMode: 'fixed_list',
@@ -411,6 +411,7 @@ export const DEFAULT_ROUTINE_CONFIG: RoutineSystemConfig = {
   lastFridaySummaryCycleKey: '',
   instantTapDefaultApplied: true,
   wakeupMovedToWakeupModeApplied: true,
+  showWindow5MinApplied: true,
 };
 
 export function parseHHMMToMinutes(hhmm: string): number {
@@ -420,6 +421,46 @@ export function parseHHMMToMinutes(hhmm: string): number {
   const m = Number(parts[1]);
   if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
   return Math.max(0, Math.min(23 * 60 + 59, h * 60 + m));
+}
+
+export function shiftHHMM(hhmm: string, deltaMinutes: number): string {
+  const base = parseHHMMToMinutes(hhmm);
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, base + deltaMinutes));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function isMorningSchoolRoutineButton(
+  button: Pick<RoutineButtonConfig, 'id' | 'mode' | 'period' | 'isSueaOnly'>
+): boolean {
+  if (button.isSueaOnly) return false;
+  if (button.mode !== 'school') return false;
+  return (
+    button.id === 'school_little_breakfast' ||
+    button.id === 'school_little_go' ||
+    button.id === 'school_big_go' ||
+    button.period.trim() === 'เช้า'
+  );
+}
+
+export function getShowWindowMarginMinutes(
+  button: Pick<RoutineButtonConfig, 'id' | 'mode' | 'period' | 'isSueaOnly'>
+): number {
+  return isMorningSchoolRoutineButton(button) ? 30 : 5;
+}
+
+export function computeRecommendedShowWindow(
+  button: Pick<
+    RoutineButtonConfig,
+    'id' | 'mode' | 'period' | 'isSueaOnly' | 'ruleStart' | 'ruleEnd'
+  >
+): { showStart: string; showEnd: string } {
+  const margin = getShowWindowMarginMinutes(button);
+  return {
+    showStart: shiftHHMM(button.ruleStart, -margin),
+    showEnd: shiftHHMM(button.ruleEnd, margin),
+  };
 }
 
 export function isWithinTimeWindow(

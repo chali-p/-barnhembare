@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Clock, Delete, Home, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Delete,
+  Home,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db, getUserByPin, submitRoutineLog } from '../firebase';
 import {
@@ -9,6 +18,7 @@ import {
   RoutineLogRecord,
   RoutineSystemConfig,
 } from '../types';
+import { validateDynamicQrToken } from '../utils/dynamicQrToken';
 import {
   ROUTINE_MODE_LABELS,
   evaluateRoutineLateness,
@@ -29,6 +39,8 @@ interface KidQuickCheckinPageProps {
   routineConfigLoaded: boolean;
   logs: RoutineLogRecord[];
   morningCheckins: MorningCheckinRecord[];
+  dynamicToken?: string | null;
+  hasDynamicToken?: boolean;
   onBackHome?: () => void;
 }
 
@@ -110,6 +122,8 @@ export function KidQuickCheckinPage({
   routineConfigLoaded,
   logs,
   morningCheckins,
+  dynamicToken = null,
+  hasDynamicToken = false,
   onBackHome,
 }: KidQuickCheckinPageProps) {
   const [pinInput, setPinInput] = useState('');
@@ -118,14 +132,31 @@ export function KidQuickCheckinPage({
   const [errorMsg, setErrorMsg] = useState('');
   const [resultState, setResultState] = useState<CheckinScreenResult | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const [tokenExpired, setTokenExpired] = useState(() =>
+    hasDynamicToken ? !validateDynamicQrToken(dynamicToken, Date.now()).valid : false
+  );
 
   const optimisticDoneRef = useRef<Set<string>>(new Set());
   const resetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const clockTimer = window.setInterval(() => setNow(new Date()), 10000);
+    const checkNowMs = Date.now();
+    setNow(new Date(checkNowMs));
+    setTokenExpired(
+      hasDynamicToken ? !validateDynamicQrToken(dynamicToken, checkNowMs).valid : false
+    );
+    const clockTimer = window.setInterval(() => {
+      const tickMs = Date.now();
+      setNow(new Date(tickMs));
+      if (hasDynamicToken) {
+        const res = validateDynamicQrToken(dynamicToken, tickMs);
+        if (!res.valid) {
+          setTokenExpired(true);
+        }
+      }
+    }, 2000);
     return () => window.clearInterval(clockTimer);
-  }, []);
+  }, [hasDynamicToken, dynamicToken]);
 
   useEffect(() => {
     return () => {
@@ -169,6 +200,16 @@ export function KidQuickCheckinPage({
   const activeConfigNow = useMemo(() => routineConfig, [routineConfig]);
 
   const handlePinComplete = async (fullPin: string) => {
+    if (hasDynamicToken) {
+      const tokenCheck = validateDynamicQrToken(dynamicToken, Date.now());
+      if (!tokenCheck.valid) {
+        setTokenExpired(true);
+        setPinInput('');
+        setErrorMsg('');
+        return;
+      }
+    }
+
     setBusy(true);
     setErrorMsg('');
 
@@ -297,7 +338,9 @@ export function KidQuickCheckinPage({
           penaltyType: lateness.penaltyType,
           penaltyLabel: lateness.penaltyLabel,
           fineBaht: lateness.fineBaht,
-          note: 'สแกน QR เช็กอินด่วน (?checkin=kid)',
+          note: hasDynamicToken
+            ? 'สแกน QR สดเปลี่ยนรหัสทุก 1 นาที (?checkin=kid)'
+            : 'สแกน QR เช็กอินด่วน (?checkin=kid)',
         });
       } catch (err) {
         optimisticDoneRef.current.delete(optKey);
@@ -338,7 +381,7 @@ export function KidQuickCheckinPage({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (busy || resultState) return;
+      if (busy || resultState || tokenExpired) return;
       if (/^[0-9]$/.test(e.key)) {
         e.preventDefault();
         handleDigit(e.key);
@@ -462,6 +505,50 @@ export function KidQuickCheckinPage({
     );
   }
 
+  // Expired Dynamic QR Alert Screen (blocks stale / forwarded screenshots)
+  if (hasDynamicToken && tokenExpired && !resultState) {
+    return (
+      <main className="min-h-screen bg-[#FCE8EB] text-[#4A2E20] flex flex-col items-center justify-center p-5 sm:p-8 select-none">
+        <div className="w-full max-w-md space-y-4">
+          {onBackHome && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white border border-[#EFAFB7] text-xs font-bold text-[#8F2835] inline-flex items-center gap-1.5 hover:bg-[#FFF9FA] cursor-pointer"
+              >
+                <Home className="w-3.5 h-3.5" />
+                <span>กลับหน้าหลัก</span>
+              </button>
+            </div>
+          )}
+
+          <div className="rounded-3xl bg-white border-2 border-[#D65A69] p-6 sm:p-8 shadow-xl text-center space-y-5 animate-scale-in">
+            <div className="w-20 h-20 rounded-full bg-[#FCE8EB] text-[#C84252] mx-auto flex items-center justify-center border-2 border-[#EFAFB7]">
+              <AlertTriangle className="w-10 h-10" />
+            </div>
+
+            <div className="space-y-2">
+              <h1 className="text-xl sm:text-2xl font-bold text-[#8F2835] font-display text-balance">
+                QR Code หมดอายุแล้ว กรุณาสแกนใหม่จากหน้าจอปัจจุบัน
+              </h1>
+              <p className="text-xs sm:text-sm text-[#5C3A21] leading-relaxed">
+                รหัส QR สดจะเปลี่ยนใหม่ทุก 1 นาที ไม่สามารถใช้รูปถ่ายย้อนหลังหรือลิงก์เดิมซ้ำได้
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-4 text-xs text-[#7C5C4C] space-y-1">
+              <p className="font-bold text-[#4A2E20]">วิธีเช็กอินที่ถูกต้อง</p>
+              <p>
+                เปิดกล้องมือถือหรือ LINE สแกน QR Code จากหน้าจอแท็บเล็ตของรุ่นพี่หรือป้าย QR ของพี่เลี้ยงใหม่อีกครั้ง
+              </p>
+            </div>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   // Clean, Focused 4-Digit Kid PIN Check-in Screen
   return (
     <main className="min-h-screen bg-[#FFF9F2] text-[#4A2E20] flex flex-col items-center justify-center p-4 sm:p-6 select-none">
@@ -496,6 +583,12 @@ export function KidQuickCheckinPage({
                 {formatThaiClock(now)}
               </span>
             </p>
+            {hasDynamicToken && (
+              <p className="text-[11px] font-bold text-[#287863] flex items-center justify-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>QR สดรอบปัจจุบัน · ยืนยันเวลาถูกต้อง</span>
+              </p>
+            )}
           </div>
 
           {/* 4-Digit PIN Boxes */}

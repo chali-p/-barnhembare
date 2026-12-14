@@ -63,6 +63,7 @@ import {
   ROUTINE_VERIFICATION_SHORT_LABELS,
   SUEA_PIN,
   THAI_DAY_SHORT,
+  computeRecommendedShowWindow,
   formatDateKeyLocal,
   generateAnonymousCode,
   getCompletedPinsForButtonToday,
@@ -72,6 +73,7 @@ import {
   isButtonScheduledDay,
   isButtonVisibleNow,
   isWakeupRoutineButton,
+  shiftHHMM,
 } from '../utils/routineEngine';
 import { formatThaiDateTime } from '../utils/imageCompress';
 import {
@@ -104,6 +106,7 @@ interface RoutineSettingsModalProps {
   onClose: () => void;
   onSelectButton: (btn: RoutineButtonConfig) => void;
   onTestKidCheckin?: () => void;
+  onOpenDynamicQr?: () => void;
 }
 
 const KEYPAD = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -118,8 +121,8 @@ function createEmptyButton(mode: RoutineMode, sortOrder: number): RoutineButtonC
     ruleStart: '08:00',
     ruleEnd: '08:20',
     lateStart: '08:21',
-    showStart: '07:30',
-    showEnd: '08:50',
+    showStart: '07:55',
+    showEnd: '08:25',
     memberPins: ALL_NON_SUEA_PINS,
     selectionMode: 'custom_selectable',
     isSueaOnly: false,
@@ -143,6 +146,7 @@ export function RoutineSettingsModal({
   onClose,
   onSelectButton,
   onTestKidCheckin,
+  onOpenDynamicQr,
 }: RoutineSettingsModalProps) {
   const [activeTab, setActiveTab] = useState<
     'today' | 'qr_checkin' | 'summary' | 'history' | 'settings'
@@ -616,6 +620,7 @@ export function RoutineSettingsModal({
           ...routineConfig,
           buttons: DEFAULT_ROUTINE_BUTTONS,
           instantTapDefaultApplied: true,
+          showWindow5MinApplied: true,
         },
         staffUser.pin
       );
@@ -1218,6 +1223,17 @@ export function RoutineSettingsModal({
                           <span>ทดลองเปิดหน้าเช็กอินเด็ก</span>
                         </button>
                       )}
+
+                      {onOpenDynamicQr && (
+                        <button
+                          type="button"
+                          onClick={onOpenDynamicQr}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#FAD6DC] cursor-pointer transition-colors"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          <span>เปิด QR สด (เปลี่ยนทุก 1 นาที)</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1679,86 +1695,137 @@ export function RoutineSettingsModal({
                   </div>
 
                   {/* Times */}
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#7C5C4C] mb-1">
-                        เริ่มกติกา
-                      </label>
-                      <input
-                        type="time"
-                        value={editingButton.ruleStart}
-                        onChange={(e) =>
-                          setEditingButton({
-                            ...editingButton,
-                            ruleStart: e.target.value,
-                          })
-                        }
-                        className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
-                      />
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#7C5C4C] mb-1">
+                          เริ่มกติกา
+                        </label>
+                        <input
+                          type="time"
+                          value={editingButton.ruleStart}
+                          onChange={(e) => {
+                            const nextRuleStart = e.target.value;
+                            const prevAuto = computeRecommendedShowWindow(editingButton);
+                            const nextShowStart =
+                              editingButton.showStart === prevAuto.showStart
+                                ? computeRecommendedShowWindow({
+                                    ...editingButton,
+                                    ruleStart: nextRuleStart,
+                                  }).showStart
+                                : editingButton.showStart;
+                            setEditingButton({
+                              ...editingButton,
+                              ruleStart: nextRuleStart,
+                              showStart: nextShowStart,
+                            });
+                          }}
+                          className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#7C5C4C] mb-1">
+                          สิ้นสุดกติกา
+                        </label>
+                        <input
+                          type="time"
+                          value={editingButton.ruleEnd}
+                          onChange={(e) => {
+                            const nextRuleEnd = e.target.value;
+                            const prevAuto = computeRecommendedShowWindow(editingButton);
+                            const nextShowEnd =
+                              editingButton.showEnd === prevAuto.showEnd
+                                ? computeRecommendedShowWindow({
+                                    ...editingButton,
+                                    ruleEnd: nextRuleEnd,
+                                  }).showEnd
+                                : editingButton.showEnd;
+                            setEditingButton({
+                              ...editingButton,
+                              ruleEnd: nextRuleEnd,
+                              showEnd: nextShowEnd,
+                            });
+                          }}
+                          className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#C84252] mb-1">
+                          เริ่มนับสาย
+                        </label>
+                        <input
+                          type="time"
+                          value={editingButton.lateStart || ''}
+                          onChange={(e) =>
+                            setEditingButton({
+                              ...editingButton,
+                              lateStart: e.target.value,
+                            })
+                          }
+                          className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#287863] mb-1">
+                          โชว์ปุ่มเวลา
+                        </label>
+                        <input
+                          type="time"
+                          value={editingButton.showStart}
+                          onChange={(e) =>
+                            setEditingButton({
+                              ...editingButton,
+                              showStart: e.target.value,
+                            })
+                          }
+                          className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#287863] mb-1">
+                          ปิดปุ่มเวลา
+                        </label>
+                        <input
+                          type="time"
+                          value={editingButton.showEnd}
+                          onChange={(e) =>
+                            setEditingButton({
+                              ...editingButton,
+                              showEnd: e.target.value,
+                            })
+                          }
+                          className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#7C5C4C] mb-1">
-                        สิ้นสุดกติกา
-                      </label>
-                      <input
-                        type="time"
-                        value={editingButton.ruleEnd}
-                        onChange={(e) =>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
                           setEditingButton({
                             ...editingButton,
-                            ruleEnd: e.target.value,
+                            showStart: shiftHHMM(editingButton.ruleStart, -5),
+                            showEnd: shiftHHMM(editingButton.ruleEnd, 5),
                           })
                         }
-                        className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#C84252] mb-1">
-                        เริ่มนับสาย
-                      </label>
-                      <input
-                        type="time"
-                        value={editingButton.lateStart || ''}
-                        onChange={(e) =>
+                        className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#EEF9F4] border border-[#B6E4D4] text-[#1F5A4F] font-bold hover:bg-[#E3F3EE] cursor-pointer"
+                      >
+                        ตั้งโชว์ ±5 นาทีจากกติกา
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
                           setEditingButton({
                             ...editingButton,
-                            lateStart: e.target.value,
+                            showStart: shiftHHMM(editingButton.ruleStart, -30),
+                            showEnd: shiftHHMM(editingButton.ruleEnd, 30),
                           })
                         }
-                        className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#287863] mb-1">
-                        โชว์ปุ่มเวลา
-                      </label>
-                      <input
-                        type="time"
-                        value={editingButton.showStart}
-                        onChange={(e) =>
-                          setEditingButton({
-                            ...editingButton,
-                            showStart: e.target.value,
-                          })
-                        }
-                        className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-[#287863] mb-1">
-                        ปิดปุ่มเวลา
-                      </label>
-                      <input
-                        type="time"
-                        value={editingButton.showEnd}
-                        onChange={(e) =>
-                          setEditingButton({
-                            ...editingButton,
-                            showEnd: e.target.value,
-                          })
-                        }
-                        className="w-full min-h-[40px] rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-2 text-xs tabular-nums"
-                      />
+                        className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#FFF3E8] border border-[#EAD5C3] text-[#7C5C4C] font-semibold hover:text-[#4A2E20] cursor-pointer"
+                      >
+                        ตั้งโชว์ ±30 นาที (ช่วงเช้าไป รร.)
+                      </button>
                     </div>
                   </div>
 

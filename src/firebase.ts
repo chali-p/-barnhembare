@@ -2587,6 +2587,7 @@ function normalizeRoutineConfig(
   const wakeupMovedToWakeupModeApplied = Boolean(
     raw.wakeupMovedToWakeupModeApplied
   );
+  const showWindow5MinApplied = Boolean(raw.showWindow5MinApplied);
   const activeMode: RoutineMode =
     raw.activeMode === 'holiday' ||
     raw.activeMode === 'weekend' ||
@@ -2625,8 +2626,8 @@ function normalizeRoutineConfig(
             ruleStart: String(b.ruleStart || '08:00'),
             ruleEnd: String(b.ruleEnd || '08:20'),
             lateStart: b.lateStart ? String(b.lateStart) : undefined,
-            showStart: String(b.showStart || '07:30'),
-            showEnd: String(b.showEnd || '08:50'),
+            showStart: String(b.showStart || '07:55'),
+            showEnd: String(b.showEnd || '08:25'),
             daysOfWeek: Array.isArray(b.daysOfWeek) ? b.daysOfWeek : undefined,
             memberPins: Array.isArray(b.memberPins) ? b.memberPins : [],
             selectionMode:
@@ -2654,6 +2655,7 @@ function normalizeRoutineConfig(
     lastFridaySummaryCycleKey: raw.lastFridaySummaryCycleKey || '',
     instantTapDefaultApplied,
     wakeupMovedToWakeupModeApplied,
+    showWindow5MinApplied,
     updatedByPin: raw.updatedByPin,
     updatedAt: raw.updatedAt,
   };
@@ -2713,6 +2715,10 @@ export async function saveRoutineConfig(
       instantTapDefaultApplied:
         config.instantTapDefaultApplied !== undefined
           ? Boolean(config.instantTapDefaultApplied)
+          : true,
+      showWindow5MinApplied:
+        config.showWindow5MinApplied !== undefined
+          ? Boolean(config.showWindow5MinApplied)
           : true,
       updatedByPin: staffPin,
       updatedAt: serverTimestamp(),

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Lock } from 'lucide-react';
+import { Lock, QrCode } from 'lucide-react';
 import {
   AppPage,
   DEFAULT_MENU_GRID_IMAGE,
@@ -27,6 +27,7 @@ interface HomeViewProps {
   onSelectRegister: () => void;
   onSelectRoutineButton?: (btn: RoutineButtonConfig) => void;
   onOpenRoutineHub?: (tab: 'today' | 'history' | 'settings') => void;
+  onOpenDynamicQr?: () => void;
 }
 
 interface GridHotspot {
@@ -89,6 +90,7 @@ export function HomeView({
   onSelectRegister,
   onSelectRoutineButton,
   onOpenRoutineHub,
+  onOpenDynamicQr,
 }: HomeViewProps) {
   const [menuImgError, setMenuImgError] = useState(false);
   const [bannerImgError, setBannerImgError] = useState(false);
@@ -212,6 +214,17 @@ export function HomeView({
                   className="w-full h-auto block select-none"
                 />
 
+                {/* Hidden Bear Nose Hotspot ("จมูกหมี · QR สด เปลี่ยนทุก 1 นาที ไม่ต้องใช้รหัสพี่เลี้ยง") */}
+                {onOpenDynamicQr && (
+                  <button
+                    type="button"
+                    onClick={onOpenDynamicQr}
+                    aria-label="QR สด (เปลี่ยนทุก 1 นาที) แตะที่จมูกหมีเพื่อเปิด"
+                    title="QR สด (เปลี่ยนทุก 1 นาที) · รุ่นพี่เปิดให้น้องสแกนได้ทันที"
+                    className="absolute left-[42%] right-[42%] top-[37.5%] bottom-[53.5%] z-10 min-w-[44px] min-h-[44px] rounded-full bg-transparent transition-all duration-150 hover:bg-[#388575]/15 hover:ring-2 hover:ring-[#388575]/55 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#388575] cursor-pointer"
+                  />
+                )}
+
                 {/* Hidden Bear Belly Heart Hotspot ("ซ่อนไว้ในท้องหมี") */}
                 <div className="absolute left-[41%] right-[41%] top-[53%] bottom-[35.5%] z-10">
                   <RoutineBellyDock
@@ -240,15 +253,27 @@ export function HomeView({
                     BARNHEM
                   </div>
                 </div>
-                <RoutineBellyDock
-                  routineConfig={routineConfig}
-                  logs={routineLogs}
-                  morningCheckins={morningCheckins}
-                  now={now}
-                  fallbackMode
-                  onSelectButton={(btn) => onSelectRoutineButton?.(btn)}
-                  onOpenHub={(tab) => onOpenRoutineHub?.(tab)}
-                />
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {onOpenDynamicQr && (
+                    <button
+                      type="button"
+                      onClick={onOpenDynamicQr}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-2 border border-[#B6E4D4] bg-[#EEF9F4] text-xs font-bold text-[#1F5A4F] shadow-xs hover:bg-[#E3F3EE] transition-all cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4 text-[#388575]" />
+                      <span>QR สด (เปลี่ยนทุก 1 นาที)</span>
+                    </button>
+                  )}
+                  <RoutineBellyDock
+                    routineConfig={routineConfig}
+                    logs={routineLogs}
+                    morningCheckins={morningCheckins}
+                    now={now}
+                    fallbackMode
+                    onSelectButton={(btn) => onSelectRoutineButton?.(btn)}
+                    onOpenHub={(tab) => onOpenRoutineHub?.(tab)}
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={onSelectRegister}

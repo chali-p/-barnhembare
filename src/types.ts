@@ -650,6 +650,7 @@ export interface RoutineSystemConfig {
   lastFridaySummaryCycleKey?: string;
   instantTapDefaultApplied?: boolean;
   wakeupMovedToWakeupModeApplied?: boolean;
+  showWindow5MinApplied?: boolean;
   updatedByPin?: string;
   updatedAt?: unknown;
 }
