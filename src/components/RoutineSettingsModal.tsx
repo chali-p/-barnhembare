@@ -2,14 +2,21 @@ import React, { useMemo, useState } from 'react';
 import {
   Calendar,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
   Clock,
   Copy,
   Delete,
+  Download,
   Edit3,
+  Eye,
+  FileText,
   History,
   KeyRound,
   Lock,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Save,
@@ -65,6 +72,16 @@ import {
   isWakeupRoutineButton,
 } from '../utils/routineEngine';
 import { formatThaiDateTime } from '../utils/imageCompress';
+import {
+  RoutineSummaryFilter,
+  buildRoutineSummarySections,
+  exportRoutineSummaryA4Pdf,
+  exportRoutineSummaryA4Png,
+  formatDaysOfWeekThai,
+  formatPenaltyThai,
+  getMemberNicknamesList,
+  renderRoutineSummaryA4Canvases,
+} from '../utils/routineA4Export';
 import { BearAlertBox, BearPawIcon } from './BearIcons';
 
 interface RoutineSettingsModalProps {
@@ -115,9 +132,9 @@ export function RoutineSettingsModal({
   onClose,
   onSelectButton,
 }: RoutineSettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<'today' | 'history' | 'settings'>(
-    initialTab
-  );
+  const [activeTab, setActiveTab] = useState<
+    'today' | 'summary' | 'history' | 'settings'
+  >(initialTab);
   const [staffUser, setStaffUser] = useState<BarnhemUser | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinShake, setPinShake] = useState(false);
@@ -131,6 +148,16 @@ export function RoutineSettingsModal({
   const [filterMemberPin, setFilterMemberPin] = useState<string>('all');
   const [filterDateKey, setFilterDateKey] = useState<string>('all');
   const [previewPhoto, setPreviewPhoto] = useState('');
+
+  // Routine Summary & A4 Export state
+  const [summaryFilter, setSummaryFilter] =
+    useState<RoutineSummaryFilter>('all');
+  const [summaryIncludeKids, setSummaryIncludeKids] = useState(true);
+  const [a4Busy, setA4Busy] = useState(false);
+  const [a4ExportNotice, setA4ExportNotice] = useState('');
+  const [a4PreviewOpen, setA4PreviewOpen] = useState(false);
+  const [a4PreviewUrls, setA4PreviewUrls] = useState<string[]>([]);
+  const [a4PreviewPage, setA4PreviewPage] = useState(0);
 
   // Button Editor state
   const [editingButton, setEditingButton] =
@@ -220,6 +247,95 @@ export function RoutineSettingsModal({
       }),
     [logs, filterMemberPin, filterDateKey]
   );
+
+  const summarySections = useMemo(
+    () => buildRoutineSummarySections(routineConfig.buttons, summaryFilter),
+    [routineConfig.buttons, summaryFilter]
+  );
+
+  const summaryTotalButtons = useMemo(
+    () => summarySections.reduce((sum, s) => sum + s.buttons.length, 0),
+    [summarySections]
+  );
+
+  const handleExportSummaryA4Pdf = () => {
+    setA4Busy(true);
+    setA4ExportNotice('');
+    setErrorMsg('');
+    try {
+      const pageCount = exportRoutineSummaryA4Pdf({
+        buttons: routineConfig.buttons,
+        filter: summaryFilter,
+        includeKids: summaryIncludeKids,
+      });
+      if (pageCount === 0) {
+        setA4ExportNotice('ไม่มีรายการปุ่มคำสั่งในหมวดที่เลือก');
+      } else {
+        setA4ExportNotice(
+          `ส่งออกไฟล์ PDF ขนาด A4 พร้อมปริ้น (${pageCount} หน้า) เรียบร้อยแล้ว`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ส่งออกไฟล์ PDF ขนาด A4 ไม่สำเร็จ'
+      );
+    } finally {
+      setA4Busy(false);
+    }
+  };
+
+  const handleExportSummaryA4Png = async () => {
+    setA4Busy(true);
+    setA4ExportNotice('');
+    setErrorMsg('');
+    try {
+      const pageCount = await exportRoutineSummaryA4Png({
+        buttons: routineConfig.buttons,
+        filter: summaryFilter,
+        includeKids: summaryIncludeKids,
+      });
+      if (pageCount === 0) {
+        setA4ExportNotice('ไม่มีรายการปุ่มคำสั่งในหมวดที่เลือก');
+      } else {
+        setA4ExportNotice(
+          `ดาวน์โหลดภาพขนาด A4 (${pageCount} หน้า) เรียบร้อยแล้ว`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ดาวน์โหลดภาพขนาด A4 ไม่สำเร็จ'
+      );
+    } finally {
+      setA4Busy(false);
+    }
+  };
+
+  const handleOpenA4Preview = () => {
+    setA4Busy(true);
+    setA4ExportNotice('');
+    setErrorMsg('');
+    try {
+      const canvases = renderRoutineSummaryA4Canvases({
+        buttons: routineConfig.buttons,
+        filter: summaryFilter,
+        includeKids: summaryIncludeKids,
+      });
+      if (canvases.length === 0) {
+        setA4ExportNotice('ไม่มีรายการปุ่มคำสั่งในหมวดที่เลือก');
+        return;
+      }
+      const urls = canvases.map((c) => c.toDataURL('image/png'));
+      setA4PreviewUrls(urls);
+      setA4PreviewPage(0);
+      setA4PreviewOpen(true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'สร้างตัวอย่างหน้า A4 ไม่สำเร็จ'
+      );
+    } finally {
+      setA4Busy(false);
+    }
+  };
 
   const handleSwitchMode = async (nextMode: RoutineMode) => {
     setActiveTab('today');
@@ -637,6 +753,22 @@ export function RoutineSettingsModal({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
+                onClick={() => {
+                  setActiveTab((prev) => (prev === 'summary' ? 'today' : 'summary'));
+                  setA4ExportNotice('');
+                }}
+                className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                  activeTab === 'summary'
+                    ? 'bg-[#D65A69] border-[#D65A69] text-white shadow-xs'
+                    : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:text-[#4A2E20] hover:bg-[#FFF9F2]'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>สรุป &amp; A4</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setActiveTab('history')}
                 className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                   activeTab === 'history'
@@ -734,6 +866,221 @@ export function RoutineSettingsModal({
                   {sueaButtons.map(renderTodayCard)}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* TAB 1.5: SUMMARY OF ALL COMMAND BUTTONS & A4 PRINT EXPORT */}
+          {activeTab === 'summary' && (
+            <div className="space-y-4">
+              {/* Top A4 Export Control Card */}
+              <div className="rounded-2xl bg-white border border-[#EAD5C3] p-4 space-y-3.5">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#4A2E20] flex items-center gap-1.5">
+                      <Printer className="w-4 h-4 text-[#D65A69]" />
+                      <span>สรุปปุ่มคำสั่งเด็กทั้งหมด &amp; ส่งออกขนาดกระดาษ A4</span>
+                    </h3>
+                    <p className="text-[11px] text-[#7C5C4C] mt-0.5">
+                      จัดหน้า A4 อัตโนมัติ: หน้า 1 โหมดไปโรงเรียน + โหมดเสือ · หน้า 2 โหมดอื่นๆ + โหมดเสือ ({summaryTotalButtons} ปุ่ม)
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={a4Busy || summaryTotalButtons === 0}
+                      onClick={handleExportSummaryA4Pdf}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#388575] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#2E6F62] disabled:opacity-50 cursor-pointer transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>ส่งออก PDF ขนาด A4</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={a4Busy || summaryTotalButtons === 0}
+                      onClick={() => void handleExportSummaryA4Png()}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#FFEAD6] disabled:opacity-50 cursor-pointer transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>ภาพ A4 (PNG)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={a4Busy || summaryTotalButtons === 0}
+                      onClick={handleOpenA4Preview}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#EAD5C3] text-[#7C5C4C] text-xs font-bold inline-flex items-center gap-1.5 hover:text-[#4A2E20] hover:bg-[#FFF9F2] disabled:opacity-50 cursor-pointer transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>ดูตัวอย่าง A4</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Filter bar + kids visibility checkbox */}
+                <div className="pt-3 border-t border-[#F2E4D8] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: 'ทั้งหมด' },
+                        { id: 'school', label: 'ไปโรงเรียน' },
+                        { id: 'holiday', label: 'วันหยุด' },
+                        { id: 'weekend', label: 'วันหยุดสุดสัปดาห์' },
+                        { id: 'wakeup', label: 'เช็คอินตื่นนอน' },
+                        { id: 'suea_special', label: 'เฉพาะ "เสือ"' },
+                      ] as Array<{ id: RoutineSummaryFilter; label: string }>
+                    ).map((item) => {
+                      const active = summaryFilter === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSummaryFilter(item.id)}
+                          className={`min-h-[32px] px-3 py-1 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#4A2E20] border-[#4A2E20] text-white'
+                              : 'bg-[#FFF9F2] border-[#EAD5C3] text-[#7C5C4C] hover:text-[#4A2E20]'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#5C3A21] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={summaryIncludeKids}
+                      onChange={(e) => setSummaryIncludeKids(e.target.checked)}
+                      className="w-4 h-4 accent-[#388575] rounded"
+                    />
+                    <span>แสดงรายชื่อน้องๆ ในตาราง &amp; A4</span>
+                  </label>
+                </div>
+
+                {a4ExportNotice && (
+                  <BearAlertBox variant="success">
+                    <p className="text-xs font-semibold">{a4ExportNotice}</p>
+                  </BearAlertBox>
+                )}
+              </div>
+
+              {/* Categorized Command Summary Lists */}
+              {summarySections.length === 0 ? (
+                <div className="rounded-2xl bg-white border border-[#EAD5C3] p-8 text-center text-xs text-[#7C5C4C]">
+                  ไม่มีปุ่มคำสั่งในหมวดนี้
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {summarySections.map((section) => (
+                    <section
+                      key={section.id}
+                      className="rounded-2xl bg-white border border-[#EAD5C3] overflow-hidden"
+                    >
+                      <header
+                        className="px-4 py-2.5 border-b border-[#EAD5C3] flex items-center justify-between gap-2"
+                        style={{ backgroundColor: section.softHex }}
+                      >
+                        <h4 className="text-xs sm:text-sm font-bold text-[#4A2E20] flex items-center gap-2">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: section.accentHex }}
+                          />
+                          <span>{section.title}</span>
+                        </h4>
+                        <span
+                          className="text-xs font-bold tabular-nums shrink-0"
+                          style={{ color: section.accentHex }}
+                        >
+                          {section.buttons.length} ปุ่ม
+                        </span>
+                      </header>
+
+                      <div className="divide-y divide-[#F4E6D8]">
+                        {section.buttons.map((btn, idx) => {
+                          const kidNames = getMemberNicknamesList(btn.memberPins);
+                          const daysText = formatDaysOfWeekThai(btn.daysOfWeek);
+                          const penaltyText = formatPenaltyThai(btn);
+                          const verifyText =
+                            ROUTINE_VERIFICATION_SHORT_LABELS[
+                              btn.verificationMethod
+                            ];
+                          return (
+                            <div
+                              key={btn.id}
+                              className={`p-3.5 sm:px-4 transition-colors ${
+                                btn.enabled ? 'bg-white' : 'bg-[#FAF6F2] opacity-75'
+                              }`}
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className="text-xs font-bold tabular-nums shrink-0"
+                                    style={{ color: section.accentHex }}
+                                  >
+                                    {idx + 1}.
+                                  </span>
+                                  <span className="text-base shrink-0">
+                                    {btn.emoji}
+                                  </span>
+                                  <span className="text-sm font-bold text-[#4A2E20] truncate">
+                                    {btn.title}
+                                  </span>
+                                </div>
+
+                                <div className="text-[11px] font-bold shrink-0 flex items-center gap-2">
+                                  <span className="text-[#7C5C4C]">
+                                    ช่วง{btn.period}
+                                  </span>
+                                  <span className="text-[#DFC4AE]">·</span>
+                                  <span
+                                    className={
+                                      btn.enabled
+                                        ? 'text-[#287863]'
+                                        : 'text-[#9A7A68]'
+                                    }
+                                  >
+                                    {btn.enabled ? 'เปิดใช้งาน' : 'ปิดชั่วคราว'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="mt-1.5 text-xs text-[#5C3A21] tabular-nums flex flex-wrap gap-x-3 gap-y-0.5">
+                                <span>
+                                  กติกาตรงเวลา:{' '}
+                                  <strong className="text-[#4A2E20]">
+                                    {btn.ruleStart}–{btn.ruleEnd} น.
+                                  </strong>
+                                  {btn.lateStart ? ` (สายตั้งแต่ ${btn.lateStart})` : ''}
+                                </span>
+                                <span className="text-[#7C5C4C]">
+                                  โชว์ปุ่ม: {btn.showStart}–{btn.showEnd} น.
+                                </span>
+                                <span className="text-[#7C5C4C]">
+                                  รอบวัน: {daysText}
+                                </span>
+                              </div>
+
+                              <div className="mt-1 text-[11px] text-[#7C5C4C] flex flex-wrap gap-x-3 gap-y-0.5">
+                                <span>วิธียืนยัน: {verifyText}</span>
+                                <span>· บทลงโทษเมื่อสาย: {penaltyText}</span>
+                              </div>
+
+                              {summaryIncludeKids && (
+                                <div className="mt-1.5 text-[11px] font-semibold text-[#287863] leading-relaxed">
+                                  น้องๆ ({kidNames.length} คน): {kidNames.join(', ')}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1497,6 +1844,91 @@ export function RoutineSettingsModal({
             alt="ภาพถ่ายยืนยัน"
             className="max-w-md w-full max-h-[80vh] object-contain rounded-2xl bg-white p-2"
           />
+        </div>
+      )}
+
+      {/* A4 Page Preview Modal */}
+      {a4PreviewOpen && a4PreviewUrls.length > 0 && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ตัวอย่างเอกสารสรุปปุ่มคำสั่งขนาด A4"
+          className="fixed inset-0 z-60 bg-[#3B2618]/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setA4PreviewOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-3xl bg-[#FFF9F2] border-2 border-[#EDD8C7] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header className="px-4 sm:px-5 py-3 bg-white border-b border-[#EAD5C3] flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#4A2E20]">
+                  ตัวอย่างกระดาษ A4 (หน้า {a4PreviewPage + 1} / {a4PreviewUrls.length})
+                </h3>
+                <p className="text-[11px] text-[#7C5C4C]">
+                  210 × 297 มม. · พร้อมสั่งปริ้นได้ทันที
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleExportSummaryA4Pdf}
+                  className="min-h-[34px] px-3 py-1 rounded-xl bg-[#388575] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>ดาวน์โหลด PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setA4PreviewOpen(false)}
+                  aria-label="ปิดตัวอย่าง A4"
+                  className="min-w-[34px] min-h-[34px] rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </header>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#EFE4D8] flex flex-col items-center gap-3">
+              <div className="w-full max-w-[480px] aspect-[210/297] bg-white rounded-xl shadow-lg border border-[#DFC4AE] overflow-hidden">
+                <img
+                  src={a4PreviewUrls[a4PreviewPage]}
+                  alt={`ตัวอย่างเอกสาร A4 หน้า ${a4PreviewPage + 1}`}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+
+              {a4PreviewUrls.length > 1 && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={a4PreviewPage === 0}
+                    onClick={() => setA4PreviewPage((p) => Math.max(0, p - 1))}
+                    className="min-h-[34px] px-3 py-1 rounded-xl bg-white border border-[#EAD5C3] text-xs font-bold text-[#4A2E20] inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>ก่อนหน้า</span>
+                  </button>
+                  <span className="text-xs font-bold text-[#4A2E20] tabular-nums px-2">
+                    หน้า {a4PreviewPage + 1} / {a4PreviewUrls.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={a4PreviewPage >= a4PreviewUrls.length - 1}
+                    onClick={() =>
+                      setA4PreviewPage((p) =>
+                        Math.min(a4PreviewUrls.length - 1, p + 1)
+                      )
+                    }
+                    className="min-h-[34px] px-3 py-1 rounded-xl bg-white border border-[#EAD5C3] text-xs font-bold text-[#4A2E20] inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                  >
+                    <span>ถัดไป</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

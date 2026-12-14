@@ -1,11 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   Car,
-  Check,
-  Copy,
   Download,
   ImagePlus,
-  Link2,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Save,
@@ -85,6 +83,7 @@ import { isAutoLateDeductionLeave } from '../utils/rosterSchedule';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { ChangePinButton } from './ChangePinModal';
 import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
+import { RichMenuQrHub } from './RichMenuQrHub';
 
 interface SettingsPageProps {
   user: BarnhemUser;
@@ -96,7 +95,7 @@ interface SettingsPageProps {
   onUserUpdated?: (updated: BarnhemUser) => void;
 }
 
-type SettingsTab = 'controls' | 'reports';
+type SettingsTab = 'controls' | 'links' | 'reports';
 type ReportCategory =
   | 'wakeup'
   | 'shopping'
@@ -165,7 +164,6 @@ export function SettingsPage({
   const [savingTheme, setSavingTheme] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
-  const [copiedKey, setCopiedKey] = useState('');
 
   // Driver Status (KOOK & KIK) & 4-Season Cartoons state
   const [driverStatus, setDriverStatus] = useState<DriverStatusConfig>(
@@ -1014,50 +1012,6 @@ export function SettingsPage({
     }
   };
 
-  const baseUrl =
-    typeof window !== 'undefined' ? window.location.origin : '';
-  const lineLinks = [
-    { key: 'register', label: 'ลงทะเบียนผู้ใช้ใหม่' },
-    { key: 'morning-checkin', label: 'เช็กอินตื่นเช้า' },
-    { key: 'shopping', label: 'เบิกรายการซื้อของใช้' },
-    { key: 'health', label: 'อัปเดตข้อมูลสุขภาพ' },
-    { key: 'attendance', label: 'เข้า-ออกงาน' },
-    { key: 'leave', label: 'แจ้งลางาน' },
-    { key: 'leave-approve', label: 'อนุมัติวันลา (ผู้จัดการ)' },
-    { key: 'driver', label: 'เช็คสถานะคนขับรถ' },
-    { key: 'gallery', label: 'ผลงานและกิจกรรมน้องๆ (QR / LINE)' },
-    { key: 'settings', label: 'ตั้งค่าปุ่มคำสั่งเด็ก' },
-    { key: 'quick-qa', label: 'ถามตอบอัตโนมัติ' },
-  ];
-
-  const copyLink = async (key: string) => {
-    const full = `${baseUrl}/?page=${key}`;
-    try {
-      await navigator.clipboard.writeText(full);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(''), 1800);
-      return;
-    } catch {
-      // Fallback below
-    }
-    try {
-      const el = document.createElement('textarea');
-      el.value = full;
-      el.style.position = 'fixed';
-      el.style.left = '-9999px';
-      document.body.appendChild(el);
-      el.focus();
-      el.select();
-      if (document.execCommand('copy')) {
-        setCopiedKey(key);
-        setTimeout(() => setCopiedKey(''), 1800);
-      }
-      document.body.removeChild(el);
-    } catch {
-      // Ignore copy failure
-    }
-  };
-
   return (
     <main className="max-w-5xl mx-auto px-3 sm:px-6 py-5 pb-safe space-y-5">
       {/* Staff Greeting Card */}
@@ -1077,15 +1031,14 @@ export function SettingsPage({
           </div>
         </div>
 
-        {!isManager && (
-          <div className="flex flex-wrap items-center gap-2">
-            <ChangePinButton user={user} onPinChanged={onUserUpdated} />
-            {/* Main 2-Tab Switcher */}
-            <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-[#FFF3E8] border border-[#EAD5C3]">
+        <div className="flex flex-wrap items-center gap-2">
+          {!isManager && <ChangePinButton user={user} onPinChanged={onUserUpdated} />}
+          <div className="flex flex-wrap gap-1.5 p-1.5 rounded-2xl bg-[#FFF3E8] border border-[#EAD5C3]">
+            {!isManager && (
               <button
                 type="button"
                 onClick={() => setActiveTab('controls')}
-                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
                   activeTab === 'controls'
                     ? 'bg-white text-[#4A2E20] shadow-xs'
                     : 'text-[#7C5C4C] hover:text-[#4A2E20]'
@@ -1094,21 +1047,33 @@ export function SettingsPage({
                 <SlidersHorizontal className="w-4 h-4" />
                 <span>ตั้งค่า &amp; รูปธีม</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('reports')}
-                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
-                  activeTab === 'reports'
-                    ? 'bg-white text-[#4A2E20] shadow-xs'
-                    : 'text-[#7C5C4C] hover:text-[#4A2E20]'
-                }`}
-              >
-                <TableProperties className="w-4 h-4" />
-                <span>ดูสรุปข้อมูลทั้งหมด</span>
-              </button>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('links')}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                activeTab === 'links'
+                  ? 'bg-white text-[#D65A69] shadow-xs'
+                  : 'text-[#7C5C4C] hover:text-[#4A2E20]'
+              }`}
+            >
+              <QrCode className="w-4 h-4" />
+              <span>ลิงก์ Rich Menu &amp; QR</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('reports')}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                activeTab === 'reports'
+                  ? 'bg-white text-[#4A2E20] shadow-xs'
+                  : 'text-[#7C5C4C] hover:text-[#4A2E20]'
+              }`}
+            >
+              <TableProperties className="w-4 h-4" />
+              <span>{isManager ? 'อนุมัติลา & สรุปข้อมูล' : 'ดูสรุปข้อมูลทั้งหมด'}</span>
+            </button>
           </div>
-        )}
+        </div>
       </div>
 
       {statusMessage && (
@@ -1519,45 +1484,26 @@ export function SettingsPage({
               </span>
             </button>
 
-            {/* LINE Rich Menu Deep Links Helper */}
+            {/* LINE Rich Menu & QR Code Quick Jump */}
             <div className="pt-4 border-t border-[#F2E4D8] space-y-2.5">
-              <div className="flex items-center gap-1.5 text-sm font-bold text-[#4A2E20]">
-                <Link2 className="w-4 h-4 text-[#388575]" />
-                <span>ลิงก์สำหรับปุ่มใน LINE Rich Menu</span>
-              </div>
-              <div className="space-y-1.5">
-                {lineLinks.map((item) => (
-                  <div
-                    key={item.key}
-                    className="flex items-center justify-between gap-2 rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <span className="font-bold text-[#4A2E20]">
-                        {item.label}
-                      </span>
-                      <span className="ml-2 text-[#7C5C4C] font-mono">
-                        ?page={item.key}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => copyLink(item.key)}
-                      className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#DFC4AE] font-semibold text-[#4A2E20] hover:bg-[#FFF3E8]"
-                    >
-                      {copiedKey === item.key ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-[#388575]" />
-                          <span>คัดลอกแล้ว</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>คัดลอก</span>
-                        </>
-                      )}
-                    </button>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-3.5">
+                <div className="space-y-0.5">
+                  <div className="text-xs sm:text-sm font-bold text-[#4A2E20] flex items-center gap-1.5">
+                    <QrCode className="w-4 h-4 text-[#D65A69]" />
+                    <span>รวมลิงก์ LINE Rich Menu &amp; คิวอาร์โค้ดทั้งหมด</span>
                   </div>
-                ))}
+                  <p className="text-[11px] text-[#7C5C4C] font-mono">
+                    https://barnhembare-line.vercel.app/
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('links')}
+                  className="shrink-0 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#D65A69] text-white text-xs font-bold hover:bg-[#C24A59] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>ดู &amp; โหลด QR ทั้งหมด</span>
+                </button>
               </div>
             </div>
           </section>
@@ -1750,11 +1696,17 @@ export function SettingsPage({
               ))}
             </section>
           )}
+
+          {/* Unified Rich Menu Links & Custom Branded QR Code Hub inside Admin/Creator view */}
+          <RichMenuQrHub />
         </div>
       )}
 
-      {/* TAB 2: All Reports Summary & CSV Export */}
-      {(isManager || activeTab === 'reports') && (
+      {/* TAB 2: Dedicated LINE Rich Menu Links & QR Code Designer */}
+      {activeTab === 'links' && <RichMenuQrHub />}
+
+      {/* TAB 3: All Reports Summary & CSV Export */}
+      {activeTab === 'reports' && (
         <section className="rounded-3xl bg-white border-2 border-[#EDD8C7] p-4 sm:p-6 shadow-sm space-y-4">
           <div className="flex flex-col gap-3">
             {/* แถวแรก: ปุ่มจัดการหลักและพื้นที่สำหรับปุ่มเพิ่มเติมในอนาคต */}
