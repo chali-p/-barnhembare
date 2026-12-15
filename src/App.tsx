@@ -12,6 +12,7 @@ import { HomeView } from './components/HomeView';
 import { HouseDutiesModal } from './components/HouseDutiesModal';
 import { KidQuickCheckinPage } from './components/KidQuickCheckinPage';
 import { LeavePage } from './components/LeavePage';
+import { PersistentLiveQrModal } from './components/PersistentLiveQrModal';
 import { PinPadScreen } from './components/PinPadScreen';
 import { QuickQaModal } from './components/QuickQaModal';
 import { RegisterPage } from './components/RegisterPage';
@@ -80,6 +81,8 @@ function getInitialRoute(): {
   kidCheckinCardType: 'primary' | 'backup';
   dynamicToken: string | null;
   hasDynamicToken: boolean;
+  persistentToken: string | null;
+  hasPersistentToken: boolean;
   settingsReportCategory?: ReportCategory;
 } {
   if (typeof window === 'undefined') {
@@ -91,6 +94,8 @@ function getInitialRoute(): {
       kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
+      persistentToken: null,
+      hasPersistentToken: false,
     };
   }
   const params = new URLSearchParams(window.location.search);
@@ -99,6 +104,8 @@ function getInitialRoute(): {
   const rawParam = params.get('page');
   const hasDynamicToken = params.has('token');
   const dynamicToken = params.get('token');
+  const hasPersistentToken = params.has('ptoken');
+  const persistentToken = params.get('ptoken');
   if (gameParam === 'star' || rawParam === 'star-game') {
     return {
       page: 'star-game',
@@ -108,6 +115,8 @@ function getInitialRoute(): {
       kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
+      persistentToken: null,
+      hasPersistentToken: false,
     };
   }
   if (checkinParam === 'kid-backup' || rawParam === 'kid-backup') {
@@ -119,6 +128,8 @@ function getInitialRoute(): {
       kidCheckinCardType: 'backup',
       dynamicToken: null,
       hasDynamicToken: false,
+      persistentToken: null,
+      hasPersistentToken: false,
     };
   }
   if (checkinParam === 'kid' || rawParam === 'kid-checkin') {
@@ -130,6 +141,8 @@ function getInitialRoute(): {
       kidCheckinCardType: 'primary',
       dynamicToken,
       hasDynamicToken,
+      persistentToken,
+      hasPersistentToken,
     };
   }
   if (rawParam === 'quick-qa' || rawParam === 'qa') {
@@ -141,6 +154,8 @@ function getInitialRoute(): {
       kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
+      persistentToken: null,
+      hasPersistentToken: false,
     };
   }
   if (rawParam === 'leave-approve' || rawParam === 'manager-leave') {
@@ -152,6 +167,8 @@ function getInitialRoute(): {
       kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
+      persistentToken: null,
+      hasPersistentToken: false,
       settingsReportCategory: 'leave',
     };
   }
@@ -164,6 +181,8 @@ function getInitialRoute(): {
       kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
+      persistentToken: null,
+      hasPersistentToken: false,
       settingsReportCategory: 'health_summary',
     };
   }
@@ -177,6 +196,8 @@ function getInitialRoute(): {
       kidCheckinCardType: 'primary',
       dynamicToken: null,
       hasDynamicToken: false,
+      persistentToken: null,
+      hasPersistentToken: false,
     };
   }
   return {
@@ -187,6 +208,8 @@ function getInitialRoute(): {
     kidCheckinCardType: 'primary',
     dynamicToken: null,
     hasDynamicToken: false,
+    persistentToken: null,
+    hasPersistentToken: false,
   };
 }
 
@@ -287,7 +310,13 @@ export default function App() {
   const [kidCheckinHasToken, setKidCheckinHasToken] = useState<boolean>(
     initialRoute.hasDynamicToken
   );
+  const [kidCheckinPersistentToken, setKidCheckinPersistentToken] = useState<
+    string | null
+  >(initialRoute.persistentToken);
+  const [kidCheckinHasPersistentToken, setKidCheckinHasPersistentToken] =
+    useState<boolean>(initialRoute.hasPersistentToken);
   const [dynamicQrOpen, setDynamicQrOpen] = useState(false);
+  const [persistentQrOpen, setPersistentQrOpen] = useState(false);
 
   const [musicEnabled, setMusicEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
@@ -618,6 +647,7 @@ export default function App() {
           onSelectRoutineButton={(btn) => setActiveRoutineButton(btn)}
           onOpenRoutineHub={(tab) => setRoutineHubTab(tab)}
           onOpenDynamicQr={() => setDynamicQrOpen(true)}
+          onOpenPersistentQr={() => setPersistentQrOpen(true)}
         />
       );
     }
@@ -813,6 +843,8 @@ export default function App() {
           cardType={kidCheckinCardType}
           dynamicToken={kidCheckinToken}
           hasDynamicToken={kidCheckinHasToken}
+          persistentToken={kidCheckinPersistentToken}
+          hasPersistentToken={kidCheckinHasPersistentToken}
           onBackHome={
             kidCheckinMode === 'test'
               ? () => {
@@ -820,6 +852,8 @@ export default function App() {
                   setKidCheckinCardType('primary');
                   setKidCheckinToken(null);
                   setKidCheckinHasToken(false);
+                  setKidCheckinPersistentToken(null);
+                  setKidCheckinHasPersistentToken(false);
                 }
               : undefined
           }
@@ -897,6 +931,8 @@ export default function App() {
               setKidCheckinCardType(cardType);
               setKidCheckinToken(null);
               setKidCheckinHasToken(false);
+              setKidCheckinPersistentToken(null);
+              setKidCheckinHasPersistentToken(false);
               setKidCheckinMode('test');
             }}
             onOpenDynamicQr={() => {
@@ -917,6 +953,26 @@ export default function App() {
               setKidCheckinCardType('primary');
               setKidCheckinToken(token);
               setKidCheckinHasToken(true);
+              setKidCheckinPersistentToken(null);
+              setKidCheckinHasPersistentToken(false);
+              setKidCheckinMode('test');
+            }}
+          />
+        )}
+
+        {persistentQrOpen && (
+          <PersistentLiveQrModal
+            routineConfig={routineConfig}
+            logs={routineLogs}
+            morningCheckins={morningCheckins}
+            onClose={() => setPersistentQrOpen(false)}
+            onTestPersistentScan={(ptoken) => {
+              setPersistentQrOpen(false);
+              setKidCheckinCardType('primary');
+              setKidCheckinToken(null);
+              setKidCheckinHasToken(false);
+              setKidCheckinPersistentToken(ptoken);
+              setKidCheckinHasPersistentToken(true);
               setKidCheckinMode('test');
             }}
           />

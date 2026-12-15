@@ -707,5 +707,38 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
       allow delete: if false;
     }
+
+    function isValidPersistentQrSession(data) {
+      return data.keys().hasAll(['isActive', 'manualToken', 'rotatedAtMs', 'disabledAtMs', 'updatedByCreatorPin', 'updatedAt'])
+        && data.keys().hasOnly(['isActive', 'manualToken', 'rotatedAtMs', 'disabledAtMs', 'updatedByCreatorPin', 'createdAt', 'updatedAt'])
+        && data.isActive is bool
+        && data.manualToken is string
+        && data.manualToken.size() <= 12
+        && data.manualToken.matches('^$|^[A-Z0-9]{6,12}$')
+        && (!data.isActive || data.manualToken.size() >= 6)
+        && data.rotatedAtMs is number && data.rotatedAtMs >= 0
+        && data.disabledAtMs is number && data.disabledAtMs >= 0
+        && isPin(data.updatedByCreatorPin);
+    }
+
+    match /persistent_qr_sessions/{docId} {
+      allow get: if docId == 'active';
+      allow list: if false;
+      allow create: if docId == 'active'
+        && !exists(/databases/$(database)/documents/persistent_qr_sessions/active)
+        && isValidPersistentQrSession(request.resource.data)
+        && exists(/databases/$(database)/documents/star_game_config/settings)
+        && request.resource.data.updatedByCreatorPin == get(/databases/$(database)/documents/star_game_config/settings).data.creatorPin
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if docId == 'active'
+        && isValidPersistentQrSession(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isActive', 'manualToken', 'rotatedAtMs', 'disabledAtMs', 'updatedByCreatorPin', 'updatedAt'])
+        && request.resource.data.createdAt == resource.data.createdAt
+        && exists(/databases/$(database)/documents/star_game_config/settings)
+        && request.resource.data.updatedByCreatorPin == get(/databases/$(database)/documents/star_game_config/settings).data.creatorPin
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
   }
 }

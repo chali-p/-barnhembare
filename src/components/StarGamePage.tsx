@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   CalendarDays,
   Check,
@@ -14,6 +15,7 @@ import {
   Minus,
   Plus,
   Printer,
+  QrCode,
   RotateCcw,
   ShieldAlert,
   Sparkles,
@@ -117,9 +119,11 @@ export function StarGamePage({
   );
   const [banks, setBanks] = useState<StarGameBankRecord[]>([]);
   const [banksLoaded, setBanksLoaded] = useState(false);
+  const [bankSyncing, setBankSyncing] = useState(false);
   const [roundRecord, setRoundRecord] = useState<StarGameRoundRecord | null>(
     null
   );
+  const [roundLoaded, setRoundLoaded] = useState(false);
   const [coupons, setCoupons] = useState<StarGameCouponRecord[]>([]);
 
   // Active signed-in kid (via 4-digit PIN)
@@ -144,6 +148,8 @@ export function StarGamePage({
   const [prizePoolOpen, setPrizePoolOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
   const [walletFilterUserOnly, setWalletFilterUserOnly] = useState(true);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrPreviewDataUrl, setQrPreviewDataUrl] = useState('');
 
   // Creator-only authentication & backend control modal
   const [creatorPinPromptMode, setCreatorPinPromptMode] = useState<
@@ -183,6 +189,26 @@ export function StarGamePage({
   const lastRoundSyncSigRef = useRef<string>('');
   const lastBankSyncSigRef = useRef<string>('');
 
+  // Generate crisp local scannable QR code for ?game=star
+  useEffect(() => {
+    let cancelled = false;
+    void QRCode.toDataURL(STAR_GAME_DEEP_LINK_URL, {
+      width: 480,
+      margin: 2,
+      errorCorrectionLevel: 'H',
+      color: { dark: '#4A2E20', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrPreviewDataUrl(url);
+      })
+      .catch(() => {
+        // Ignore QR generation error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // 1-second timer for real-time countdown & event schedule transitions
   useEffect(() => {
     const id = setInterval(() => setLiveNow(new Date()), 1000);
@@ -220,10 +246,17 @@ export function StarGamePage({
   }, []);
 
   useEffect(() => {
+    setRoundLoaded(false);
     const unsubRound = subscribeStarGameRound(
       roundKey,
-      (r) => setRoundRecord(r),
-      (err) => console.error('Star game round sync error:', err)
+      (r) => {
+        setRoundRecord(r);
+        setRoundLoaded(true);
+      },
+      (err) => {
+        setRoundLoaded(true);
+        console.error('Star game round sync error:', err);
+      }
     );
     return () => {
       unsubRound();
@@ -235,31 +268,47 @@ export function StarGamePage({
     [liveNow, starConfig]
   );
 
+  const todayKey = useMemo(() => formatDateKeyLocal(liveNow), [liveNow]);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   // Automatic Sunday penalty-free weekly credit + end-of-round reset to 0
   useEffect(() => {
     if (!banksLoaded) return;
-    const todayKey = formatDateKeyLocal(liveNow);
     const lateCountSig = routineLogs.filter((l) => l.isLate).length;
     const sumSig = routineSummaries
       .slice(0, 8)
       .map((s) => `${s.weekKey}:${s.items.filter((i) => i.lateCount > 0).length}`)
       .join(',');
-    const sig = `${todayKey}_${windowStatus.isEventFinished}_${roundKey}_${banks.length}_${lateCountSig}_${sumSig}`;
+    const sig = `${todayKey}_${windowStatus.isEventFinished}_${roundKey}_${lateCountSig}_${sumSig}`;
     if (lastBankSyncSigRef.current === sig) return;
     lastBankSyncSigRef.current = sig;
 
+    setBankSyncing(true);
     void syncStarGameMonthlyBanks({
-      now: liveNow,
+      now: new Date(),
       config: starConfig,
       banks,
       routineLogs,
       routineSummaries,
-    }).catch((err) => {
-      console.error('Failed to sync star game monthly banks:', err);
-    });
+    })
+      .catch((err) => {
+        console.error('Failed to sync star game monthly banks:', err);
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setBankSyncing(false);
+        }
+      });
   }, [
     banksLoaded,
-    liveNow,
+    todayKey,
     windowStatus.isEventFinished,
     roundKey,
     starConfig,
@@ -276,39 +325,51 @@ export function StarGamePage({
         routineLogs,
         routineSummaries,
         roundRecord,
-        now: liveNow,
+        now: new Date(),
         config: starConfig,
       }),
-    [banks, routineLogs, routineSummaries, roundRecord, liveNow, starConfig]
+    [banks, routineLogs, routineSummaries, roundRecord, todayKey, starConfig]
   );
 
   // Auto-sync Exact-N stars on the tree = totalBankedAvailableDraws + alreadyClaimedInRound
+  // Debounced & gated on banksLoaded + roundLoaded + !bankSyncing so rapid bank updates
+  // settle into a single conflict-free Firestore transaction.
   useEffect(() => {
-    if (!banksLoaded) return;
+    if (!banksLoaded || !roundLoaded || bankSyncing) return;
     const targetN = bankSummary.totalEventQuotaStars;
     const currentCount = roundRecord?.stars?.length ?? -1;
-    const sig = `${roundKey}_${targetN}_${currentCount}`;
     if (
       roundRecord &&
       roundRecord.roundKey === roundKey &&
       roundRecord.totalQuotaStars === targetN &&
       roundRecord.stars.length === targetN
     ) {
+      lastRoundSyncSigRef.current = `${roundKey}_${targetN}_${currentCount}`;
       return;
     }
+    const sig = `${roundKey}_${targetN}_${currentCount}`;
     if (lastRoundSyncSigRef.current === sig) return;
-    lastRoundSyncSigRef.current = sig;
 
-    void syncStarGameRoundQuota({
-      roundKey,
-      totalQuotaStars: targetN,
-      prizes: starConfig.prizes,
-      updatedBy: 'ระบบคลังสิทธิ์สะสมอัตโนมัติ',
-    }).catch((err) => {
-      console.error('Failed to sync star round exact-N quota:', err);
-    });
+    const timer = window.setTimeout(() => {
+      lastRoundSyncSigRef.current = sig;
+      void syncStarGameRoundQuota({
+        roundKey,
+        totalQuotaStars: targetN,
+        prizes: starConfig.prizes,
+        updatedBy: 'ระบบคลังสิทธิ์สะสมอัตโนมัติ',
+      }).catch((err) => {
+        lastRoundSyncSigRef.current = '';
+        console.error('Failed to sync star round exact-N quota:', err);
+      });
+    }, 900);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [
     banksLoaded,
+    roundLoaded,
+    bankSyncing,
     roundKey,
     bankSummary.totalEventQuotaStars,
     roundRecord,
@@ -1170,7 +1231,15 @@ export function StarGamePage({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto justify-center">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-center">
+                <button
+                  type="button"
+                  onClick={() => setQrModalOpen(true)}
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFF3E8] border border-[#E3B788] text-xs sm:text-sm font-bold text-[#4A2E20] flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+                >
+                  <QrCode className="w-4 h-4 text-[#C84B59]" />
+                  <span>QR สอยดาว</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setPrizePoolOpen(true)}
@@ -1263,11 +1332,11 @@ export function StarGamePage({
                 ))}
               </div>
 
-              <div className="flex gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setPrizePoolOpen(true)}
-                  className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-[#FFF8F6] hover:bg-[#FCE8EB] border border-[#F2CFD6] text-xs font-bold text-[#4A2E20] flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-[#FFF8F6] hover:bg-[#FCE8EB] border border-[#F2CFD6] text-xs font-bold text-[#4A2E20] flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Gift className="w-4 h-4 text-[#D65A69]" />
                   <span>คลังรางวัล</span>
@@ -1275,10 +1344,18 @@ export function StarGamePage({
                 <button
                   type="button"
                   onClick={() => setWalletOpen(true)}
-                  className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-[#FFFBF2] hover:bg-[#FAF0C8] border border-[#F0D395] text-xs font-bold text-[#4A2E20] flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-[#FFFBF2] hover:bg-[#FAF0C8] border border-[#F0D395] text-xs font-bold text-[#4A2E20] flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Ticket className="w-4 h-4 text-[#D98A36]" />
                   <span>กระเป๋าคูปองของฉัน</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrModalOpen(true)}
+                  className="col-span-2 min-h-[44px] px-3 py-2 rounded-xl bg-white hover:bg-[#FFF3E8] border border-[#EDD8C7] text-xs font-bold text-[#4A2E20] flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <QrCode className="w-4 h-4 text-[#C84B59]" />
+                  <span>เปิด QR Code สอยดาว (สแกน / พิมพ์ป้าย A4)</span>
                 </button>
               </div>
             </div>
@@ -1505,6 +1582,100 @@ export function StarGamePage({
                 className="flex-1 min-h-[44px] rounded-xl bg-[#D65A69] hover:bg-[#C24A59] text-white text-xs font-bold cursor-pointer"
               >
                 ตกลง
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Scannable Star Game QR Code Modal */}
+      {qrModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setQrModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white border-2 border-[#F2CFD6] shadow-xl p-5 space-y-4 text-center"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <QrCode className="w-5 h-5 text-[#D65A69]" />
+                <h3 className="text-base sm:text-lg font-bold text-[#4A2E20]">
+                  QR Code พี่หมีสอยดาว BARNHEM
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                className="p-2 rounded-xl hover:bg-[#FFF3E8] text-[#7C5C4C] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="mx-auto w-56 h-56 sm:w-64 sm:h-64 p-3 rounded-2xl bg-[#FFFDF9] border-2 border-[#EAB865] flex items-center justify-center shadow-2xs">
+              {qrPreviewDataUrl ? (
+                <img
+                  src={qrPreviewDataUrl}
+                  alt="QR Code พี่หมีสอยดาว BARNHEM"
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <span className="text-xs text-[#7C5C4C]">กำลังสร้าง QR Code...</span>
+              )}
+            </div>
+
+            <p className="text-xs text-[#7C5C4C]">
+              สแกนเพื่อดูคลังสิทธิ์สะสม หรือเล่นสอยดาวรอบประจำเดือนวันที่{' '}
+              <strong className="text-[#4A2E20]">
+                {windowStatus.monthlyOpenDateThai}
+              </strong>{' '}
+              เวลา {starConfig.sundayStart}–{starConfig.sundayEnd} น.
+            </p>
+
+            <div className="flex items-center gap-2 bg-[#FFF9F2] border border-[#E6D0BE] rounded-xl px-3 py-2 text-left">
+              <code className="flex-1 text-[11px] font-mono text-[#4A2E20] truncate">
+                {STAR_GAME_DEEP_LINK_URL}
+              </code>
+              <button
+                type="button"
+                onClick={() => void handleCopyDeepLink()}
+                className="min-h-[34px] px-2.5 rounded-lg bg-white border border-[#E6D0BE] text-xs font-bold text-[#4A2E20] flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                {copiedDeepLink ? (
+                  <Check className="w-3.5 h-3.5 text-[#287863]" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedDeepLink ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
+              </button>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={qrExportBusy !== null}
+                onClick={() => void handleExportQr('pdf')}
+                className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#4A2E20] hover:bg-[#382116] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <FileText className="w-4 h-4 text-[#FBE29D]" />
+                <span>
+                  {qrExportBusy === 'pdf' ? 'กำลังสร้าง...' : 'ป้าย A4 (PDF)'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={qrExportBusy !== null}
+                onClick={() => void handleExportQr('png')}
+                className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#FFF3E8] hover:bg-[#FFE6D5] border border-[#E6D0BE] text-[#4A2E20] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-[#D98A36]" />
+                <span>
+                  {qrExportBusy === 'png' ? 'กำลังสร้าง...' : 'ภาพ A4 (PNG)'}
+                </span>
               </button>
             </div>
           </div>
@@ -2100,6 +2271,17 @@ export function StarGamePage({
                     <p className="text-xs text-[#7C5C4C]">
                       ลิงก์ตรงสำหรับสแกนดูคลังสิทธิ์และเล่นสอยดาวในวันเปิดรอบ:
                     </p>
+                    {qrPreviewDataUrl && (
+                      <div className="flex justify-center py-1">
+                        <div className="w-40 h-40 p-2 rounded-2xl bg-white border border-[#E6D0BE] shadow-2xs">
+                          <img
+                            src={qrPreviewDataUrl}
+                            alt="ตัวอย่าง QR Code สอยดาว BARNHEM"
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      </div>
+                    )}
                     <div className="flex items-center gap-2 bg-white border border-[#E6D0BE] rounded-xl px-3 py-2">
                       <code className="flex-1 text-xs font-mono text-[#4A2E20] truncate">
                         {STAR_GAME_DEEP_LINK_URL}

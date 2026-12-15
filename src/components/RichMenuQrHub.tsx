@@ -71,8 +71,8 @@ const RICH_MENU_LINKS: RichMenuLinkItem[] = [
   {
     key: 'star-game',
     queryPath: '/?game=star',
-    label: '⭐ พี่หมีสอยดาวคริสต์มาส BARNHEM',
-    shortDesc: 'สแกนเล่นสอยดาวลุ้นรางวัลทุกวันอาทิตย์ 09:00–20:30 น.',
+    label: '⭐ พี่หมีสอยดาว BARNHEM',
+    shortDesc: 'สแกนดูคลังสิทธิ์สะสม และร่วมสอยดาวลุ้นรางวัลรอบประจำเดือน (09:00–20:30 น.)',
     group: 'kids',
     groupLabel: 'สำหรับเด็ก (Kids)',
     tone: 'rose',

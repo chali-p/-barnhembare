@@ -50,6 +50,7 @@ import {
   MorningCheckinRecord,
   OtLogRecord,
   OtRedemptionRecord,
+  PersistentQrSessionRecord,
   RosterModeConfig,
   RoutineButtonConfig,
   RoutineLogRecord,
@@ -94,6 +95,7 @@ import {
   resolveEffectiveMonthlyOpenDate,
   shiftDateDays,
 } from './utils/starGameEngine';
+import { generateManualPersistentToken } from './utils/dynamicQrToken';
 import {
   isAutoLateDeductionLeave,
   resolveLeaveStaffKey,
@@ -4420,6 +4422,28 @@ export function subscribeStarGameBanks(
   );
 }
 
+let bankSyncInFlight: Promise<void> | null = null;
+
+function isFirestoreVersionConflict(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg =
+    error instanceof Error
+      ? error.message.toLowerCase()
+      : String(error).toLowerCase();
+  return (
+    code === 'aborted' ||
+    code === 'failed-precondition' ||
+    msg.includes('stored version does not match') ||
+    msg.includes('required base version') ||
+    msg.includes('transaction lock') ||
+    msg.includes('too much contention')
+  );
+}
+
 /**
  * Syncs kids' monthly draw banks ("คลังสิทธิ์สะสม"):
  * 1. If the monthly event has ended (after `monthlyOpenDate` 20:30), resets leftover
@@ -4435,15 +4459,21 @@ export async function syncStarGameMonthlyBanks(params: {
   routineLogs: RoutineLogRecord[];
   routineSummaries: RoutineWeeklySummaryRecord[];
 }): Promise<void> {
-  const { now, config, banks, routineLogs, routineSummaries } = params;
-  const activeEventDate = resolveEffectiveMonthlyOpenDate(now, config);
-  const windowStatus = getStarGameMonthlyWindowStatus(now, config);
-  const bankByPin = new Map(banks.map((b) => [b.userId, b]));
+  if (bankSyncInFlight) {
+    await bankSyncInFlight;
+    return;
+  }
 
-  const [ey, em, ed] = activeEventDate.split('-').map(Number);
-  const dayAfterEventKey = formatLocalDateKey(
-    shiftDateDays(new Date(ey || now.getFullYear(), (em || 1) - 1, ed || 1), 1)
-  );
+  const run = async (): Promise<void> => {
+    const { now, config, banks, routineLogs, routineSummaries } = params;
+    const activeEventDate = resolveEffectiveMonthlyOpenDate(now, config);
+    const windowStatus = getStarGameMonthlyWindowStatus(now, config);
+    const bankByPin = new Map(banks.map((b) => [b.userId, b]));
+
+    const [ey, em, ed] = activeEventDate.split('-').map(Number);
+    const dayAfterEventKey = formatLocalDateKey(
+      shiftDateDays(new Date(ey || now.getFullYear(), (em || 1) - 1, ed || 1), 1)
+    );
 
   for (const kid of BUILT_IN_KIDS) {
     const existing = bankByPin.get(kid.pin);
@@ -4574,9 +4604,17 @@ export async function syncStarGameMonthlyBanks(params: {
         });
       });
     } catch (error) {
-      console.warn(`Unable to sync star bank for ${kid.pin}:`, error);
+      if (!isFirestoreVersionConflict(error)) {
+        console.warn(`Unable to sync star bank for ${kid.pin}:`, error);
+      }
     }
   }
+  };
+
+  bankSyncInFlight = run().finally(() => {
+    bankSyncInFlight = null;
+  });
+  await bankSyncInFlight;
 }
 
 export async function saveStarGameBankManualAdjustment(params: {
@@ -4763,10 +4801,13 @@ export function subscribeStarGameRound(
   );
 }
 
+const roundSyncChains = new Map<string, Promise<void>>();
+const roundSyncLatestTarget = new Map<string, number>();
+
 /**
  * Ensures `star_game_rounds/{roundKey}` has exact `totalQuotaStars` (N) stars
- * using a Firestore transaction so concurrent kids or Creator quota boosts
- * add new stars safely without touching already-claimed stars.
+ * using a serialized Firestore transaction queue + conflict retry backoff so
+ * rapid bank updates or concurrent tabs never trigger version-mismatch errors.
  */
 export async function syncStarGameRoundQuota(params: {
   roundKey: string;
@@ -4777,48 +4818,106 @@ export async function syncStarGameRoundQuota(params: {
   const path = `star_game_rounds/${params.roundKey}`;
   const refDoc = doc(db, 'star_game_rounds', params.roundKey);
   const targetN = Math.max(0, Math.min(100, Math.floor(params.totalQuotaStars)));
-  try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(refDoc);
-      if (!snap.exists()) {
-        const initialStars = buildOrExpandRoundStars({
-          totalNeededDraws: targetN,
-          existingStars: [],
-          prizes: params.prizes,
-        });
-        tx.set(refDoc, {
-          roundKey: params.roundKey,
-          totalQuotaStars: initialStars.length,
-          stars: initialStars,
-          usedDrawsByPin: {},
-          updatedBy: params.updatedBy,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+
+  // Track latest desired target for this roundKey so superseded queued writes skip cleanly
+  roundSyncLatestTarget.set(params.roundKey, targetN);
+
+  const prevChain = roundSyncChains.get(params.roundKey) || Promise.resolve();
+  const nextTask = prevChain
+    .catch(() => {
+      // Previous run errors shouldn't block subsequent syncs
+    })
+    .then(async () => {
+      // If a newer sync call already superseded this targetN, skip redundant transaction
+      if (roundSyncLatestTarget.get(params.roundKey) !== targetN) {
         return;
       }
-      const existing = snap.data() as StarGameRoundRecord;
-      const existingStars = Array.isArray(existing.stars) ? existing.stars : [];
-      if (
-        existingStars.length === targetN &&
-        existing.totalQuotaStars === targetN
-      ) {
-        return;
+
+      const maxAttempts = 4;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          await runTransaction(db, async (tx) => {
+            const snap = await tx.get(refDoc);
+            if (!snap.exists()) {
+              const initialStars = buildOrExpandRoundStars({
+                totalNeededDraws: targetN,
+                existingStars: [],
+                prizes: params.prizes,
+              });
+              tx.set(refDoc, {
+                roundKey: params.roundKey,
+                totalQuotaStars: initialStars.length,
+                stars: initialStars,
+                usedDrawsByPin: {},
+                updatedBy: params.updatedBy,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              return;
+            }
+            const existing = snap.data() as StarGameRoundRecord;
+            const existingStars = Array.isArray(existing.stars)
+              ? existing.stars
+              : [];
+            if (
+              existingStars.length === targetN &&
+              existing.totalQuotaStars === targetN
+            ) {
+              return;
+            }
+            const nextStars = buildOrExpandRoundStars({
+              totalNeededDraws: targetN,
+              existingStars,
+              prizes: params.prizes,
+            });
+            tx.update(refDoc, {
+              totalQuotaStars: nextStars.length,
+              stars: nextStars,
+              updatedBy: params.updatedBy,
+              updatedAt: serverTimestamp(),
+            });
+          });
+          return;
+        } catch (error) {
+          if (isFirestoreVersionConflict(error)) {
+            if (attempt < maxAttempts - 1) {
+              const jitterMs = 220 * (attempt + 1) + Math.floor(Math.random() * 180);
+              await new Promise((resolve) => setTimeout(resolve, jitterMs));
+              continue;
+            }
+            // Final check: if another client already converged the doc, exit cleanly
+            try {
+              const latestSnap = await getDoc(refDoc);
+              if (latestSnap.exists()) {
+                const latest = latestSnap.data() as StarGameRoundRecord;
+                if (
+                  Array.isArray(latest.stars) &&
+                  latest.stars.length === targetN &&
+                  latest.totalQuotaStars === targetN
+                ) {
+                  return;
+                }
+              }
+            } catch {
+              // Ignore secondary read failure
+            }
+            console.warn(
+              `Skipped concurrent star round sync on ${path} after version conflict.`
+            );
+            return;
+          }
+          handleFirestoreError(error, OperationType.WRITE, path);
+        }
       }
-      const nextStars = buildOrExpandRoundStars({
-        totalNeededDraws: targetN,
-        existingStars,
-        prizes: params.prizes,
-      });
-      tx.update(refDoc, {
-        totalQuotaStars: nextStars.length,
-        stars: nextStars,
-        updatedBy: params.updatedBy,
-        updatedAt: serverTimestamp(),
-      });
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+
+  roundSyncChains.set(params.roundKey, nextTask);
+  try {
+    await nextTask;
+  } finally {
+    if (roundSyncChains.get(params.roundKey) === nextTask) {
+      roundSyncChains.delete(params.roundKey);
+    }
   }
 }
 
@@ -5015,6 +5114,11 @@ export async function pickStarWithTransaction(params: {
       };
     });
   } catch (error) {
+    if (isFirestoreVersionConflict(error)) {
+      throw new Error(
+        'มีเพื่อนกำลังสอยดาวพร้อมกันอยู่พอดี กรุณากดเลือกดาวอีกครั้งนะคะ!'
+      );
+    }
     if (error instanceof Error && !error.message.includes('Missing or insufficient')) {
       throw error;
     }
@@ -5079,4 +5183,162 @@ export async function redeemStarCouponAsCreator(params: {
   }
 }
 
+// --- Creator-Controlled Persistent Stay-Put Kid Check-in QR (หน้าผากพี่หมี) ---
+
+export function subscribePersistentQrSession(
+  onData: (session: PersistentQrSessionRecord | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'persistent_qr_sessions/active';
+  const refDoc = doc(db, 'persistent_qr_sessions', 'active');
+  return onSnapshot(
+    refDoc,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(snap.data() as PersistentQrSessionRecord);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.GET, path));
+    }
+  );
+}
+
+export async function fetchPersistentQrSession(): Promise<PersistentQrSessionRecord | null> {
+  const path = 'persistent_qr_sessions/active';
+  const refDoc = doc(db, 'persistent_qr_sessions', 'active');
+  try {
+    const snap = await getDoc(refDoc);
+    if (!snap.exists()) return null;
+    return snap.data() as PersistentQrSessionRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+/**
+ * Creator-only: Rotates (or activates) the persistent stay-put QR code with a
+ * brand-new manualToken. Any previous persistent QR immediately becomes invalid
+ * across all devices. Enforced both here and in firestore.rules.
+ */
+export async function rotatePersistentQrSessionAsCreator(params: {
+  creatorPin: string;
+}): Promise<PersistentQrSessionRecord> {
+  await ensureStarGameConfigBootstrapped();
+  const check = await verifyCreatorPinInFirebase(params.creatorPin);
+  if (!check.ok) {
+    throw new Error(
+      check.error || 'เฉพาะผู้สร้าง (Creator) เท่านั้นที่สามารถเปลี่ยน QR Code ได้'
+    );
+  }
+  const cleanPin = params.creatorPin.trim();
+  const path = 'persistent_qr_sessions/active';
+  const refDoc = doc(db, 'persistent_qr_sessions', 'active');
+  const nowMs = Date.now();
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(refDoc);
+      const prevToken = snap.exists()
+        ? String((snap.data() as PersistentQrSessionRecord).manualToken || '')
+        : '';
+      const nextToken = generateManualPersistentToken(prevToken);
+      const baseData = {
+        isActive: true,
+        manualToken: nextToken,
+        rotatedAtMs: nowMs,
+        disabledAtMs: 0,
+        updatedByCreatorPin: cleanPin,
+      };
+      if (!snap.exists()) {
+        tx.set(refDoc, {
+          ...baseData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(refDoc, {
+          ...baseData,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return {
+        ...baseData,
+        updatedAt: new Date(nowMs),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+/**
+ * Creator-only: Pauses or resumes the persistent stay-put QR code.
+ * Pausing immediately invalidates scans until the Creator resumes or rotates.
+ */
+export async function setPersistentQrActiveAsCreator(params: {
+  creatorPin: string;
+  isActive: boolean;
+}): Promise<PersistentQrSessionRecord> {
+  await ensureStarGameConfigBootstrapped();
+  const check = await verifyCreatorPinInFirebase(params.creatorPin);
+  if (!check.ok) {
+    throw new Error(
+      check.error || 'เฉพาะผู้สร้าง (Creator) เท่านั้นที่สามารถเปิด/ปิด QR Code ได้'
+    );
+  }
+  const cleanPin = params.creatorPin.trim();
+  const path = 'persistent_qr_sessions/active';
+  const refDoc = doc(db, 'persistent_qr_sessions', 'active');
+  const nowMs = Date.now();
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(refDoc);
+      const existing = snap.exists()
+        ? (snap.data() as PersistentQrSessionRecord)
+        : null;
+      const existingToken = String(existing?.manualToken || '').trim().toUpperCase();
+      const effectiveToken =
+        params.isActive && existingToken.length < 6
+          ? generateManualPersistentToken(existingToken)
+          : existingToken;
+
+      const baseData = {
+        isActive: params.isActive,
+        manualToken: effectiveToken,
+        rotatedAtMs:
+          params.isActive && existingToken.length < 6
+            ? nowMs
+            : Number(existing?.rotatedAtMs || nowMs),
+        disabledAtMs: params.isActive ? 0 : nowMs,
+        updatedByCreatorPin: cleanPin,
+      };
+
+      if (!snap.exists()) {
+        tx.set(refDoc, {
+          ...baseData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(refDoc, {
+          ...baseData,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return {
+        ...baseData,
+        updatedAt: new Date(nowMs),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
 

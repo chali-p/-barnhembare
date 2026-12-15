@@ -106,3 +106,41 @@ export function validateDynamicQrToken(
 
   return { valid: false, reason: 'expired' };
 }
+
+/**
+ * Generates an unambiguous 8-character uppercase alphanumeric token
+ * for the Creator-controlled persistent stay-put check-in QR code.
+ * Guaranteed to match Firestore rule regex `^[A-Z0-9]{6,12}$`.
+ */
+export function generateManualPersistentToken(previousToken = ''): string {
+  const prevClean = previousToken.trim().toUpperCase();
+  for (let attempt = 0; attempt < 10; attempt++) {
+    let token = '';
+    const randBytes = new Uint32Array(8);
+    if (
+      typeof crypto !== 'undefined' &&
+      typeof crypto.getRandomValues === 'function'
+    ) {
+      crypto.getRandomValues(randBytes);
+    } else {
+      for (let i = 0; i < 8; i++) {
+        randBytes[i] = Math.floor(Math.random() * 0xffffffff);
+      }
+    }
+    for (let i = 0; i < 8; i++) {
+      token += TOKEN_ALPHABET[randBytes[i] % TOKEN_ALPHABET.length];
+    }
+    if (token !== prevClean) return token;
+  }
+  return `P${Date.now().toString(36).toUpperCase().slice(-7)}`;
+}
+
+export function buildPersistentKidCheckinUrl(
+  manualToken: string,
+  baseUrl = KID_DYNAMIC_QR_BASE_URL
+): string {
+  const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  const cleanToken = manualToken.trim().toUpperCase();
+  return `${cleanBase}?checkin=kid&ptoken=${cleanToken}`;
+}
+

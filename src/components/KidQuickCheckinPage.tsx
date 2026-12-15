@@ -10,10 +10,17 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { fetchRoutineConfig, getUserByPin, submitRoutineLog } from '../firebase';
+import {
+  fetchPersistentQrSession,
+  fetchRoutineConfig,
+  getUserByPin,
+  submitRoutineLog,
+  subscribePersistentQrSession,
+} from '../firebase';
 import {
   BarnhemUser,
   MorningCheckinRecord,
+  PersistentQrSessionRecord,
   RoutineButtonConfig,
   RoutineLogRecord,
   RoutineSystemConfig,
@@ -42,6 +49,8 @@ interface KidQuickCheckinPageProps {
   cardType?: 'primary' | 'backup';
   dynamicToken?: string | null;
   hasDynamicToken?: boolean;
+  persistentToken?: string | null;
+  hasPersistentToken?: boolean;
   onBackHome?: () => void;
 }
 
@@ -125,6 +134,8 @@ export function KidQuickCheckinPage({
   cardType = 'primary',
   dynamicToken = null,
   hasDynamicToken = false,
+  persistentToken = null,
+  hasPersistentToken = false,
   onBackHome,
 }: KidQuickCheckinPageProps) {
   const [pinInput, setPinInput] = useState('');
@@ -136,17 +147,42 @@ export function KidQuickCheckinPage({
   const [tokenExpired, setTokenExpired] = useState(() =>
     hasDynamicToken ? !validateDynamicQrToken(dynamicToken, Date.now()).valid : false
   );
+  const [persistentSession, setPersistentSession] =
+    useState<PersistentQrSessionRecord | null>(null);
+  const [persistentSessionLoaded, setPersistentSessionLoaded] = useState(
+    () => !hasPersistentToken
+  );
   const [freshConfig, setFreshConfig] = useState<RoutineSystemConfig | null>(
     null
   );
   const [cardFetchSettled, setCardFetchSettled] = useState(
-    () => hasDynamicToken || routineConfigLoaded
+    () => hasDynamicToken || hasPersistentToken || routineConfigLoaded
   );
 
   const optimisticDoneRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (hasDynamicToken) {
+    if (!hasPersistentToken) {
+      setPersistentSessionLoaded(true);
+      return;
+    }
+    setPersistentSessionLoaded(false);
+    const unsub = subscribePersistentQrSession(
+      (s) => {
+        setPersistentSession(s);
+        setPersistentSessionLoaded(true);
+      },
+      () => {
+        setPersistentSessionLoaded(true);
+      }
+    );
+    return () => {
+      unsub();
+    };
+  }, [hasPersistentToken]);
+
+  useEffect(() => {
+    if (hasDynamicToken || hasPersistentToken) {
       setCardFetchSettled(true);
       return;
     }
@@ -166,7 +202,7 @@ export function KidQuickCheckinPage({
     return () => {
       cancelled = true;
     };
-  }, [hasDynamicToken, cardType]);
+  }, [hasDynamicToken, hasPersistentToken, cardType]);
 
   useEffect(() => {
     const checkNowMs = Date.now();
@@ -208,22 +244,63 @@ export function KidQuickCheckinPage({
   );
 
   const isCardStatusReady =
-    hasDynamicToken || routineConfigLoaded || cardFetchSettled;
+    hasDynamicToken || hasPersistentToken || routineConfigLoaded || cardFetchSettled;
+
+  const isPersistentTokenInvalid = useMemo(() => {
+    if (!hasPersistentToken) return false;
+    if (!persistentSessionLoaded) return false;
+    const cleanScanned = (persistentToken || '').trim().toUpperCase();
+    if (!cleanScanned) return true;
+    if (!persistentSession || !persistentSession.isActive) return true;
+    return (
+      String(persistentSession.manualToken || '').trim().toUpperCase() !==
+      cleanScanned
+    );
+  }, [
+    hasPersistentToken,
+    persistentSessionLoaded,
+    persistentToken,
+    persistentSession,
+  ]);
 
   const isScannedCardDisabled = useMemo(() => {
-    if (hasDynamicToken) return false;
+    if (hasDynamicToken || hasPersistentToken) return false;
     if (!isCardStatusReady) return false;
     if (cardType === 'backup') {
       return !activeConfigNow.kidQrBackupEnabled;
     }
     return activeConfigNow.kidQrPrimaryEnabled === false;
-  }, [hasDynamicToken, isCardStatusReady, cardType, activeConfigNow]);
+  }, [
+    hasDynamicToken,
+    hasPersistentToken,
+    isCardStatusReady,
+    cardType,
+    activeConfigNow,
+  ]);
 
   const handlePinComplete = async (fullPin: string) => {
     if (hasDynamicToken) {
       const tokenCheck = validateDynamicQrToken(dynamicToken, Date.now());
       if (!tokenCheck.valid) {
         setTokenExpired(true);
+        setPinInput('');
+        setErrorMsg('');
+        return;
+      }
+    }
+    if (hasPersistentToken) {
+      const latestSession = await fetchPersistentQrSession().catch(
+        () => persistentSession
+      );
+      setPersistentSession(latestSession);
+      setPersistentSessionLoaded(true);
+      const cleanScanned = (persistentToken || '').trim().toUpperCase();
+      const validPersistent =
+        Boolean(latestSession?.isActive) &&
+        cleanScanned.length >= 6 &&
+        String(latestSession?.manualToken || '').trim().toUpperCase() ===
+          cleanScanned;
+      if (!validPersistent) {
         setPinInput('');
         setErrorMsg('');
         return;
@@ -269,7 +346,7 @@ export function KidQuickCheckinPage({
         // Fallback cleanly to current live listener state config
       }
 
-      if (!hasDynamicToken) {
+      if (!hasDynamicToken && !hasPersistentToken) {
         const cardEnabled =
           cardType === 'backup'
             ? Boolean(effectiveConfig.kidQrBackupEnabled)
@@ -598,8 +675,70 @@ export function KidQuickCheckinPage({
     );
   }
 
+  // Checking Creator-Controlled Persistent QR Status in Firebase
+  if (hasPersistentToken && !persistentSessionLoaded && !resultState) {
+    return (
+      <main className="min-h-screen bg-[#FFF9F2] text-[#4A2E20] flex flex-col items-center justify-center p-5 select-none">
+        <div className="w-full max-w-sm rounded-3xl bg-white border-2 border-[#EDD8C7] p-7 shadow-lg text-center space-y-3">
+          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-[#FFF3E8] border border-[#EAB865] mx-auto">
+            <BearAvatar className="w-11 h-11" />
+          </div>
+          <p className="text-sm font-bold text-[#4A2E20]">
+            กำลังตรวจสอบรหัส QR แช่หน้าจอกับระบบ...
+          </p>
+          <p className="text-xs text-[#7C5C4C]">รอสักครู่เดียวค่ะ</p>
+        </div>
+      </main>
+    );
+  }
+
+  // Rotated / Paused Persistent QR Alert Screen
+  if (hasPersistentToken && isPersistentTokenInvalid && !resultState) {
+    return (
+      <main className="min-h-screen bg-[#FCE8EB] text-[#4A2E20] flex flex-col items-center justify-center p-5 sm:p-8 select-none">
+        <div className="w-full max-w-md space-y-4">
+          {onBackHome && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white border border-[#EFAFB7] text-xs font-bold text-[#8F2835] inline-flex items-center gap-1.5 hover:bg-[#FFF9FA] cursor-pointer"
+              >
+                <Home className="w-3.5 h-3.5" />
+                <span>กลับหน้าหลัก</span>
+              </button>
+            </div>
+          )}
+
+          <div className="rounded-3xl bg-white border-2 border-[#D65A69] p-6 sm:p-8 shadow-xl text-center space-y-5 animate-scale-in">
+            <div className="w-20 h-20 rounded-full bg-[#FCE8EB] text-[#C84252] mx-auto flex items-center justify-center border-2 border-[#EFAFB7]">
+              <AlertTriangle className="w-10 h-10" />
+            </div>
+
+            <div className="space-y-2">
+              <h1 className="text-xl sm:text-2xl font-bold text-[#8F2835] font-display text-balance">
+                QR Code นี้ถูกเปลี่ยนหรือปิดใช้งานแล้ว
+              </h1>
+              <p className="text-xs sm:text-sm text-[#5C3A21] leading-relaxed">
+                ผู้สร้างได้เปลี่ยนรหัส QR แช่หน้าจอชุดใหม่หรือปิดใช้งานชั่วคราวแล้ว
+                ไม่สามารถใช้รูปถ่ายหรือลิงก์เดิมซ้ำได้
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-4 text-xs text-[#7C5C4C] space-y-1">
+              <p className="font-bold text-[#4A2E20]">วิธีเช็กอินที่ถูกต้อง</p>
+              <p>
+                กรุณาสแกน QR Code ปัจจุบันจากหน้าจอใหม่หรือป้าย QR ของพี่เลี้ยงอีกครั้งค่ะ
+              </p>
+            </div>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   // Checking Lanyard Card Active Status in Firebase before showing PIN keypad
-  if (!hasDynamicToken && !isCardStatusReady && !resultState) {
+  if (!hasDynamicToken && !hasPersistentToken && !isCardStatusReady && !resultState) {
     return (
       <main className="min-h-screen bg-[#FFF9F2] text-[#4A2E20] flex flex-col items-center justify-center p-5 select-none">
         <div className="w-full max-w-sm rounded-3xl bg-white border-2 border-[#EDD8C7] p-7 shadow-lg text-center space-y-3">
@@ -616,7 +755,7 @@ export function KidQuickCheckinPage({
   }
 
   // Disabled / Revoked Lanyard Card Screen
-  if (!hasDynamicToken && isScannedCardDisabled && !resultState) {
+  if (!hasDynamicToken && !hasPersistentToken && isScannedCardDisabled && !resultState) {
     return (
       <main className="min-h-screen bg-[#FCE8EB] text-[#4A2E20] flex flex-col items-center justify-center p-5 sm:p-8 select-none">
         <div className="w-full max-w-md space-y-4">

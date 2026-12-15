@@ -30,6 +30,7 @@ interface HomeViewProps {
   onSelectRoutineButton?: (btn: RoutineButtonConfig) => void;
   onOpenRoutineHub?: (tab: 'today' | 'history' | 'settings') => void;
   onOpenDynamicQr?: () => void;
+  onOpenPersistentQr?: () => void;
 }
 
 interface GridHotspot {
@@ -93,6 +94,7 @@ export function HomeView({
   onSelectRoutineButton,
   onOpenRoutineHub,
   onOpenDynamicQr,
+  onOpenPersistentQr,
 }: HomeViewProps) {
   const [menuImgError, setMenuImgError] = useState(false);
   const [bannerImgError, setBannerImgError] = useState(false);
@@ -223,6 +225,17 @@ export function HomeView({
                   className="w-full h-auto block select-none"
                 />
 
+                {/* Hidden Bear Forehead Hotspot ("หน้าผากพี่หมี · QR แช่หน้าจอ เปลี่ยนโดยผู้สร้าง") */}
+                {onOpenPersistentQr && (
+                  <button
+                    type="button"
+                    onClick={onOpenPersistentQr}
+                    aria-label="QR แช่หน้าจอ (เปลี่ยนรหัสโดยผู้สร้าง) แตะที่หน้าผากพี่หมีด้านบนจมูกเพื่อเปิด"
+                    title="QR แช่หน้าจอ (เปลี่ยนรหัสโดยผู้สร้าง) · แตะหน้าผากพี่หมีเพื่อเปิด"
+                    className="absolute left-[40%] right-[40%] top-[27.5%] bottom-[63.5%] z-10 min-w-[44px] min-h-[44px] rounded-full bg-transparent transition-all duration-150 hover:bg-[#D98A36]/15 hover:ring-2 hover:ring-[#D98A36]/55 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D98A36] cursor-pointer"
+                  />
+                )}
+
                 {/* Hidden Bear Nose Hotspot ("จมูกหมี · QR สด เปลี่ยนทุก 1 นาที ไม่ต้องใช้รหัสพี่เลี้ยง") */}
                 {onOpenDynamicQr && (
                   <button
@@ -263,6 +276,16 @@ export function HomeView({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2">
+                  {onOpenPersistentQr && (
+                    <button
+                      type="button"
+                      onClick={onOpenPersistentQr}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-2 border border-[#EAB865] bg-[#FFFBF2] text-xs font-bold text-[#8F560F] shadow-xs hover:bg-[#FFF2D9] transition-all cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4 text-[#D98A36]" />
+                      <span>QR แช่หน้าจอ (ผู้สร้างเปลี่ยนได้)</span>
+                    </button>
+                  )}
                   {onOpenDynamicQr && (
                     <button
                       type="button"

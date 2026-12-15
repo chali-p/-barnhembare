@@ -594,8 +594,8 @@ export const MENU_METADATA: Record<
     audience: 'staff',
   },
   'star-game': {
-    title: 'พี่หมีสอยดาวคริสต์มาส BARNHEM',
-    subtitle: 'เปิดเล่นทุกวันอาทิตย์ 09:00–20:30 น. · ควบคุมสิทธิ์เฉพาะผู้สร้าง',
+    title: 'พี่หมีสอยดาว BARNHEM',
+    subtitle: 'สะสมสิทธิ์รายสัปดาห์เมื่อไม่ถูกลงโทษ · สอยดาวลุ้นรางวัลรอบประจำเดือน 09:00–20:30 น.',
     audience: 'kid',
   },
   settings: {
@@ -919,3 +919,12 @@ export interface StarGameCouponRecord {
   updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
 }
 
+export interface PersistentQrSessionRecord {
+  isActive: boolean;
+  manualToken: string;
+  rotatedAtMs: number;
+  disabledAtMs: number;
+  updatedByCreatorPin: string;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+  updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}

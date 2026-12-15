@@ -118,7 +118,7 @@ export function DeviceModeBar({
           <button
             type="button"
             onClick={onOpenStarGame}
-            title="พี่หมีสอยดาวคริสต์มาส BARNHEM (เปิดเล่นทุกวันอาทิตย์ 09:00 - 20:30 น.)"
+            title="พี่หมีสอยดาว BARNHEM · ดูคลังสิทธิ์สะสมและเล่นสอยดาวรอบประจำเดือน (09:00 - 20:30 น.)"
             className={`inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl border text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97] ${
               isStarGame
                 ? 'bg-[#D65A69] border-[#D65A69] text-white shadow-xs'
