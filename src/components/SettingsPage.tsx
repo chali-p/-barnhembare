@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Car,
   Check,
@@ -9,6 +10,8 @@ import {
   EyeOff,
   ImagePlus,
   KeyRound,
+  PauseCircle,
+  PlayCircle,
   QrCode,
   RefreshCw,
   RotateCcw,
@@ -36,12 +39,14 @@ import {
   fetchDriverStatus,
   fetchDriverWeatherAssets,
   fetchRecentDriverAttendance,
+  rotatePersistentQrSessionAsCreator,
   saveDriverStatus,
   saveDriverWeatherAsset,
   saveHealthMonthlySummary,
   saveRoutineWeeklySummary,
   saveSystemConfig,
   saveSystemThemeAssets,
+  setPersistentQrActiveAsCreator,
   subscribeAllHealthLogs,
   subscribeAllStaffLeaves,
   subscribeAllSupplies,
@@ -49,6 +54,7 @@ import {
   subscribeDriverWeatherAssets,
   subscribeHealthMonthlySummaries,
   subscribeMorningCheckins,
+  subscribePersistentQrSession,
   subscribeRoutineLogs,
   subscribeRoutineWeeklySummaries,
   subscribeStaffAttendanceHistory,
@@ -72,6 +78,7 @@ import {
   MemberPinDirectoryEntry,
   MorningCheckinRecord,
   PIN_VERIFIED_WAKEUP_TOKEN,
+  PersistentQrSessionRecord,
   RoutineLogRecord,
   RoutineWeeklySummaryRecord,
   StaffAttendanceRecord,
@@ -101,6 +108,7 @@ import {
   getWeekCycleKey,
 } from '../utils/routineEngine';
 import { isAutoLateDeductionLeave } from '../utils/rosterSchedule';
+import { buildPersistentKidCheckinUrl } from '../utils/dynamicQrToken';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { ChangePinButton } from './ChangePinModal';
 import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
@@ -256,6 +264,128 @@ export function SettingsPage({
   >('all');
   const [maskAllPins, setMaskAllPins] = useState(false);
   const [copiedPinKey, setCopiedPinKey] = useState('');
+
+  // Creator-only (1942) Persistent Stay-Put Forehead QR controls
+  const [persistentQrSession, setPersistentQrSession] =
+    useState<PersistentQrSessionRecord | null>(null);
+  const [persistentQrImageUrl, setPersistentQrImageUrl] = useState('');
+  const [persistentQrBusy, setPersistentQrBusy] = useState<
+    'rotate' | 'toggle' | null
+  >(null);
+  const [copiedPersistentQrLink, setCopiedPersistentQrLink] = useState(false);
+
+  useEffect(() => {
+    if (!isMasterAdmin) return;
+    const unsub = subscribePersistentQrSession(
+      (data) => setPersistentQrSession(data),
+      (err) => console.error('Persistent QR settings sync error:', err)
+    );
+    return () => {
+      unsub();
+    };
+  }, [isMasterAdmin]);
+
+  const isPersistentQrActive = Boolean(
+    persistentQrSession?.isActive &&
+      persistentQrSession.manualToken &&
+      persistentQrSession.manualToken.length >= 6
+  );
+  const persistentQrUrl = useMemo(
+    () =>
+      isPersistentQrActive && persistentQrSession?.manualToken
+        ? buildPersistentKidCheckinUrl(persistentQrSession.manualToken)
+        : '',
+    [isPersistentQrActive, persistentQrSession?.manualToken]
+  );
+
+  useEffect(() => {
+    if (!persistentQrUrl) {
+      setPersistentQrImageUrl('');
+      return;
+    }
+    let cancelled = false;
+    void QRCode.toDataURL(persistentQrUrl, {
+      width: 480,
+      margin: 2,
+      errorCorrectionLevel: 'H',
+      color: { dark: '#3A2117', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelled) setPersistentQrImageUrl(url);
+      })
+      .catch(() => {
+        // Ignore QR preview failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [persistentQrUrl]);
+
+  const handleCreatorRotatePersistentQr = async () => {
+    if (!isMasterAdmin) return;
+    setPersistentQrBusy('rotate');
+    setErrorMessage('');
+    setStatusMessage('');
+    try {
+      const updated = await rotatePersistentQrSessionAsCreator({
+        creatorPin: user.pin,
+      });
+      setStatusMessage(
+        `เปลี่ยน QR แช่หน้าจอ (หน้าผากพี่หมี) ชุดใหม่เรียบร้อยแล้ว (รหัส ${updated.manualToken}) · QR เก่าถูกยกเลิกทันที`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยน QR แช่หน้าจอได้'
+      );
+    } finally {
+      setPersistentQrBusy(null);
+    }
+  };
+
+  const handleCreatorTogglePersistentQr = async (nextActive: boolean) => {
+    if (!isMasterAdmin) return;
+    setPersistentQrBusy('toggle');
+    setErrorMessage('');
+    setStatusMessage('');
+    try {
+      await setPersistentQrActiveAsCreator({
+        creatorPin: user.pin,
+        isActive: nextActive,
+      });
+      setStatusMessage(
+        nextActive
+          ? 'เปิดใช้งาน QR แช่หน้าจอ (หน้าผากพี่หมี) เรียบร้อยแล้ว'
+          : 'ปิดใช้งาน QR แช่หน้าจอชั่วคราวแล้ว (ไม่สามารถสแกนได้จนกว่าจะเปิดใหม่)'
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถอัปเดตสถานะ QR ได้'
+      );
+    } finally {
+      setPersistentQrBusy(null);
+    }
+  };
+
+  const handleCopyPersistentQrUrl = async () => {
+    if (!persistentQrUrl) return;
+    try {
+      await navigator.clipboard.writeText(persistentQrUrl);
+      setCopiedPersistentQrLink(true);
+      window.setTimeout(() => setCopiedPersistentQrLink(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleDownloadPersistentQrPng = () => {
+    if (!persistentQrImageUrl || !persistentQrSession?.manualToken) return;
+    const link = document.createElement('a');
+    link.href = persistentQrImageUrl;
+    link.download = `barnhem-persistent-qr-${persistentQrSession.manualToken}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
 
   const loadDriverPanel = async () => {
     setLoadingDrivers(true);
@@ -1326,6 +1456,167 @@ export function SettingsPage({
       {/* TAB 1: Controls, Driver Status & Seasonal Theme Uploader */}
       {!isManager && activeTab === 'controls' && (
         <div className="space-y-5">
+          {/* Creator-Only Persistent Forehead QR Control Card */}
+          {isMasterAdmin && (
+            <section className="rounded-3xl bg-white border-2 border-[#EAB865] p-5 sm:p-6 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-[#FFF3E8] border border-[#EAB865] text-[#B45309] flex items-center justify-center shrink-0">
+                    <QrCode className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base sm:text-lg font-bold text-[#4A2E20] font-display">
+                      QR แช่หน้าจอเช็กอินเด็ก (จุดลับหน้าผากพี่หมี · เฉพาะผู้สร้าง)
+                    </h2>
+                    <p className="text-xs text-[#7C5C4C] mt-0.5">
+                      เปิดแช่ทิ้งไว้ให้น้องสแกนได้นานตามต้องการ ไม่หมดอายุทุก 1 นาที · เปลี่ยนรหัสหรือปิดชั่วคราวได้จากที่นี่เท่านั้น
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold shrink-0 self-start sm:self-center ${
+                    isPersistentQrActive
+                      ? 'bg-[#EEF9F4] border border-[#B6E4D4] text-[#287863]'
+                      : 'bg-[#FFF2F4] border border-[#F2CFD6] text-[#B93849]'
+                  }`}
+                >
+                  {isPersistentQrActive
+                    ? `เปิดใช้งานอยู่ · รหัส ${persistentQrSession?.manualToken}`
+                    : persistentQrSession
+                    ? 'ปิดใช้งานชั่วคราว'
+                    : 'ยังไม่เปิดใช้งาน'}
+                </span>
+              </div>
+
+              <div className="flex flex-col md:flex-row items-center gap-4 rounded-2xl bg-[#FFFDF9] border border-[#EAD5C3] p-4">
+                {isPersistentQrActive && persistentQrImageUrl ? (
+                  <div className="w-36 h-36 p-2 rounded-2xl bg-white border-2 border-[#EAB865] shrink-0">
+                    <img
+                      src={persistentQrImageUrl}
+                      alt="ตัวอย่าง QR แช่หน้าจอ BARNHEM"
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-36 h-36 rounded-2xl bg-[#FFF6EC] border-2 border-dashed border-[#E6D0BE] flex flex-col items-center justify-center text-center p-3 shrink-0">
+                    <PauseCircle className="w-7 h-7 text-[#B45309] mb-1" />
+                    <span className="text-[11px] font-bold text-[#7C5C4C]">
+                      ยังไม่มี QR ที่เปิดอยู่
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex-1 w-full space-y-3">
+                  <div className="text-xs text-[#5C3A21] space-y-1">
+                    {isPersistentQrActive ? (
+                      <>
+                        <p className="font-bold text-[#287863]">
+                          อัปเดตรหัสล่าสุด:{' '}
+                          {persistentQrSession?.rotatedAtMs
+                            ? new Date(
+                                persistentQrSession.rotatedAtMs
+                              ).toLocaleString('th-TH', {
+                                dateStyle: 'medium',
+                                timeStyle: 'short',
+                              })
+                            : '-'}
+                        </p>
+                        <p className="text-[#7C5C4C]">
+                          แตะที่ <strong>หน้าผากพี่หมี (ด้านบนจมูก)</strong> บนหน้าแรกเพื่อเปิดหน้าจอ QR แช่ทิ้งไว้ให้เด็กสแกนได้เลย · เมื่อกดเปลี่ยน QR ใหม่ รูปถ่ายหรือลิงก์เก่าจะใช้งานไม่ได้ทันที
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-[#7C5C4C]">
+                        กดปุ่มด้านล่างเพื่อสร้างและเปิดใช้งาน QR แช่หน้าจอชุดใหม่ จากนั้นสามารถแตะที่หน้าผากพี่หมีบนหน้าแรกเพื่อเปิดจอแช่ไว้ได้ทันทีค่ะ
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={persistentQrBusy !== null}
+                      onClick={() => void handleCreatorRotatePersistentQr()}
+                      className="min-h-[42px] px-4 rounded-xl bg-[#D65A69] hover:bg-[#C24A59] disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-4 h-4 ${
+                          persistentQrBusy === 'rotate' ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>
+                        {persistentQrBusy === 'rotate'
+                          ? 'กำลังสร้าง QR ใหม่...'
+                          : isPersistentQrActive
+                          ? 'เปลี่ยน QR Code ใหม่ทันที'
+                          : 'สร้างและเปิดใช้งาน QR ใหม่'}
+                      </span>
+                    </button>
+
+                    {persistentQrSession && (
+                      <button
+                        type="button"
+                        disabled={persistentQrBusy !== null}
+                        onClick={() =>
+                          void handleCreatorTogglePersistentQr(
+                            !isPersistentQrActive
+                          )
+                        }
+                        className={`min-h-[42px] px-4 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                          isPersistentQrActive
+                            ? 'bg-[#FFF3E8] hover:bg-[#FCE8EB] border-[#E6D0BE] text-[#9E2E2B]'
+                            : 'bg-[#EEF9F4] hover:bg-[#D8F2E8] border-[#B6E4D4] text-[#287863]'
+                        }`}
+                      >
+                        {isPersistentQrActive ? (
+                          <>
+                            <PauseCircle className="w-4 h-4" />
+                            <span>ปิดใช้งานชั่วคราว</span>
+                          </>
+                        ) : (
+                          <>
+                            <PlayCircle className="w-4 h-4" />
+                            <span>เปิดใช้ QR เดิมต่อ</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {isPersistentQrActive && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyPersistentQrUrl()}
+                          className="min-h-[42px] px-3.5 rounded-xl bg-white hover:bg-[#FFF3E8] border border-[#E6D0BE] text-xs font-bold text-[#4A2E20] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {copiedPersistentQrLink ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[#287863]" />
+                              <span className="text-[#287863]">คัดลอกแล้ว</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>คัดลอกลิงก์</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDownloadPersistentQrPng}
+                          className="min-h-[42px] px-3.5 rounded-xl bg-white hover:bg-[#FFF3E8] border border-[#E6D0BE] text-xs font-bold text-[#4A2E20] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5 text-[#D98A36]" />
+                          <span>โหลดภาพ QR</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* Driver Status Card (KOOK & KIK) inside ตั้งค่าปุ่มคำสั่งเด็ก */}
           <section className="rounded-3xl bg-white border-2 border-[#B6E4D4] p-5 sm:p-6 shadow-sm space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1939,7 +2230,62 @@ export function SettingsPage({
       )}
 
       {/* TAB 2: Dedicated LINE Rich Menu Links & QR Code Designer */}
-      {activeTab === 'links' && <RichMenuQrHub />}
+      {activeTab === 'links' && (
+        <div className="space-y-5">
+          {isMasterAdmin && (
+            <section className="rounded-3xl bg-white border-2 border-[#EAB865] p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <h3 className="text-sm sm:text-base font-bold text-[#4A2E20] flex items-center gap-2">
+                  <QrCode className="w-4 h-4 text-[#D98A36]" />
+                  <span>
+                    QR แช่หน้าจอ (จุดลับหน้าผากพี่หมี):{' '}
+                    {isPersistentQrActive
+                      ? `เปิดอยู่ (${persistentQrSession?.manualToken})`
+                      : 'ยังไม่เปิดใช้งาน'}
+                  </span>
+                </h3>
+                <p className="text-xs text-[#7C5C4C]">
+                  เปลี่ยนรหัส QR ชุดใหม่หรือเปิด/ปิดได้ทันทีเฉพาะผู้สร้าง
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={persistentQrBusy !== null}
+                  onClick={() => void handleCreatorRotatePersistentQr()}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#D65A69] hover:bg-[#C24A59] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      persistentQrBusy === 'rotate' ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>
+                    {isPersistentQrActive
+                      ? 'เปลี่ยน QR ใหม่ทันที'
+                      : 'สร้างและเปิด QR ใหม่'}
+                  </span>
+                </button>
+                {persistentQrSession && (
+                  <button
+                    type="button"
+                    disabled={persistentQrBusy !== null}
+                    onClick={() =>
+                      void handleCreatorTogglePersistentQr(
+                        !isPersistentQrActive
+                      )
+                    }
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#FFF3E8] hover:bg-[#FCE8EB] border border-[#E6D0BE] text-xs font-bold text-[#4A2E20] cursor-pointer"
+                  >
+                    {isPersistentQrActive ? 'ปิดชั่วคราว' : 'เปิดใช้ต่อ'}
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+          <RichMenuQrHub />
+        </div>
+      )}
 
       {/* TAB 4: Creator-Only Live PIN Directory for Everyone */}
       {isMasterAdmin && activeTab === 'pins' && (

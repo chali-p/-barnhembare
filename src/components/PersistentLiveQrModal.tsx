@@ -1,27 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Check,
   Clock,
   Copy,
-  Crown,
-  Download,
   KeyRound,
-  Lock,
   PauseCircle,
-  PlayCircle,
   QrCode,
-  RefreshCw,
   ShieldAlert,
-  Unlock,
   X,
 } from 'lucide-react';
-import {
-  rotatePersistentQrSessionAsCreator,
-  setPersistentQrActiveAsCreator,
-  subscribePersistentQrSession,
-  verifyCreatorPinInFirebase,
-} from '../firebase';
+import { subscribePersistentQrSession } from '../firebase';
 import {
   MorningCheckinRecord,
   PersistentQrSessionRecord,
@@ -69,16 +58,6 @@ export function PersistentLiveQrModal({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [qrImageUrl, setQrImageUrl] = useState('');
   const [copied, setCopied] = useState(false);
-
-  // Creator-only authentication state (verified against Firebase star_game_config/settings)
-  const [creatorPinInput, setCreatorPinInput] = useState('');
-  const [verifiedCreatorPin, setVerifiedCreatorPin] = useState<string | null>(
-    null
-  );
-  const [authBusy, setAuthBusy] = useState(false);
-  const [actionBusy, setActionBusy] = useState<'rotate' | 'toggle' | null>(null);
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
-  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = subscribePersistentQrSession(
@@ -170,81 +149,6 @@ export function PersistentLiveQrModal({
     second: '2-digit',
   })} น.`;
 
-  const handleVerifyCreator = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = creatorPinInput.trim();
-    if (!/^\d{4}$/.test(clean)) {
-      setFeedbackError('กรุณากรอกรหัส PIN 4 หลักของผู้สร้าง');
-      return;
-    }
-    setAuthBusy(true);
-    setFeedbackError(null);
-    setFeedbackSuccess(null);
-    try {
-      const check = await verifyCreatorPinInFirebase(clean);
-      if (!check.ok) {
-        setFeedbackError(
-          check.error || 'รหัสผ่านไม่ถูกต้อง (เฉพาะผู้สร้างเท่านั้น)'
-        );
-        return;
-      }
-      setVerifiedCreatorPin(clean);
-      setCreatorPinInput('');
-      setFeedbackSuccess('ยืนยันสิทธิ์ผู้สร้างแล้ว · กดเปลี่ยนหรือเปิด/ปิด QR ได้ทันที');
-    } catch (err) {
-      setFeedbackError(
-        err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบรหัสผู้สร้างได้'
-      );
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleRotateQr = async () => {
-    if (!verifiedCreatorPin) return;
-    setActionBusy('rotate');
-    setFeedbackError(null);
-    setFeedbackSuccess(null);
-    try {
-      const updated = await rotatePersistentQrSessionAsCreator({
-        creatorPin: verifiedCreatorPin,
-      });
-      setFeedbackSuccess(
-        `เปลี่ยน QR Code ใหม่เรียบร้อยแล้ว (รหัส ${updated.manualToken}) · QR เก่าถูกยกเลิกทันที`
-      );
-    } catch (err) {
-      setFeedbackError(
-        err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยน QR Code ได้'
-      );
-    } finally {
-      setActionBusy(null);
-    }
-  };
-
-  const handleToggleActive = async (nextActive: boolean) => {
-    if (!verifiedCreatorPin) return;
-    setActionBusy('toggle');
-    setFeedbackError(null);
-    setFeedbackSuccess(null);
-    try {
-      await setPersistentQrActiveAsCreator({
-        creatorPin: verifiedCreatorPin,
-        isActive: nextActive,
-      });
-      setFeedbackSuccess(
-        nextActive
-          ? 'เปิดใช้งาน QR แช่หน้าจอเรียบร้อยแล้ว'
-          : 'ปิดใช้งาน QR ชั่วคราวแล้ว (ไม่สามารถสแกนได้จนกว่าผู้สร้างจะเปิดใหม่)'
-      );
-    } catch (err) {
-      setFeedbackError(
-        err instanceof Error ? err.message : 'ไม่สามารถอัปเดตสถานะ QR ได้'
-      );
-    } finally {
-      setActionBusy(null);
-    }
-  };
-
   const handleCopyUrl = async () => {
     if (!persistentUrl) return;
     try {
@@ -256,21 +160,11 @@ export function PersistentLiveQrModal({
     }
   };
 
-  const handleDownloadPng = () => {
-    if (!qrImageUrl || !activeToken) return;
-    const link = document.createElement('a');
-    link.href = qrImageUrl;
-    link.download = `barnhem-persistent-qr-${activeToken}.png`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="QR แช่หน้าจอ ควบคุมการเปลี่ยนรหัสโดยผู้สร้าง"
+      aria-label="QR แช่หน้าจอเช็กอินเด็ก"
       className="fixed inset-0 z-50 bg-[#3B2618]/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
       onClick={onClose}
     >
@@ -283,12 +177,10 @@ export function PersistentLiveQrModal({
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-[#4A2E20] font-display flex items-center gap-2 truncate">
               <QrCode className="w-5 h-5 text-[#D98A36] shrink-0" />
-              <span className="truncate">
-                QR แช่หน้าจอ (เปลี่ยนโดยผู้สร้าง)
-              </span>
+              <span className="truncate">QR แช่หน้าจอเช็กอินเด็ก</span>
             </h2>
             <p className="text-xs text-[#7C5C4C] truncate mt-0.5">
-              แช่ทิ้งไว้ให้น้องสแกนได้ต่อเนื่อง · เปลี่ยนหรือปิดรหัสได้ตามคำสั่งผู้สร้าง
+              เปิดแช่ทิ้งไว้ให้น้องสแกนเช็กอินได้ต่อเนื่อง
             </p>
           </div>
           <button
@@ -354,11 +246,10 @@ export function PersistentLiveQrModal({
 
                 <div className="w-full max-w-sm rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] px-4 py-2.5 space-y-0.5">
                   <p className="text-xs font-bold text-[#287863]">
-                    เปิดแช่หน้าจอใช้งานอยู่ (ไม่หมดอายุอัตโนมัติ)
+                    เปิดแช่หน้าจอใช้งานอยู่ (สแกนได้ต่อเนื่อง)
                   </p>
                   <p className="text-[11px] text-[#3B6B5F]">
                     อัปเดตรหัสล่าสุดเมื่อ {formatThaiDateTime(session?.rotatedAtMs || 0)} น.
-                    · ใช้งานได้จนกว่าผู้สร้างจะกดเปลี่ยน QR ใหม่
                   </p>
                 </div>
               </>
@@ -368,141 +259,12 @@ export function PersistentLiveQrModal({
                   <PauseCircle className="w-7 h-7 text-[#B45309]" />
                 </div>
                 <p className="text-sm font-bold text-[#4A2E20]">
-                  {session
-                    ? 'QR แช่หน้าจอถูกปิดใช้งานชั่วคราว'
-                    : 'ยังไม่ได้สร้าง QR แช่หน้าจอ'}
+                  QR แช่หน้าจอยังไม่ได้เปิดใช้งานในขณะนี้
                 </p>
                 <p className="text-xs text-[#7C5C4C] leading-relaxed">
-                  กรอกรหัส PIN ของผู้สร้างด้านล่างเพื่อเปิดใช้งานและสร้าง QR
-                  สำหรับแช่ทิ้งไว้ให้น้องๆ สแกนค่ะ
+                  กรุณารอการเปิดใช้งาน หรือสแกนผ่าน QR สด / ป้าย QR ของพี่เลี้ยงแทนค่ะ
                 </p>
               </div>
-            )}
-          </div>
-
-          {/* Creator-Only Control Box */}
-          <div className="rounded-2xl bg-white border-2 border-[#4A2E20]/20 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Crown className="w-4 h-4 text-[#B45309] shrink-0" />
-                <span className="text-xs sm:text-sm font-bold text-[#4A2E20]">
-                  คำสั่งควบคุม QR (เฉพาะผู้สร้าง)
-                </span>
-              </div>
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#7C5C4C]">
-                {verifiedCreatorPin ? (
-                  <>
-                    <Unlock className="w-3.5 h-3.5 text-[#287863]" />
-                    <span className="text-[#287863]">ปลดล็อกแล้ว</span>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="w-3.5 h-3.5 text-[#B45309]" />
-                    <span>ล็อกอยู่</span>
-                  </>
-                )}
-              </span>
-            </div>
-
-            {!verifiedCreatorPin ? (
-              <form
-                onSubmit={(e) => void handleVerifyCreator(e)}
-                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-              >
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  maxLength={4}
-                  value={creatorPinInput}
-                  onChange={(e) => {
-                    setCreatorPinInput(
-                      e.target.value.replace(/\D/g, '').slice(0, 4)
-                    );
-                    setFeedbackError(null);
-                  }}
-                  placeholder="กรอก PIN 4 หลักของผู้สร้าง"
-                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#FFF9F2] border border-[#E6D0BE] text-center font-bold tracking-[0.25em] text-[#4A2E20] text-sm focus:outline-none focus:border-[#D98A36]"
-                />
-                <button
-                  type="submit"
-                  disabled={authBusy || creatorPinInput.length !== 4}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#4A2E20] hover:bg-[#362015] disabled:opacity-50 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  {authBusy ? 'กำลังตรวจสอบ...' : 'ยืนยันสิทธิ์ผู้สร้าง'}
-                </button>
-              </form>
-            ) : (
-              <div className="space-y-2.5">
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <button
-                    type="button"
-                    disabled={actionBusy !== null}
-                    onClick={() => void handleRotateQr()}
-                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#D65A69] hover:bg-[#C24A59] disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all"
-                  >
-                    <RefreshCw
-                      className={`w-4 h-4 ${
-                        actionBusy === 'rotate' ? 'animate-spin' : ''
-                      }`}
-                    />
-                    <span>
-                      {actionBusy === 'rotate'
-                        ? 'กำลังสร้าง QR ใหม่...'
-                        : isSessionActive
-                        ? 'เปลี่ยน QR Code ใหม่ทันที'
-                        : 'สร้างและเปิดใช้งาน QR ใหม่'}
-                    </span>
-                  </button>
-
-                  {session && (
-                    <button
-                      type="button"
-                      disabled={actionBusy !== null}
-                      onClick={() => void handleToggleActive(!isSessionActive)}
-                      className={`min-h-[44px] px-4 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                        isSessionActive
-                          ? 'bg-[#FFF3E8] hover:bg-[#FCE8EB] border-[#E6D0BE] text-[#9E2E2B]'
-                          : 'bg-[#EEF9F4] hover:bg-[#D8F2E8] border-[#B6E4D4] text-[#287863]'
-                      }`}
-                    >
-                      {isSessionActive ? (
-                        <>
-                          <PauseCircle className="w-4 h-4" />
-                          <span>ปิดใช้งานชั่วคราว</span>
-                        </>
-                      ) : (
-                        <>
-                          <PlayCircle className="w-4 h-4" />
-                          <span>เปิดใช้ QR เดิมต่อ</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
-
-                {isSessionActive && qrImageUrl && (
-                  <button
-                    type="button"
-                    onClick={handleDownloadPng}
-                    className="w-full min-h-[40px] px-4 rounded-xl bg-[#FFFDF9] hover:bg-[#FFF3E8] border border-[#E6D0BE] text-xs font-bold text-[#4A2E20] inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="w-4 h-4 text-[#D98A36]" />
-                    <span>ดาวน์โหลดภาพ QR แช่หน้าจอนี้ (PNG)</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {feedbackError && (
-              <p className="text-xs font-bold text-[#B93849] bg-[#FFF2F4] border border-[#F2CFD6] rounded-xl px-3 py-2">
-                {feedbackError}
-              </p>
-            )}
-            {feedbackSuccess && (
-              <p className="text-xs font-bold text-[#287863] bg-[#EEF9F4] border border-[#B6E4D4] rounded-xl px-3 py-2">
-                {feedbackSuccess}
-              </p>
             )}
           </div>
 
@@ -544,7 +306,7 @@ export function PersistentLiveQrModal({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
             <div className="text-[11px] text-[#7C5C4C] flex items-center gap-1.5">
               <ShieldAlert className="w-3.5 h-3.5 text-[#D98A36] shrink-0" />
-              <span>เมื่อผู้สร้างกดเปลี่ยน QR ใหม่ รูปถ่ายหรือลิงก์เก่าจะใช้ไม่ได้ทันที</span>
+              <span>ป้าย QR ถาวรของพี่เลี้ยงยังใช้ควบคู่กันได้ตามปกติ</span>
             </div>
 
             {isSessionActive && (
