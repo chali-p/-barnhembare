@@ -9,6 +9,7 @@ import { GalleryPage } from './components/GalleryPage';
 import { HealthPage } from './components/HealthPage';
 import { HiddenPromptVault } from './components/HiddenPromptVault';
 import { HomeView } from './components/HomeView';
+import { HouseDutiesModal } from './components/HouseDutiesModal';
 import { KidQuickCheckinPage } from './components/KidQuickCheckinPage';
 import { LeavePage } from './components/LeavePage';
 import { PinPadScreen } from './components/PinPadScreen';
@@ -50,6 +51,7 @@ import {
   computeRecommendedShowWindow,
   isMorningSchoolRoutineButton,
 } from './utils/routineEngine';
+import { jingleBellsPlayer } from './utils/jingleBellsAudio';
 
 const VALID_PAGES: AppPage[] = [
   'register',
@@ -227,6 +229,7 @@ export default function App() {
   const [quickQaOpen, setQuickQaOpen] = useState<boolean>(
     initialRoute.openQuickQa
   );
+  const [houseDutiesOpen, setHouseDutiesOpen] = useState(false);
   const [settingsReportCategory, setSettingsReportCategory] = useState<
     'leave' | undefined
   >(initialRoute.settingsReportCategory);
@@ -243,6 +246,93 @@ export default function App() {
     initialRoute.hasDynamicToken
   );
   const [dynamicQrOpen, setDynamicQrOpen] = useState(false);
+
+  const [musicEnabled, setMusicEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem('barnh_jingle_music') !== 'off';
+  });
+  const [musicState, setMusicState] = useState<'playing' | 'waiting' | 'muted'>(
+    () => (musicEnabled ? 'waiting' : 'muted')
+  );
+
+  const isHomeAudioActive =
+    currentPage === 'home' && !kidCheckinMode && !vaultOpen;
+
+  useEffect(() => {
+    if (!isHomeAudioActive || !musicEnabled) {
+      jingleBellsPlayer.stop();
+      setMusicState(musicEnabled ? 'waiting' : 'muted');
+      return;
+    }
+
+    let cancelled = false;
+    let detachUnlock: (() => void) | null = null;
+
+    const tryStart = async () => {
+      const res = await jingleBellsPlayer.start();
+      if (cancelled) return;
+      if (res === 'playing') {
+        setMusicState('playing');
+        if (detachUnlock) {
+          detachUnlock();
+          detachUnlock = null;
+        }
+      } else if (res === 'needs_interaction') {
+        setMusicState('waiting');
+      } else {
+        setMusicState('muted');
+      }
+    };
+
+    const handleFirstGesture = (ev: Event) => {
+      const target = ev.target;
+      if (
+        target instanceof Element &&
+        target.closest('[data-music-toggle="true"]')
+      ) {
+        return;
+      }
+      void tryStart();
+    };
+
+    window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
+    window.addEventListener('keydown', handleFirstGesture, { passive: true });
+    detachUnlock = () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+    };
+
+    void tryStart();
+
+    return () => {
+      cancelled = true;
+      if (detachUnlock) detachUnlock();
+      jingleBellsPlayer.stop();
+    };
+  }, [isHomeAudioActive, musicEnabled]);
+
+  const handleToggleMusic = async () => {
+    if (!musicEnabled || musicState === 'waiting') {
+      try {
+        window.localStorage.setItem('barnh_jingle_music', 'on');
+      } catch {
+        // Ignore storage error
+      }
+      setMusicEnabled(true);
+      const res = await jingleBellsPlayer.start();
+      setMusicState(res === 'playing' ? 'playing' : 'waiting');
+      return;
+    }
+
+    try {
+      window.localStorage.setItem('barnh_jingle_music', 'off');
+    } catch {
+      // Ignore storage error
+    }
+    setMusicEnabled(false);
+    jingleBellsPlayer.stop();
+    setMusicState('muted');
+  };
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 20000);
@@ -651,10 +741,13 @@ export default function App() {
             isLineDeepLink={isLineDeepLink}
             isHome={currentPage === 'home'}
             isGallery={currentPage === 'gallery'}
+            musicState={musicState}
+            onToggleMusic={() => void handleToggleMusic()}
             onBackHome={() => navigateTo('home', false)}
             onOpenOverview={() => navigateTo('settings', false)}
             onOpenQuickQa={() => setQuickQaOpen(true)}
             onOpenGallery={() => navigateTo('gallery', false)}
+            onOpenHouseDuties={() => setHouseDutiesOpen(true)}
           />
         )}
 
@@ -731,6 +824,13 @@ export default function App() {
           <HappyBearCelebration
             title="บันทึกสำเร็จ!"
             subtitle={celebrationMsg}
+          />
+        )}
+
+        {houseDutiesOpen && (
+          <HouseDutiesModal
+            initialTab="trash"
+            onClose={() => setHouseDutiesOpen(false)}
           />
         )}
 

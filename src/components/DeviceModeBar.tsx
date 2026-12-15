@@ -1,4 +1,4 @@
-import { ArrowLeft, Images, Search } from 'lucide-react';
+import { ArrowLeft, ClipboardList, Images, Search, Volume2, VolumeX } from 'lucide-react';
 import { DeviceMode } from '../types';
 import { BearAvatar } from './BearIcons';
 
@@ -8,10 +8,13 @@ interface DeviceModeBarProps {
   isLineDeepLink: boolean;
   isHome: boolean;
   isGallery?: boolean;
+  musicState?: 'playing' | 'waiting' | 'muted';
+  onToggleMusic?: () => void;
   onBackHome: () => void;
   onOpenOverview: () => void;
   onOpenQuickQa: () => void;
   onOpenGallery: () => void;
+  onOpenHouseDuties: () => void;
 }
 
 export function DeviceModeBar({
@@ -20,24 +23,37 @@ export function DeviceModeBar({
   isLineDeepLink,
   isHome,
   isGallery = false,
+  musicState = 'muted',
+  onToggleMusic,
   onBackHome,
   onOpenOverview,
   onOpenQuickQa,
   onOpenGallery,
+  onOpenHouseDuties,
 }: DeviceModeBarProps) {
   // When opened via LINE Rich Menu (?page=...), hide top header bar for full-screen LINE experience,
   // showing only a compact corner Back button & tiny device mode toggle if needed.
   if (isLineDeepLink && !isHome) {
     return (
       <div className="pt-safe px-3 pt-2 flex items-center justify-between gap-2 max-w-4xl mx-auto w-full">
-        <button
-          type="button"
-          onClick={onBackHome}
-          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-white/90 border border-[#EDD8C7] text-xs font-semibold text-[#4A2E20] shadow-xs hover:bg-[#FFF3E8] transition-colors whitespace-nowrap shrink-0"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>หน้าหลัก</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onBackHome}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-white/90 border border-[#EDD8C7] text-xs font-semibold text-[#4A2E20] shadow-xs hover:bg-[#FFF3E8] transition-colors whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>หน้าหลัก</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenHouseDuties}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFF8FD] border border-[#B8D9EA] text-xs font-bold text-[#1E4766] shadow-xs hover:bg-[#E1F2FB] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-[#388575]" />
+            <span>เวรบ้าน</span>
+          </button>
+        </div>
 
         <DeviceToggleSegmented
           deviceMode={deviceMode}
@@ -85,6 +101,17 @@ export function DeviceModeBar({
           )}
           <button
             type="button"
+            onClick={onOpenHouseDuties}
+            title="ตารางเวรต่างๆ ของบ้าน (เวรทิ้งขยะ · 14 โซน · ห้องครัว)"
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl border border-[#B8D9EA] bg-[#EFF8FD] hover:bg-[#E1F2FB] text-[11px] sm:text-xs font-bold text-[#1E4766] transition-all whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97]"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-[#388575] shrink-0" />
+            <span className="hidden md:inline">ตารางเวรต่างๆ</span>
+            <span className="hidden sm:inline md:hidden">ตารางเวร</span>
+            <span className="sm:hidden">เวรบ้าน</span>
+          </button>
+          <button
+            type="button"
             onClick={onOpenGallery}
             title="ผลงานและกิจกรรมน้องๆ มูลนิธิ BARNHEM"
             className={`inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl border text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97] ${
@@ -99,13 +126,46 @@ export function DeviceModeBar({
               }`}
             />
             <span className="hidden md:inline">ผลงานและกิจกรรมน้องๆ</span>
-            <span className="md:hidden">ผลงานน้องๆ</span>
+            <span className="hidden sm:inline md:hidden">ผลงานน้องๆ</span>
+            <span className="sm:hidden">ผลงาน</span>
           </button>
           <DeviceToggleSegmented
             deviceMode={deviceMode}
             onChangeDeviceMode={onChangeDeviceMode}
             onOpenQuickQa={onOpenQuickQa}
           />
+          {isHome && onToggleMusic && (
+            <button
+              type="button"
+              data-music-toggle="true"
+              onClick={onToggleMusic}
+              aria-label={
+                musicState === 'playing'
+                  ? 'ปิดเสียงเปียโน Jingle Bells'
+                  : 'เปิดเสียงเปียโน Jingle Bells'
+              }
+              title={
+                musicState === 'playing'
+                  ? 'กำลังเล่นเปียโน Jingle Bells · กดเพื่อปิดเสียง'
+                  : musicState === 'waiting'
+                  ? 'แตะเพื่อเปิดเสียงเปียโน Jingle Bells'
+                  : 'ปิดเสียงอยู่ · กดเพื่อเปิดเปียโน Jingle Bells'
+              }
+              className={`w-[38px] h-[38px] rounded-xl border flex items-center justify-center shrink-0 cursor-pointer active:scale-[0.95] transition-all ${
+                musicState === 'playing'
+                  ? 'bg-[#FCE8EB] border-[#EFAFB7] text-[#D65A69] hover:bg-[#FADCE1]'
+                  : musicState === 'waiting'
+                  ? 'bg-[#FFFDF9] border-[#EDD8C7] text-[#D65A69] hover:bg-[#FFF3E8]'
+                  : 'bg-[#FFFDF9] border-[#EDD8C7] text-[#7C5C4C] hover:bg-[#FFF3E8]'
+              }`}
+            >
+              {musicState === 'muted' ? (
+                <VolumeX className="w-4 h-4" />
+              ) : (
+                <Volume2 className="w-4 h-4" />
+              )}
+            </button>
+          )}
         </div>
       </div>
     </header>
@@ -134,7 +194,8 @@ function DeviceToggleSegmented({
         className="inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 py-1 rounded-lg bg-[#FFFDF9] hover:bg-white border border-[#E6D0BE] text-[11px] sm:text-xs font-semibold text-[#4A2E20] shadow-2xs active:scale-[0.97] transition-all whitespace-nowrap shrink-0 cursor-pointer"
       >
         <Search className="w-3.5 h-3.5 text-[#D98A36] shrink-0" />
-        <span>ถามตอบอัตโนมัติ</span>
+        <span className="hidden sm:inline">ถามตอบอัตโนมัติ</span>
+        <span className="sm:hidden">ถามตอบ</span>
       </button>
       <button
         type="button"

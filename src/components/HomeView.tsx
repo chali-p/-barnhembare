@@ -15,6 +15,7 @@ import { DEFAULT_ROUTINE_CONFIG } from '../utils/routineEngine';
 import { isSundayWakeupWindowOpen } from '../utils/imageCompress';
 import { BearAvatar } from './BearIcons';
 import { RoutineBellyDock } from './RoutineBellyDock';
+import { WinterSnowfall } from './WinterSnowfall';
 
 interface HomeViewProps {
   systemConfig: SystemConfig;
@@ -117,7 +118,8 @@ export function HomeView({
   };
 
   return (
-    <main className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-8 pb-safe">
+    <main className="relative max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-8 pb-safe">
+      <WinterSnowfall />
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-7 items-center">
         {/* Image 1: 6-Cell Interactive Menu Grid (Kids & Adults/Staff) */}
         <section className="lg:col-span-7" aria-label="เมนูหลัก BARNHEM 6 ช่อง">

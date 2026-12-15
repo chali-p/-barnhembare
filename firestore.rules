@@ -430,5 +430,40 @@ service cloud.firestore {
         );
       allow delete: if isValidGalleryId(itemId);
     }
+
+    function isValidTrashDutyLogId(val) {
+      return val is string
+        && val.size() >= 5
+        && val.size() <= 64
+        && val.matches('^(boys|girls)_w([1-9]|1[0-6])_(sunday|wednesday)$');
+    }
+
+    function isValidTrashDutyLog(data) {
+      return data.keys().hasAll(['id', 'zone', 'week', 'dutyDay', 'dutyDateKey', 'assigneeName', 'verifiedByPin', 'verifiedByName', 'verifiedAtMs', 'createdAt'])
+        && data.keys().hasOnly(['id', 'zone', 'week', 'dutyDay', 'dutyDateKey', 'assigneeName', 'verifiedByPin', 'verifiedByName', 'verifiedAtMs', 'createdAt'])
+        && isValidTrashDutyLogId(data.id)
+        && data.zone in ['boys', 'girls']
+        && data.week is number && data.week >= 1 && data.week <= 16
+        && data.dutyDay in ['sunday', 'wednesday']
+        && data.dutyDateKey is string && data.dutyDateKey.size() == 10 && data.dutyDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.assigneeName is string && data.assigneeName.size() >= 1 && data.assigneeName.size() <= 60
+        && isPin(data.verifiedByPin)
+        && data.verifiedByName is string && data.verifiedByName.size() >= 1 && data.verifiedByName.size() <= 60
+        && data.verifiedAtMs is number && data.verifiedAtMs > 0;
+    }
+
+    match /trash_duty_logs/{logId} {
+      allow get: if isValidTrashDutyLogId(logId);
+      allow list: if resource.data.zone in ['boys', 'girls']
+        && resource.data.week >= 1
+        && resource.data.week <= 16;
+      allow create: if isValidTrashDutyLogId(logId)
+        && !exists(/databases/$(database)/documents/trash_duty_logs/$(logId))
+        && isValidTrashDutyLog(request.resource.data)
+        && request.resource.data.id == logId
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidTrashDutyLogId(logId);
+    }
   }
 }

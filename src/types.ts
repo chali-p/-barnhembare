@@ -764,3 +764,19 @@ export interface GalleryItem {
   createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
 }
 
+// --- House Duties & Trash Duty Verification ---
+export type TrashDutyZone = 'boys' | 'girls';
+export type TrashDutyDay = 'sunday' | 'wednesday';
+
+export interface TrashDutyLogRecord {
+  id: string;
+  zone: TrashDutyZone;
+  week: number;
+  dutyDay: TrashDutyDay;
+  dutyDateKey: string;
+  assigneeName: string;
+  verifiedByPin: string;
+  verifiedByName: string;
+  verifiedAtMs: number;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}

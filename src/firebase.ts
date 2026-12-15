@@ -62,6 +62,9 @@ import {
   SupplyRequestRecord,
   SystemConfig,
   SystemThemeAssets,
+  TrashDutyDay,
+  TrashDutyLogRecord,
+  TrashDutyZone,
   UserRole,
   VaultBlock,
   WeatherMood,
@@ -3590,3 +3593,72 @@ export async function addGalleryComment(params: {
   }
 }
 
+// --- House Trash Duty Verification ---
+export function subscribeTrashDutyLogs(
+  onData: (items: TrashDutyLogRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'trash_duty_logs';
+  const q = query(
+    collection(db, colName),
+    where('week', '>=', 1),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => {
+        const data = d.data() as Omit<TrashDutyLogRecord, 'id'> & { id?: string };
+        return {
+          ...data,
+          id: data.id || d.id,
+        };
+      });
+      onData(items);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export async function submitTrashDutyVerification(params: {
+  id: string;
+  zone: TrashDutyZone;
+  week: number;
+  dutyDay: TrashDutyDay;
+  dutyDateKey: string;
+  assigneeName: string;
+  verifiedByPin: string;
+  verifiedByName: string;
+}): Promise<void> {
+  const path = `trash_duty_logs/${params.id}`;
+  try {
+    const cleanPin = params.verifiedByPin.trim().slice(0, 4);
+    const cleanVerifiedName = params.verifiedByName.trim().slice(0, 60);
+    const cleanAssignee = params.assigneeName.trim().slice(0, 60);
+    await setDoc(doc(db, 'trash_duty_logs', params.id), {
+      id: params.id,
+      zone: params.zone,
+      week: Math.max(1, Math.min(16, Math.trunc(params.week))),
+      dutyDay: params.dutyDay,
+      dutyDateKey: params.dutyDateKey.trim().slice(0, 10),
+      assigneeName: cleanAssignee,
+      verifiedByPin: cleanPin,
+      verifiedByName: cleanVerifiedName,
+      verifiedAtMs: Date.now(),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteTrashDutyVerification(logId: string): Promise<void> {
+  const path = `trash_duty_logs/${logId}`;
+  try {
+    await deleteDoc(doc(db, 'trash_duty_logs', logId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

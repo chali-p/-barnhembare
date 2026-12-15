@@ -122,6 +122,61 @@
   }
 }
 
+@keyframes barnh-snow-fall {
+  0% {
+    transform: translate3d(0, -10vh, 0);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.95;
+  }
+  88% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(0, 110vh, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes barnh-snow-sway-left {
+  0%, 100% {
+    transform: translate3d(-14px, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(16px, 0, 0) rotate(180deg);
+  }
+}
+
+@keyframes barnh-snow-sway-right {
+  0%, 100% {
+    transform: translate3d(16px, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-16px, 0, 0) rotate(-180deg);
+  }
+}
+
+@keyframes barnh-star-twinkle {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.82) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.16) rotate(22deg);
+  }
+}
+
+@keyframes barnh-tree-sway {
+  0%, 100% {
+    transform: translate3d(-12px, 0, 0) rotate(-9deg);
+  }
+  50% {
+    transform: translate3d(12px, 0, 0) rotate(9deg);
+  }
+}
+
 .animate-bear-happy {
   animation: bear-happy-bounce 0.85s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
@@ -147,13 +202,60 @@
   animation: card-scale-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@layer utilities {
+  .animate-snow-fall {
+    animation-name: barnh-snow-fall;
+    animation-duration: 12s;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-snow-sway-left {
+    animation-name: barnh-snow-sway-left;
+    animation-duration: 5.5s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    will-change: transform;
+  }
+
+  .animate-snow-sway-right {
+    animation-name: barnh-snow-sway-right;
+    animation-duration: 6.2s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    will-change: transform;
+  }
+
+  .animate-star-twinkle {
+    animation-name: barnh-star-twinkle;
+    animation-duration: 2.6s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-tree-sway {
+    animation-name: barnh-tree-sway;
+    animation-duration: 4.8s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    will-change: transform;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-bear-happy,
   .animate-pin-shake,
   .animate-rain-drop,
   .animate-routine-blink,
   .animate-kid-countdown,
-  .animate-scale-in {
+  .animate-scale-in,
+  .animate-snow-fall,
+  .animate-snow-sway-left,
+  .animate-snow-sway-right,
+  .animate-star-twinkle,
+  .animate-tree-sway {
     animation: none;
   }
 }
