@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  CalendarDays,
   Camera,
+  CheckCircle2,
   HeartPulse,
   History,
   Lock,
@@ -9,6 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
   Trash2,
+  Unlock,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -34,8 +37,13 @@ import {
 import {
   compressImageFile,
   formatThaiDateTime,
-  getCurrentMonthKey,
 } from '../utils/imageCompress';
+import {
+  formatHealthCheckupDateThai,
+  formatThaiFullDateFromKey,
+  formatThaiMonthYear,
+  getActiveHealthCycleState,
+} from '../utils/healthSchedule';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
 
@@ -59,6 +67,14 @@ export function HealthPage({
   const [activeTab, setActiveTab] = useState<HealthTab>(() =>
     canManage && user.role !== 'kid' ? 'history' : 'form'
   );
+  const [now, setNow] = useState<Date>(() => new Date());
+  const cycleState = getActiveHealthCycleState(now);
+  const targetMonthKey = cycleState.activeWindow.monthKey;
+  const [adminTestUnlock, setAdminTestUnlock] = useState(false);
+
+  const [checkupDate, setCheckupDate] = useState<string>(
+    () => getActiveHealthCycleState(new Date()).todayDateKey
+  );
   const [weightKg, setWeightKg] = useState('');
   const [heightCm, setHeightCm] = useState('');
   const [shirtSize, setShirtSize] = useState<string>('M');
@@ -80,6 +96,11 @@ export function HealthPage({
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
   const displayChildName =
     user.role === 'kid'
       ? formatKidDisplayName(user.nickname, user)
@@ -94,9 +115,8 @@ export function HealthPage({
       setHistoryLogs(logs);
 
       if (!canManage && logs.length > 0) {
-        const currentMonth = getCurrentMonthKey();
         const priorMonthLog =
-          logs.find((item) => item.monthKey !== currentMonth) || logs[0];
+          logs.find((item) => item.monthKey !== targetMonthKey) || logs[0];
         setPreviousLog(priorMonthLog);
 
         // Smart Pre-fill shirtSize and shoeSize from previous record
@@ -126,7 +146,7 @@ export function HealthPage({
     } finally {
       setLoadingHistory(false);
     }
-  }, [canManage, user.pin]);
+  }, [canManage, targetMonthKey, user.pin]);
 
   useEffect(() => {
     setLoadingHistory(true);
@@ -158,9 +178,8 @@ export function HealthPage({
         setLoadingHistory(false);
 
         if (logs.length > 0) {
-          const currentMonth = getCurrentMonthKey();
           const priorMonthLog =
-            logs.find((item) => item.monthKey !== currentMonth) || logs[0];
+            logs.find((item) => item.monthKey !== targetMonthKey) || logs[0];
           setPreviousLog(priorMonthLog);
 
           if (priorMonthLog.shirtSize) {
@@ -184,7 +203,7 @@ export function HealthPage({
       onErr
     );
     return unsubscribe;
-  }, [canManage, user.pin]);
+  }, [canManage, targetMonthKey, user.pin]);
 
   const adjustMetric = (
     setter: React.Dispatch<React.SetStateAction<string>>,
@@ -246,6 +265,16 @@ export function HealthPage({
     e.preventDefault();
     setErrorMsg('');
 
+    if (!cycleState.isOpen && !adminTestUnlock) {
+      setErrorMsg(
+        `ยังไม่ถึงช่วงเปิดลงทะเบียนสุขภาพ (เปิด ${cycleState.nextWindow.windowStartLabelTh} – ${cycleState.nextWindow.dueDateLabelTh})`
+      );
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(checkupDate)) {
+      setErrorMsg('กรุณาระบุวันเดือนปีที่ตรวจสุขภาพให้ถูกต้อง');
+      return;
+    }
     if (!Number.isFinite(w) || w <= 0 || w > 300) {
       setErrorMsg('กรุณากรอกน้ำหนัก (กก.) ให้ถูกต้อง');
       return;
@@ -266,9 +295,14 @@ export function HealthPage({
         conditions: selectedConditions,
         photoDataUrl,
         note,
-        monthKey: getCurrentMonthKey(),
+        monthKey: targetMonthKey,
+        checkupDate,
       });
-      onSuccess(`อัปเดตข้อมูลสุขภาพของ "${displayChildName}" เรียบร้อยแล้ว!`);
+      onSuccess(
+        `บันทึกข้อมูลสุขภาพของ "${displayChildName}" วันที่ตรวจ ${formatThaiFullDateFromKey(
+          checkupDate
+        )} เรียบร้อยแล้ว!`
+      );
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -383,13 +417,143 @@ export function HealthPage({
                 พี่เลี้ยงได้ปิดปุ่มคำสั่งนี้ไว้ชั่วคราว สามารถเปิดใช้งานใหม่ได้ในหน้าตั้งค่าครับ
               </p>
             </div>
+          ) : !cycleState.isOpen && !adminTestUnlock ? (
+            <div className="space-y-4">
+              <div className="rounded-2xl bg-[#FFF6F3] border-2 border-[#F5CFC8] p-5 text-center space-y-3">
+                <div className="w-14 h-14 mx-auto rounded-full bg-[#FCE3DF] text-[#C8544D] flex items-center justify-center">
+                  <Lock className="w-7 h-7" />
+                </div>
+                <h2 className="text-lg font-bold text-[#5C3A21] font-display">
+                  ยังไม่ถึงรอบลงทะเบียนตรวจสุขภาพประจำเดือน
+                </h2>
+                <p className="text-xs sm:text-sm text-[#7C5C4C] leading-relaxed">
+                  เด็กๆ ต้องส่งข้อมูลตรวจสุขภาพประจำเดือน{' '}
+                  <strong className="text-[#5C3A21]">ทุกวันที่ 1 ของทุกเดือน</strong>{' '}
+                  โดยระบบจะเปิดให้ลงทะเบียนล่วงหน้า{' '}
+                  <strong className="text-[#C8544D]">
+                    3 วันทำการ ก่อนวันที่ 1 ถึงวันที่ 1
+                  </strong>
+                </p>
+
+                <div className="rounded-2xl bg-white border border-[#F3C5BD] p-3.5 text-left space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#8C645D]">รอบตรวจสุขภาพถัดไป:</span>
+                    <span className="font-bold text-[#5C3A21]">
+                      เดือน {cycleState.nextWindow.monthLabelTh}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#8C645D]">ช่วงเวลาเปิดรับข้อมูล:</span>
+                    <span className="font-bold text-[#C8544D]">
+                      {cycleState.nextWindow.windowStartLabelTh} –{' '}
+                      {cycleState.nextWindow.dueDateLabelTh}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#8C645D]">วันสรุปส่งให้ผู้จัดการ:</span>
+                    <span className="font-bold text-[#287863]">
+                      {cycleState.nextWindow.summaryDateLabelTh} (ทุกวันที่ 2 ประจำเดือน)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('history')}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#FCE3DF] border border-[#F3C5BD] text-xs font-bold text-[#5C3A21] inline-flex items-center gap-1.5 hover:bg-[#FAD6D0] cursor-pointer"
+                  >
+                    <History className="w-4 h-4 text-[#C8544D]" />
+                    <span>ดูประวัติสุขภาพย้อนหลัง</span>
+                  </button>
+                  {canManage && (
+                    <button
+                      type="button"
+                      onClick={() => setAdminTestUnlock(true)}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#1F5A4F] inline-flex items-center gap-1.5 hover:bg-[#DCF3E9] cursor-pointer"
+                    >
+                      <Unlock className="w-4 h-4" />
+                      <span>พี่เลี้ยง/ผู้สร้าง: ปลดล็อกบันทึกนอกรอบ</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-5">
+              {/* Monthly Checkup Window & Manager Summary Schedule Banner */}
+              <div
+                className={`rounded-2xl border-2 p-3.5 space-y-1.5 text-xs ${
+                  cycleState.isOpen
+                    ? 'bg-[#EEF9F4] border-[#B6E4D4] text-[#1F5A4F]'
+                    : 'bg-[#FFF7E8] border-[#F2D399] text-[#7A5311]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      {cycleState.isOpen
+                        ? `เปิดรับข้อมูลสุขภาพรอบเดือน ${cycleState.activeWindow.monthLabelTh}`
+                        : `โหมดปลดล็อกนอกรอบ · บันทึกลงรอบเดือน ${cycleState.activeWindow.monthLabelTh}`}
+                    </span>
+                  </span>
+                  {adminTestUnlock && !cycleState.isOpen && (
+                    <button
+                      type="button"
+                      onClick={() => setAdminTestUnlock(false)}
+                      className="px-2 py-0.5 rounded-lg bg-white/90 border border-[#E6C27A] text-[11px] font-bold text-[#7A5311]"
+                    >
+                      ล็อกกลับตามรอบ
+                    </button>
+                  )}
+                </div>
+                <div className="text-[11px] opacity-90">
+                  เปิดลงทะเบียน: {cycleState.activeWindow.windowStartLabelTh} –{' '}
+                  {cycleState.activeWindow.dueDateLabelTh} (ก่อน 3 วันทำการ ถึงวันที่ 1) ·
+                  สรุปส่งผู้จัดการทุกวันที่ 2 ({cycleState.activeWindow.summaryDateLabelTh})
+                </div>
+              </div>
+
+              {/* Explicit Health Checkup Date Picker (วันเดือนปีที่น้องตรวจสุขภาพ) */}
+              <div className="rounded-2xl bg-[#FFF8F6] border-2 border-[#F5CFC8] p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="health-checkup-date"
+                    className="text-sm font-bold text-[#5C3A21] inline-flex items-center gap-1.5"
+                  >
+                    <CalendarDays className="w-4 h-4 text-[#C8544D]" />
+                    <span>วันเดือนปีที่น้องตรวจสุขภาพ</span>
+                  </label>
+                  <span className="rounded-lg bg-[#FCE3DF] border border-[#F3C5BD] px-2.5 py-0.5 text-[11px] font-bold text-[#9C332D]">
+                    รอบเดือน {formatThaiMonthYear(targetMonthKey)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                  <input
+                    id="health-checkup-date"
+                    type="date"
+                    value={checkupDate}
+                    onChange={(e) => setCheckupDate(e.target.value)}
+                    className="w-full min-h-[46px] rounded-xl bg-white border-2 border-[#F3C5BD] px-3 py-2 text-sm font-bold text-[#5C3A21] focus:outline-none focus:border-[#DF6D62]"
+                    required
+                  />
+                  <div className="min-h-[46px] rounded-xl bg-white border border-[#F5CFC8] px-3 py-2 flex items-center justify-between text-xs">
+                    <span className="text-[#8C645D]">วันที่ตรวจ:</span>
+                    <span className="font-extrabold text-[#5C3A21]">
+                      {formatThaiFullDateFromKey(checkupDate)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
               {/* Smart Pre-fill Summary Card from Previous Month */}
               {previousLog && (
                 <div className="rounded-2xl bg-[#FFF3F0] border-2 border-[#F5CFC8] p-3.5 space-y-2">
                   <div className="flex items-center justify-between text-xs font-bold text-[#B94D46]">
-                    <span>ข้อมูลล่าสุดเดือนก่อน ({previousLog.monthKey})</span>
+                    <span>
+                      ข้อมูลล่าสุดเดือนก่อน ({formatThaiMonthYear(previousLog.monthKey)})
+                    </span>
                     <span>ดึงไซส์เสื้อและรองเท้ามาให้แล้ว</span>
                   </div>
                   <div className="grid grid-cols-4 gap-2 text-center">
@@ -747,13 +911,14 @@ export function HealthPage({
                         </button>
                       )}
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-bold text-sm text-[#5C3A21]">
-                            {canManage ? `${rowOwner} · ` : ''}เดือน {row.monthKey}
+                            {canManage ? `${rowOwner} · ` : ''}รอบ{' '}
+                            {formatThaiMonthYear(row.monthKey)}
                           </span>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span className="text-[11px] text-[#8C645D]">
-                              {formatThaiDateTime(row.createdAt)}
+                              บันทึกเมื่อ {formatThaiDateTime(row.createdAt)}
                             </span>
                             {canManage && (
                               <button
@@ -766,6 +931,13 @@ export function HealthPage({
                               </button>
                             )}
                           </div>
+                        </div>
+                        <div className="inline-flex items-center gap-1 rounded-lg bg-[#FCE3DF] border border-[#F3C5BD] px-2 py-0.5 text-[11px] font-bold text-[#9C332D]">
+                          <CalendarDays className="w-3 h-3" />
+                          <span>
+                            วันเดือนปีที่ตรวจสุขภาพ:{' '}
+                            {formatHealthCheckupDateThai(row)}
+                          </span>
                         </div>
                         <div className="text-xs font-semibold text-[#5C3A21] tabular-nums">
                           หนัก {row.weightKg} กก. · สูง {row.heightCm} ซม. · BMI{' '}

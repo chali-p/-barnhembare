@@ -8,6 +8,7 @@ export type AppPage =
   | 'leave'
   | 'driver'
   | 'gallery'
+  | 'star-game'
   | 'settings';
 
 export type UserRole = 'kid' | 'staff';
@@ -463,7 +464,38 @@ export interface HealthLogRecord {
   photoDataUrl?: string;
   note: string;
   monthKey: string;
+  checkupDate?: string; // YYYY-MM-DD
   createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+}
+
+export interface HealthMonthlySummaryItem {
+  userId: string;
+  nickname: string;
+  submitted: boolean;
+  checkupDate: string;
+  checkupDateLabel: string;
+  weightKg: number;
+  heightCm: number;
+  bmi: string;
+  shirtSize: string;
+  shoeSize: number;
+  condition: string;
+  note: string;
+}
+
+export interface HealthMonthlySummaryRecord {
+  id: string;
+  monthKey: string;
+  monthLabel: string;
+  summaryDateKey: string;
+  generatedAtMs: number;
+  generatedBy: string;
+  totalKids: number;
+  submittedCount: number;
+  missingCount: number;
+  items: HealthMonthlySummaryItem[];
+  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+  updatedAt?: { seconds: number; nanoseconds: number } | Date | null;
 }
 
 export interface StaffAttendanceRecord {
@@ -560,6 +592,11 @@ export const MENU_METADATA: Record<
     title: 'ผลงานและกิจกรรมน้องๆ มูลนิธิ BARNHEM',
     subtitle: 'ภาพกิจกรรม เกียรติบัตร และคำชื่นชมจากผู้เยี่ยมชม',
     audience: 'staff',
+  },
+  'star-game': {
+    title: 'พี่หมีสอยดาวคริสต์มาส BARNHEM',
+    subtitle: 'เปิดเล่นทุกวันอาทิตย์ 09:00–20:30 น. · ควบคุมสิทธิ์เฉพาะผู้สร้าง',
+    audience: 'kid',
   },
   settings: {
     title: 'ภาพรวมส่วนตัว & รายงานระบบ',
@@ -780,3 +817,105 @@ export interface TrashDutyLogRecord {
   verifiedAtMs: number;
   createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
 }
+
+export interface MemberPinDirectoryEntry {
+  pin: string;
+  defaultPin?: string;
+  nickname: string;
+  role: UserRole;
+  position: string;
+  hasMobile: boolean;
+  staffKey?: CoreStaffKey | '';
+  source: 'built_in' | 'registered';
+  isPinChanged: boolean;
+}
+
+// --- Christmas Star-Picking Mini-Game (พี่หมีสอยดาวคริสต์มาส BARNHEM) ---
+export interface StarGamePrize {
+  id: string;
+  title: string;
+  emoji: string;
+  weight: number;
+  enabled: boolean;
+}
+
+export interface StarGameConfig {
+  creatorPin: string;
+  creatorName: string;
+  monthlyOpenDate?: string; // YYYY-MM-DD chosen by Creator
+  sundayStart: string; // HH:mm default '09:00'
+  sundayEnd: string; // HH:mm default '20:30'
+  forceOpenForTest: boolean;
+  prizes: StarGamePrize[];
+  updatedByPin: string;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+  updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+export interface StarGameBankRecord {
+  userId: string;
+  nickname: string;
+  cycleStartDate: string; // YYYY-MM-DD
+  resetForEventDate: string; // '' or last reset monthlyOpenDate
+  earnedWeeklyDraws: number;
+  manualBonusDraws: number;
+  usedDraws: number;
+  creditedWeekKeys: string[];
+  evaluatedPenaltyWeekKeys: string[];
+  updatedByCreatorPin: string;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+  updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+export interface StarGameQuotaAdjustment {
+  id: string; // `${roundKey}_${userId}`
+  roundKey: string;
+  userId: string;
+  nickname: string;
+  deltaDraws: number;
+  note: string;
+  updatedByCreatorPin: string;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+  updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+export interface StarGameRoundStar {
+  starNumber: number;
+  prizeId: string;
+  prizeTitle: string;
+  prizeEmoji: string;
+  claimedByPin: string;
+  claimedByName: string;
+  claimedAtMs: number;
+  couponId: string;
+}
+
+export interface StarGameRoundRecord {
+  roundKey: string; // Sunday YYYY-MM-DD
+  totalQuotaStars: number;
+  stars: StarGameRoundStar[];
+  usedDrawsByPin: Record<string, number>;
+  updatedBy: string;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+  updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+export type StarGameCouponStatus = 'available' | 'redeemed';
+
+export interface StarGameCouponRecord {
+  id: string;
+  roundKey: string;
+  starNumber: number;
+  userId: string;
+  nickname: string;
+  prizeId: string;
+  prizeTitle: string;
+  prizeEmoji: string;
+  status: StarGameCouponStatus;
+  wonAtMs: number;
+  redeemedAtMs: number;
+  redeemedByCreatorPin: string;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+  updatedAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+

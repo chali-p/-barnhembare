@@ -12,6 +12,7 @@ import {
   SystemThemeAssets,
 } from '../types';
 import { DEFAULT_ROUTINE_CONFIG } from '../utils/routineEngine';
+import { getActiveHealthCycleState } from '../utils/healthSchedule';
 import { isSundayWakeupWindowOpen } from '../utils/imageCompress';
 import { BearAvatar } from './BearIcons';
 import { RoutineBellyDock } from './RoutineBellyDock';
@@ -109,11 +110,17 @@ export function HomeView({
     !systemConfig.allowWakeupDaily && !isSundayWakeupWindowOpen();
   const isShoppingDisabled = !systemConfig.enableShopping;
   const isHealthDisabled = !systemConfig.enableHealth;
+  const healthCycle = getActiveHealthCycleState(now);
 
   const getLockedState = (id: GridHotspot['id']) => {
     if (id === 'wakeup' && isWakeupLocked) return 'อาทิตย์ 08:00-08:20';
     if (id === 'shopping' && isShoppingDisabled) return 'ปิดใช้งานชั่วคราว';
-    if (id === 'health' && isHealthDisabled) return 'ปิดใช้งานชั่วคราว';
+    if (id === 'health') {
+      if (isHealthDisabled) return 'ปิดใช้งานชั่วคราว';
+      if (!healthCycle.isOpen) {
+        return `เปิด ${healthCycle.nextWindow.shortRangeLabelTh}`;
+      }
+    }
     return null;
   };
 

@@ -951,3 +951,216 @@ export async function exportKidCheckinBadgeA4Png(
   document.body.removeChild(link);
 }
 
+async function renderStarGameQrA4Canvas(
+  starGameUrl = 'https://barnhembare-line.vercel.app/?game=star',
+  monthlyDateLabel = 'รอบสอยดาวประจำเดือน'
+): Promise<HTMLCanvasElement> {
+  const A4_W = 1654;
+  const A4_H = 2339;
+  const canvas = document.createElement('canvas');
+  canvas.width = A4_W;
+  canvas.height = A4_H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('ไม่สามารถสร้าง Canvas สำหรับป้าย QR สอยดาวได้');
+
+  // Soft warm pastel Christmas background
+  ctx.fillStyle = '#FFF5F3';
+  ctx.fillRect(0, 0, A4_W, A4_H);
+
+  // Subtle decorative stars on backdrop
+  const starDeco = [
+    [140, 180, 18],
+    [1510, 200, 22],
+    [180, 2140, 20],
+    [1470, 2120, 18],
+    [220, 1180, 16],
+    [1430, 1120, 16],
+  ];
+  ctx.fillStyle = '#F4C97A';
+  for (const [sx, sy, sr] of starDeco) {
+    ctx.beginPath();
+    ctx.arc(sx, sy, sr * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Outer card border
+  const pad = 76;
+  const cardW = A4_W - pad * 2;
+  const cardH = A4_H - pad * 2;
+  ctx.fillStyle = '#FFFFFF';
+  drawRoundedRect(ctx, pad, pad, cardW, cardH, 48);
+  ctx.fill();
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#D65A69';
+  drawRoundedRect(ctx, pad, pad, cardW, cardH, 48);
+  ctx.stroke();
+
+  // Inner subtle evergreen dashed frame
+  ctx.setLineDash([14, 10]);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#6FA789';
+  drawRoundedRect(ctx, pad + 26, pad + 26, cardW - 52, cardH - 52, 36);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Top festive banner
+  const bannerH = 310;
+  ctx.save();
+  drawRoundedRect(ctx, pad, pad, cardW, cardH, 48);
+  ctx.clip();
+  ctx.fillStyle = '#D65A69';
+  ctx.fillRect(pad, pad, cardW, bannerH);
+  ctx.restore();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FFE9C7';
+  ctx.font = '700 32px sans-serif';
+  ctx.fillText('BARNHEM · กิจกรรมสะสมสิทธิ์สอยดาวประจำเดือน', A4_W / 2, pad + 90);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 64px sans-serif';
+  ctx.fillText('⭐ พี่หมีสอยดาว BARNHEM', A4_W / 2, pad + 185);
+
+  ctx.fillStyle = '#FFF5F2';
+  ctx.font = '700 32px sans-serif';
+  ctx.fillText(
+    `เปิดรอบสอยดาว: ${monthlyDateLabel} · เวลา 09:00 – 20:30 น.`,
+    A4_W / 2,
+    pad + 258
+  );
+
+  // QR frame
+  const qrSize = 860;
+  const qrImg = await loadQrImage(starGameUrl, qrSize, '#4A2E20');
+  const qrX = (A4_W - qrSize) / 2;
+  const qrY = pad + bannerH + 100;
+  const qrPad = 42;
+
+  ctx.fillStyle = '#FFFBF4';
+  drawRoundedRect(
+    ctx,
+    qrX - qrPad,
+    qrY - qrPad,
+    qrSize + qrPad * 2,
+    qrSize + qrPad * 2,
+    38
+  );
+  ctx.fill();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = '#EAB865';
+  drawRoundedRect(
+    ctx,
+    qrX - qrPad,
+    qrY - qrPad,
+    qrSize + qrPad * 2,
+    qrSize + qrPad * 2,
+    38
+  );
+  ctx.stroke();
+
+  ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
+
+  // Center Bear Paw emblem
+  const cx = A4_W / 2;
+  const cy = qrY + qrSize / 2;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 52, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#D65A69';
+  ctx.stroke();
+  drawMiniBearPaw(ctx, cx, cy, 2.0, '#D65A69');
+
+  // Rules & Steps below QR
+  const infoY = qrY + qrSize + qrPad + 95;
+  ctx.fillStyle = '#4A2E20';
+  ctx.font = '700 40px sans-serif';
+  ctx.fillText('สแกน QR แล้วกรอกรหัส PIN 4 หลักของหนูเพื่อสอยดาว!', A4_W / 2, infoY);
+
+  const boxY = infoY + 54;
+  const boxW = cardW - 160;
+  const boxX = (A4_W - boxW) / 2;
+  ctx.fillStyle = '#F4FBF8';
+  drawRoundedRect(ctx, boxX, boxY, boxW, 290, 28);
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#B6E4D4';
+  drawRoundedRect(ctx, boxX, boxY, boxW, 290, 28);
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#287863';
+  ctx.font = '700 32px sans-serif';
+  ctx.fillText('กติการับสิทธิ์สอยดาวจากพี่หมี:', boxX + 46, boxY + 66);
+
+  ctx.fillStyle = '#4A2E20';
+  ctx.font = '600 26px sans-serif';
+  ctx.fillText(
+    '• ไม่ถูกลงโทษตลอดสัปดาห์ (จ.–อา.) = รับ +1 สิทธิ์ เข้าคลังสิทธิ์สะสมอัตโนมัติ',
+    boxX + 46,
+    boxY + 130
+  );
+  ctx.fillText(
+    '• สัปดาห์ไหนถูกลงโทษงดบวกเพิ่ม แต่สิทธิ์เดิมที่สะสมไว้ยังอยู่ครบ ไม่ถูกยึดคืน',
+    boxX + 46,
+    boxY + 188
+  );
+  ctx.fillText(
+    '• สะสมได้กี่สิทธิ์ นำมาสอยดาวในวันเปิดรอบประจำเดือนได้ครบตามสิทธิ์ที่มีเลย!',
+    boxX + 46,
+    boxY + 246
+  );
+
+  // URL pill bar at bottom
+  ctx.textAlign = 'center';
+  const urlBarY = pad + cardH - 135;
+  ctx.fillStyle = '#FFF3E8';
+  drawRoundedRect(ctx, boxX, urlBarY, boxW, 74, 20);
+  ctx.fill();
+  ctx.fillStyle = '#7C5C4C';
+  ctx.font = '700 28px monospace';
+  ctx.fillText(starGameUrl, A4_W / 2, urlBarY + 47);
+
+  ctx.fillStyle = '#8C6D5D';
+  ctx.font = '500 22px sans-serif';
+  ctx.fillText(
+    'ป้ายประชาสัมพันธ์ขนาด A4 (210 × 297 มม.) · BARNHEM Star-Picking Game',
+    A4_W / 2,
+    A4_H - 30
+  );
+
+  return canvas;
+}
+
+export async function exportStarGameQrA4Pdf(
+  starGameUrl = 'https://barnhembare-line.vercel.app/?game=star',
+  monthlyDateLabel = 'รอบสอยดาวประจำเดือน'
+): Promise<void> {
+  const canvas = await renderStarGameQrA4Canvas(starGameUrl, monthlyDateLabel);
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+  const imgData = canvas.toDataURL('image/jpeg', 0.95);
+  pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+  pdf.save('barnhem-monthly-star-game-poster-a4.pdf');
+}
+
+export async function exportStarGameQrA4Png(
+  starGameUrl = 'https://barnhembare-line.vercel.app/?game=star',
+  monthlyDateLabel = 'รอบสอยดาวประจำเดือน'
+): Promise<void> {
+  const canvas = await renderStarGameQrA4Canvas(starGameUrl, monthlyDateLabel);
+  const pngUrl = canvas.toDataURL('image/png');
+  const link = document.createElement('a');
+  link.href = pngUrl;
+  link.download = 'barnhem-monthly-star-game-poster-a4.png';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+

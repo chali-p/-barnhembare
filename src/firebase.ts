@@ -15,6 +15,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -29,6 +30,7 @@ import {
 } from 'firebase/storage';
 import { firebaseConfig } from './firebaseConfig';
 import {
+  BUILT_IN_KIDS,
   BUILT_IN_USERS,
   BarnhemUser,
   CORE_STAFF_MEMBERS,
@@ -43,6 +45,8 @@ import {
   GalleryComment,
   GalleryItem,
   HealthLogRecord,
+  HealthMonthlySummaryRecord,
+  MemberPinDirectoryEntry,
   MorningCheckinRecord,
   OtLogRecord,
   OtRedemptionRecord,
@@ -59,6 +63,13 @@ import {
   StaffAttendanceRecord,
   StaffLeaveRecord,
   StaffLeaveType,
+  StarGameBankRecord,
+  StarGameConfig,
+  StarGameCouponRecord,
+  StarGamePrize,
+  StarGameQuotaAdjustment,
+  StarGameRoundRecord,
+  StarGameRoundStar,
   SupplyRequestRecord,
   SystemConfig,
   SystemThemeAssets,
@@ -71,6 +82,18 @@ import {
   WeatherPinConfig,
   formatKidDisplayName,
 } from './types';
+import {
+  DEFAULT_STAR_GAME_CONFIG,
+  DEFAULT_STAR_GAME_PRIZES,
+  buildOrExpandRoundStars,
+  evaluateMonSunWeekPenaltyStatus,
+  getCompletedMonSunWeeksInCycle,
+  getCycleStartDateForEvent,
+  getDefaultMonthlyOpenDate,
+  getStarGameMonthlyWindowStatus,
+  resolveEffectiveMonthlyOpenDate,
+  shiftDateDays,
+} from './utils/starGameEngine';
 import {
   isAutoLateDeductionLeave,
   resolveLeaveStaffKey,
@@ -85,6 +108,12 @@ import {
   isFridaySummaryWindowReached,
   isSaturdayPreNoonCleanupWindow,
 } from './utils/routineEngine';
+import {
+  buildHealthMonthlySummaryItems,
+  formatLocalDateKey,
+  formatLocalMonthKey,
+  formatThaiMonthYear,
+} from './utils/healthSchedule';
 
 const app = initializeApp(firebaseConfig);
 export const db = firebaseConfig.firestoreDatabaseId
@@ -281,6 +310,98 @@ export async function syncBuiltInUsersToFirestore(): Promise<number> {
     }
   }
   return createdCount;
+}
+
+export async function fetchAllMemberPinsForCreator(): Promise<
+  MemberPinDirectoryEntry[]
+> {
+  const staffPinByKey = new Map<CoreStaffKey, string>();
+  try {
+    await Promise.all(
+      CORE_STAFF_MEMBERS.map(async (member) => {
+        const snap = await getDoc(doc(db, 'staff_pins', member.staffKey));
+        if (snap.exists()) {
+          const activePin = (snap.data() as { activePin?: string }).activePin;
+          if (
+            activePin &&
+            /^\d{4}$/.test(activePin) &&
+            activePin !== '1942' &&
+            !RETIRED_DEFAULT_STAFF_PINS.has(activePin)
+          ) {
+            staffPinByKey.set(member.staffKey, activePin);
+          }
+        }
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'staff_pins');
+  }
+
+  const entries: MemberPinDirectoryEntry[] = [];
+  const knownPins = new Set<string>();
+  const coreStaffKeys = new Set<string>();
+
+  for (const u of BUILT_IN_USERS) {
+    if (u.pin === '1942') continue;
+    const sk = u.staffKey || '';
+    let activePin = u.pin;
+    let isPinChanged = false;
+    if (sk) {
+      coreStaffKeys.add(sk);
+      const livePin = staffPinByKey.get(sk as CoreStaffKey);
+      if (livePin) {
+        activePin = livePin;
+        isPinChanged = livePin !== u.pin;
+      }
+    }
+    knownPins.add(activePin);
+    knownPins.add(u.pin);
+    entries.push({
+      pin: activePin,
+      defaultPin: u.pin,
+      nickname: u.nickname,
+      role: u.role,
+      position: u.position,
+      hasMobile: u.hasMobile,
+      staffKey: u.staffKey || '',
+      source: 'built_in',
+      isPinChanged,
+    });
+  }
+
+  try {
+    const usersSnap = await getDocs(
+      query(collection(db, 'users'), where('userId', '>=', '0000'), limit(150))
+    );
+    for (const d of usersSnap.docs) {
+      const data = d.data() as Partial<BarnhemUser>;
+      const pin = String(data.pin || data.userId || d.id).trim();
+      if (!/^\d{4}$/.test(pin) || pin === '1942') continue;
+      if (RETIRED_DEFAULT_STAFF_PINS.has(pin)) continue;
+      const sk = (data.staffKey || '') as CoreStaffKey | '';
+      if (sk && coreStaffKeys.has(sk)) continue;
+      if (knownPins.has(pin)) continue;
+
+      knownPins.add(pin);
+      const role: UserRole = data.role === 'staff' ? 'staff' : 'kid';
+      entries.push({
+        pin,
+        nickname: String(data.nickname || `ผู้ใช้ ${pin}`).trim(),
+        role,
+        position:
+          data.position ||
+          (role === 'staff' ? 'พี่เลี้ยง (ลงทะเบียนใหม่)' : 'น้อง (ลงทะเบียนใหม่)'),
+        hasMobile: Boolean(data.hasMobile),
+        staffKey: sk,
+        source: 'registered',
+        isPinChanged: false,
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+
+  return entries;
 }
 
 export async function isPinAlreadyInUse(pin: string): Promise<boolean> {
@@ -1451,6 +1572,7 @@ export async function submitHealthLog(params: {
   photoDataUrl: string;
   note: string;
   monthKey: string;
+  checkupDate?: string;
 }): Promise<void> {
   const path = 'health_logs';
   const cleanConditions =
@@ -1458,6 +1580,10 @@ export async function submitHealthLog(params: {
       ? params.conditions.slice(0, 10)
       : ['😊 แข็งแรงดี ปกติ'];
   const joinedCondition = cleanConditions.join(', ').slice(0, 300);
+  const rawCheckupDate = (params.checkupDate || '').trim();
+  const cleanCheckupDate = /^\d{4}-\d{2}-\d{2}$/.test(rawCheckupDate)
+    ? rawCheckupDate
+    : formatLocalDateKey(new Date());
 
   try {
     await addDoc(collection(db, path), {
@@ -1473,6 +1599,7 @@ export async function submitHealthLog(params: {
       photoDataUrl: params.photoDataUrl.slice(0, 450000),
       note: params.note.trim().slice(0, 500),
       monthKey: params.monthKey.slice(0, 7),
+      checkupDate: cleanCheckupDate,
       createdAt: serverTimestamp(),
     });
   } catch (error) {
@@ -1508,6 +1635,43 @@ export async function fetchUserHealthLogs(
 }
 
 // --- Staff Attendance ---
+function getLocalDateKeyForAttendance(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getRecordCreatedMs(val: unknown): number {
+  if (!val) return 0;
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === 'object') {
+    const obj = val as { seconds?: number; toMillis?: () => number };
+    if (typeof obj.toMillis === 'function') return obj.toMillis();
+    if (typeof obj.seconds === 'number') return obj.seconds * 1000;
+  }
+  return 0;
+}
+
+const SINGLE_DAILY_ATTENDANCE_LABELS: Partial<
+  Record<StaffAttendanceRecord['actionType'], string>
+> = {
+  clock_in: 'เข้างาน',
+  clock_out: 'ออกงาน',
+  night_watch: 'ไนท์วอช',
+  emergency_leave: 'ลาด่วน',
+};
+
+const EIGHT_HOURS_MS = 8 * 3600 * 1000;
+
+function formatHHmmAttendance(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(
+    d.getMinutes()
+  ).padStart(2, '0')}`;
+}
+
 export async function submitStaffAttendance(params: {
   user: BarnhemUser;
   staffKey?: CoreStaffKey | '';
@@ -1516,20 +1680,138 @@ export async function submitStaffAttendance(params: {
   photoDataUrl: string;
   deviceMode: DeviceMode;
   note: string;
+  allowDuplicateForTest?: boolean;
 }): Promise<void> {
   const path = 'staff_attendance';
+  const effectiveStaffKey = params.staffKey || params.user.staffKey || '';
+  const payload = {
+    userId: params.user.userId,
+    nickname: params.user.nickname.slice(0, 60),
+    staffKey: effectiveStaffKey,
+    actionType: params.actionType,
+    shiftLabel: (params.shiftLabel || '').slice(0, 160),
+    photoDataUrl: params.photoDataUrl.slice(0, 450000),
+    deviceMode: params.deviceMode,
+    note: params.note.trim().slice(0, 300),
+    createdAt: serverTimestamp(),
+  };
+
+  const singleActionLabel = SINGLE_DAILY_ATTENDANCE_LABELS[params.actionType];
+  if (singleActionLabel && !params.allowDuplicateForTest) {
+    const nowMs = Date.now();
+    const todayKey = getLocalDateKeyForAttendance(nowMs);
+    const identityKey = (
+      effectiveStaffKey ||
+      params.user.userId ||
+      'staff'
+    )
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '');
+    const deterministicId = `att_${identityKey}_${todayKey}_${params.actionType}`;
+    const duplicateMsg = `คุณได้ลงเวลา "${singleActionLabel}" วันนี้แล้ว (กดได้เพียง 1 ครั้งต่อวัน)`;
+
+    try {
+      const existingLock = await getDoc(doc(db, path, deterministicId));
+      if (existingLock.exists()) {
+        throw new Error(duplicateMsg);
+      }
+
+      // Also guard against legacy addDoc records already saved earlier today
+      const userSnap = await getDocs(
+        query(
+          collection(db, path),
+          where('userId', '==', params.user.userId),
+          limit(100)
+        )
+      );
+      const alreadySubmittedToday = userSnap.docs.some((d) => {
+        const data = d.data() as Partial<StaffAttendanceRecord>;
+        if (data.actionType !== params.actionType) return false;
+        const ms = getRecordCreatedMs(data.createdAt);
+        if (!ms) return false;
+        return getLocalDateKeyForAttendance(ms) === todayKey;
+      });
+      if (alreadySubmittedToday) {
+        throw new Error(duplicateMsg);
+      }
+
+      // Enforce 8-hour shift lock on clock_out based on today's earliest clock_in
+      if (params.actionType === 'clock_out') {
+        const clockInTimesToday: number[] = [];
+        for (const d of userSnap.docs) {
+          const data = d.data() as Partial<StaffAttendanceRecord>;
+          if (data.actionType !== 'clock_in') continue;
+          const ms = getRecordCreatedMs(data.createdAt);
+          if (ms && getLocalDateKeyForAttendance(ms) === todayKey) {
+            clockInTimesToday.push(ms);
+          }
+        }
+        if (clockInTimesToday.length === 0) {
+          const clockInLockSnap = await getDoc(
+            doc(db, path, `att_${identityKey}_${todayKey}_clock_in`)
+          );
+          if (clockInLockSnap.exists()) {
+            const ms = getRecordCreatedMs(
+              (clockInLockSnap.data() as Partial<StaffAttendanceRecord>).createdAt
+            );
+            if (ms && getLocalDateKeyForAttendance(ms) === todayKey) {
+              clockInTimesToday.push(ms);
+            }
+          }
+        }
+        if (clockInTimesToday.length === 0) {
+          const err = new Error(
+            'กรุณากดลงเวลา "เข้างาน" ก่อนจึงจะสามารถกดออกงานได้'
+          );
+          err.name = 'AttendanceRuleError';
+          throw err;
+        }
+        const earliestClockInMs = Math.min(...clockInTimesToday);
+        const unlockMs = earliestClockInMs + EIGHT_HOURS_MS;
+        if (nowMs < unlockMs) {
+          const err = new Error(
+            `ยังไม่ครบกำหนด 8 ชั่วโมงหลังเข้างาน (เข้างาน ${formatHHmmAttendance(
+              earliestClockInMs
+            )} น. กดออกงานได้ตั้งแต่ ${formatHHmmAttendance(unlockMs)} น. เป็นต้นไป)`
+          );
+          err.name = 'AttendanceRuleError';
+          throw err;
+        }
+      }
+
+      await setDoc(doc(db, path, deterministicId), payload);
+      return;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message === duplicateMsg || error.name === 'AttendanceRuleError')
+      ) {
+        throw error;
+      }
+      // If a concurrent tap created the deterministic doc a split second earlier,
+      // firestore.rules (allow update: if false) rejects the second write with permission-denied.
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      if (code.includes('permission-denied')) {
+        try {
+          const checkAfterRace = await getDoc(doc(db, path, deterministicId));
+          if (checkAfterRace.exists()) {
+            throw new Error(duplicateMsg);
+          }
+        } catch (innerErr) {
+          if (innerErr instanceof Error && innerErr.message === duplicateMsg) {
+            throw innerErr;
+          }
+        }
+      }
+      handleFirestoreError(error, OperationType.CREATE, `${path}/${deterministicId}`);
+    }
+  }
+
   try {
-    await addDoc(collection(db, path), {
-      userId: params.user.userId,
-      nickname: params.user.nickname.slice(0, 60),
-      staffKey: params.staffKey || params.user.staffKey || '',
-      actionType: params.actionType,
-      shiftLabel: (params.shiftLabel || '').slice(0, 160),
-      photoDataUrl: params.photoDataUrl.slice(0, 450000),
-      deviceMode: params.deviceMode,
-      note: params.note.trim().slice(0, 300),
-      createdAt: serverTimestamp(),
-    });
+    await addDoc(collection(db, path), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -2239,6 +2521,36 @@ export function subscribeStaffAttendanceHistory(
   );
 }
 
+export function subscribeUserStaffAttendance(
+  userId: string,
+  maxRows: number,
+  onData: (items: StaffAttendanceRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'staff_attendance';
+  const q = query(
+    collection(db, colName),
+    where('userId', '==', userId),
+    limit(Math.max(maxRows, 250))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<StaffAttendanceRecord, 'id'>) })
+      );
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt) - getCreatedAtSortScore(a.createdAt)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
 export function subscribeAllStaffLeaves(
   maxRows: number,
   onData: (items: StaffLeaveRecord[]) => void,
@@ -2479,6 +2791,20 @@ export async function deleteHealthLog(id: string): Promise<void> {
 
 export async function clearAllHealthLogs(): Promise<number> {
   return deleteAllDocsInCollection('health_logs');
+}
+
+export async function updateStaffAttendanceShift(
+  id: string,
+  shiftLabel: string
+): Promise<void> {
+  const path = `staff_attendance/${id}`;
+  try {
+    await updateDoc(doc(db, 'staff_attendance', id), {
+      shiftLabel: shiftLabel.trim().slice(0, 160),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function deleteStaffAttendance(id: string): Promise<void> {
@@ -3261,7 +3587,28 @@ export const DEFAULT_GALLERY_CATEGORIES: Array<{
 }> = [
   { id: 'cat_foundation', name: 'กิจกรรมในมูลนิธิ', order: 1 },
   { id: 'cat_school', name: 'กิจกรรมที่โรงเรียน', order: 2 },
+  { id: 'cat_offsite', name: 'กิจกรรมนอกสถานที่', order: 3 },
 ];
+
+const GALLERY_OFFSITE_SEED_KEY = 'barnh_gallery_offsite_seeded_v1';
+
+function markOffsiteCategorySeeded(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(GALLERY_OFFSITE_SEED_KEY, '1');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isOffsiteCategorySeeded(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(GALLERY_OFFSITE_SEED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export async function ensureDefaultGalleryCategories(): Promise<void> {
   const path = 'gallery_categories';
@@ -3284,6 +3631,30 @@ export async function ensureDefaultGalleryCategories(): Promise<void> {
         })
       )
     );
+    markOffsiteCategorySeeded();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function ensureOffsiteGalleryCategoryOnce(): Promise<void> {
+  if (isOffsiteCategorySeeded()) return;
+  const offsiteCat = DEFAULT_GALLERY_CATEGORIES.find(
+    (c) => c.id === 'cat_offsite'
+  );
+  if (!offsiteCat) return;
+  const path = `gallery_categories/${offsiteCat.id}`;
+  try {
+    const existing = await getDoc(doc(db, 'gallery_categories', offsiteCat.id));
+    if (!existing.exists()) {
+      await setDoc(doc(db, 'gallery_categories', offsiteCat.id), {
+        id: offsiteCat.id,
+        name: offsiteCat.name,
+        order: offsiteCat.order,
+        createdAt: serverTimestamp(),
+      });
+    }
+    markOffsiteCategorySeeded();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -3300,6 +3671,7 @@ export function subscribeGalleryCategories(
     limit(50)
   );
   let seededChecked = false;
+  let offsiteChecked = false;
   return onSnapshot(
     q,
     (snap) => {
@@ -3318,6 +3690,22 @@ export function subscribeGalleryCategories(
           id: data.id || d.id,
         };
       });
+
+      if (!offsiteChecked) {
+        offsiteChecked = true;
+        const hasOffsite = list.some(
+          (c) =>
+            c.id === 'cat_offsite' || c.name.trim() === 'กิจกรรมนอกสถานที่'
+        );
+        if (hasOffsite) {
+          markOffsiteCategorySeeded();
+        } else if (!isOffsiteCategorySeeded()) {
+          void ensureOffsiteGalleryCategoryOnce().catch((err) => {
+            console.error('Failed to add default offsite gallery category:', err);
+          });
+        }
+      }
+
       list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       onData(list);
     },
@@ -3389,6 +3777,9 @@ export async function updateGalleryCategory(params: {
 export async function deleteGalleryCategory(categoryId: string): Promise<void> {
   const path = `gallery_categories/${categoryId}`;
   try {
+    if (categoryId === 'cat_offsite') {
+      markOffsiteCategorySeeded();
+    }
     await deleteDoc(doc(db, 'gallery_categories', categoryId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -3662,3 +4053,1030 @@ export async function deleteTrashDutyVerification(logId: string): Promise<void> 
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// --- Health Monthly Summary (Archived on the 2nd of every month for Managers) ---
+function buildHealthSummaryItemsFingerprint(
+  items: HealthMonthlySummaryRecord['items']
+): string {
+  return items
+    .map(
+      (i) =>
+        `${i.userId}:${i.submitted ? 1 : 0}:${i.checkupDate}:${i.weightKg}:${i.heightCm}`
+    )
+    .join('|');
+}
+
+export async function saveHealthMonthlySummary(params: {
+  monthKey: string;
+  generatedBy: string;
+  logs: HealthLogRecord[];
+}): Promise<void> {
+  const cleanMonthKey = params.monthKey.trim().slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(cleanMonthKey)) {
+    throw new Error('รูปแบบเดือนไม่ถูกต้อง (YYYY-MM)');
+  }
+  const path = `health_monthly_summaries/${cleanMonthKey}`;
+  try {
+    const built = buildHealthMonthlySummaryItems(params.logs, cleanMonthKey);
+    const docRef = doc(db, 'health_monthly_summaries', cleanMonthKey);
+    const existingSnap = await getDoc(docRef);
+    const updatePayload = {
+      monthLabel: formatThaiMonthYear(cleanMonthKey).slice(0, 80),
+      summaryDateKey: `${cleanMonthKey}-02`,
+      generatedAtMs: Date.now(),
+      generatedBy: params.generatedBy.trim().slice(0, 80) || 'ผู้จัดการ',
+      totalKids: built.totalKids,
+      submittedCount: built.submittedCount,
+      missingCount: built.missingCount,
+      items: built.items,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, updatePayload);
+    } else {
+      await setDoc(docRef, {
+        monthKey: cleanMonthKey,
+        ...updatePayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeHealthMonthlySummaries(
+  maxRows: number,
+  onData: (items: HealthMonthlySummaryRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'health_monthly_summaries';
+  const q = query(
+    collection(db, colName),
+    where('monthKey', '>=', '2000-01'),
+    where('monthKey', '<=', '2099-12'),
+    limit(Math.max(maxRows, 30))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) =>
+          ({
+            id: d.id,
+            ...(d.data() as Omit<HealthMonthlySummaryRecord, 'id'>),
+          })
+      );
+      items.sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+/**
+ * Automatically archives the monthly health summary on/after the 2nd of every month
+ * (`ทุกวันที่ 2 ประจำเดือน`), and catches any past month that already has logs without a summary.
+ */
+export async function runHealthMonthlySummaryLifecycleCheck(params: {
+  now: Date;
+  healthLogs: HealthLogRecord[];
+  summaries: HealthMonthlySummaryRecord[];
+}): Promise<{ summarySavedMonthKey?: string }> {
+  const { now, healthLogs, summaries } = params;
+  const currentMonthKey = formatLocalMonthKey(now);
+  const summaryMap = new Map(summaries.map((s) => [s.monthKey, s]));
+  let summarySavedMonthKey: string | undefined;
+
+  // 1. Archive any past month (mk < currentMonthKey) that has health logs and no summary yet
+  const pastMonthKeys = Array.from(
+    new Set(
+      healthLogs
+        .map((l) => l.monthKey)
+        .filter((mk) => /^\d{4}-\d{2}$/.test(mk) && mk < currentMonthKey)
+    )
+  ).sort();
+
+  for (const mk of pastMonthKeys) {
+    const built = buildHealthMonthlySummaryItems(healthLogs, mk);
+    const existing = summaryMap.get(mk);
+    const nextFp = buildHealthSummaryItemsFingerprint(built.items);
+    const prevFp = existing
+      ? buildHealthSummaryItemsFingerprint(existing.items)
+      : '';
+    if (!existing || nextFp !== prevFp) {
+      await saveHealthMonthlySummary({
+        monthKey: mk,
+        generatedBy: 'ระบบสรุปอัตโนมัติ (ทุกวันที่ 2 ประจำเดือน)',
+        logs: healthLogs,
+      });
+      summarySavedMonthKey = mk;
+    }
+  }
+
+  // 2. On or after the 2nd of the current month, archive/sync current month's summary for managers
+  if (now.getDate() >= 2) {
+    const built = buildHealthMonthlySummaryItems(healthLogs, currentMonthKey);
+    const existing = summaryMap.get(currentMonthKey);
+    const nextFp = buildHealthSummaryItemsFingerprint(built.items);
+    const prevFp = existing
+      ? buildHealthSummaryItemsFingerprint(existing.items)
+      : '';
+    if (!existing || nextFp !== prevFp) {
+      await saveHealthMonthlySummary({
+        monthKey: currentMonthKey,
+        generatedBy: 'ระบบสรุปอัตโนมัติ (ทุกวันที่ 2 ประจำเดือน)',
+        logs: healthLogs,
+      });
+      summarySavedMonthKey = currentMonthKey;
+    }
+  }
+
+  return { summarySavedMonthKey };
+}
+
+// =========================================================================
+// Christmas Star-Picking Mini-Game (พี่หมีสอยดาวคริสต์มาส BARNHEM)
+// Locked strictly to Creator (ผู้สร้าง) PIN in Firebase
+// =========================================================================
+
+const NON_CREATOR_STAFF_OR_MANAGER_PINS = new Set([
+  '9015',
+  '4382',
+  '9794',
+  '2525',
+  '3693',
+  '1629',
+]);
+
+export async function ensureStarGameConfigBootstrapped(): Promise<StarGameConfig> {
+  const path = 'star_game_config/settings';
+  const refDoc = doc(db, 'star_game_config', 'settings');
+  try {
+    const snap = await getDoc(refDoc);
+    if (snap.exists()) {
+      const data = snap.data() as StarGameConfig;
+      return {
+        ...DEFAULT_STAR_GAME_CONFIG,
+        ...data,
+        monthlyOpenDate:
+          data.monthlyOpenDate && /^\d{4}-\d{2}-\d{2}$/.test(data.monthlyOpenDate)
+            ? data.monthlyOpenDate
+            : getDefaultMonthlyOpenDate(),
+        prizes:
+          Array.isArray(data.prizes) && data.prizes.length > 0
+            ? data.prizes
+            : DEFAULT_STAR_GAME_PRIZES,
+      };
+    }
+    const defaultDate = getDefaultMonthlyOpenDate();
+    const payload = {
+      creatorPin: '1942',
+      creatorName: 'ผู้สร้าง (Creator)',
+      monthlyOpenDate: defaultDate,
+      sundayStart: '09:00',
+      sundayEnd: '20:30',
+      forceOpenForTest: false,
+      prizes: DEFAULT_STAR_GAME_PRIZES,
+      updatedByPin: '1942',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(refDoc, payload);
+    return { ...DEFAULT_STAR_GAME_CONFIG, monthlyOpenDate: defaultDate };
+  } catch (error) {
+    console.warn(`Unable to bootstrap ${path}:`, error);
+    return DEFAULT_STAR_GAME_CONFIG;
+  }
+}
+
+export function subscribeStarGameConfig(
+  onData: (config: StarGameConfig) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const refDoc = doc(db, 'star_game_config', 'settings');
+  return onSnapshot(
+    refDoc,
+    (snap) => {
+      if (!snap.exists()) {
+        void ensureStarGameConfigBootstrapped();
+        onData(DEFAULT_STAR_GAME_CONFIG);
+        return;
+      }
+      const data = snap.data() as StarGameConfig;
+      onData({
+        ...DEFAULT_STAR_GAME_CONFIG,
+        ...data,
+        monthlyOpenDate:
+          data.monthlyOpenDate && /^\d{4}-\d{2}-\d{2}$/.test(data.monthlyOpenDate)
+            ? data.monthlyOpenDate
+            : getDefaultMonthlyOpenDate(),
+        prizes:
+          Array.isArray(data.prizes) && data.prizes.length > 0
+            ? data.prizes
+            : DEFAULT_STAR_GAME_PRIZES,
+      });
+    },
+    (error) => {
+      onError?.(
+        formatFirestoreError(error, OperationType.GET, 'star_game_config/settings')
+      );
+    }
+  );
+}
+
+/**
+ * Strictly checks against Firebase database (`star_game_config/settings`)
+ * that the entered 4-digit PIN belongs to the Creator (ผู้สร้าง) ONLY.
+ * Nannies, drivers, managers, and kids are explicitly rejected.
+ */
+export async function verifyCreatorPinInFirebase(rawPin: string): Promise<{
+  ok: boolean;
+  creatorName?: string;
+  error?: string;
+}> {
+  const cleanPin = rawPin.trim();
+  if (!/^\d{4}$/.test(cleanPin)) {
+    return { ok: false, error: 'กรุณากรอกรหัส PIN 4 หลักของผู้สร้าง' };
+  }
+  if (NON_CREATOR_STAFF_OR_MANAGER_PINS.has(cleanPin)) {
+    return {
+      ok: false,
+      error:
+        'รหัสของพี่เลี้ยงหรือผู้จัดการไม่มีสิทธิ์เข้าถึง · เฉพาะ "ผู้สร้าง (Creator)" เท่านั้น',
+    };
+  }
+
+  const refDoc = doc(db, 'star_game_config', 'settings');
+  let snap;
+  try {
+    snap = await getDoc(refDoc);
+  } catch {
+    snap = await getDocFromServer(refDoc);
+  }
+
+  if (!snap.exists()) {
+    await ensureStarGameConfigBootstrapped();
+    snap = await getDoc(refDoc);
+  }
+
+  if (!snap.exists()) {
+    return {
+      ok: false,
+      error: 'ไม่พบข้อมูลสิทธิ์ผู้สร้างในฐานข้อมูล Firebase',
+    };
+  }
+
+  const data = snap.data() as Partial<StarGameConfig>;
+  if (!data.creatorPin || cleanPin !== data.creatorPin) {
+    return {
+      ok: false,
+      error:
+        'รหัส PIN ไม่ตรงกับรหัสของ "ผู้สร้าง (Creator)" ในระบบ (พี่เลี้ยง/ผู้ดูแลคนอื่นไม่สามารถใช้งานส่วนนี้ได้)',
+    };
+  }
+
+  return {
+    ok: true,
+    creatorName: data.creatorName || 'ผู้สร้าง (Creator)',
+  };
+}
+
+export async function saveStarGameSettings(params: {
+  creatorPin: string;
+  prizes: StarGamePrize[];
+  monthlyOpenDate: string;
+  sundayStart: string;
+  sundayEnd: string;
+  forceOpenForTest: boolean;
+}): Promise<void> {
+  const check = await verifyCreatorPinInFirebase(params.creatorPin);
+  if (!check.ok) {
+    throw new Error(check.error || 'เฉพาะผู้สร้าง (Creator) เท่านั้น');
+  }
+  const path = 'star_game_config/settings';
+  const refDoc = doc(db, 'star_game_config', 'settings');
+  try {
+    const existing = await getDoc(refDoc);
+    const cleanedPrizes = params.prizes
+      .filter((p) => p.title.trim().length > 0)
+      .slice(0, 40)
+      .map((p) => ({
+        id: p.id.trim() || `prize_${Date.now()}`,
+        title: p.title.trim().slice(0, 100),
+        emoji: (p.emoji || '🎁').trim().slice(0, 8),
+        weight: Math.max(1, Math.min(100, Number(p.weight) || 10)),
+        enabled: Boolean(p.enabled),
+      }));
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(params.monthlyOpenDate)
+      ? params.monthlyOpenDate
+      : getDefaultMonthlyOpenDate();
+    const payload = {
+      creatorPin: params.creatorPin,
+      creatorName: check.creatorName || 'ผู้สร้าง (Creator)',
+      monthlyOpenDate: validDate,
+      sundayStart: /^\d{2}:\d{2}$/.test(params.sundayStart)
+        ? params.sundayStart
+        : '09:00',
+      sundayEnd: /^\d{2}:\d{2}$/.test(params.sundayEnd)
+        ? params.sundayEnd
+        : '20:30',
+      forceOpenForTest: Boolean(params.forceOpenForTest),
+      prizes:
+        cleanedPrizes.length > 0 ? cleanedPrizes : DEFAULT_STAR_GAME_PRIZES,
+      updatedByPin: params.creatorPin,
+      updatedAt: serverTimestamp(),
+      ...(existing.exists() ? {} : { createdAt: serverTimestamp() }),
+    };
+    await setDoc(refDoc, payload, { merge: existing.exists() });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeStarGameBanks(
+  onData: (items: StarGameBankRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'star_game_banks';
+  const q = query(
+    collection(db, colName),
+    where('userId', '>=', '0000'),
+    where('userId', '<=', '9999'),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => d.data() as StarGameBankRecord);
+      onData(items);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+/**
+ * Syncs kids' monthly draw banks ("คลังสิทธิ์สะสม"):
+ * 1. If the monthly event has ended (after `monthlyOpenDate` 20:30), resets leftover
+ *    draws to 0 and advances `cycleStartDate` to the day after the event for next month.
+ * 2. Evaluates any completed Mon–Sun weeks in the current cycle: if a child has NO
+ *    penalty record during that week, atomically awards +1 draw into their bank.
+ *    Penalties in later weeks never revoke previously earned draws.
+ */
+export async function syncStarGameMonthlyBanks(params: {
+  now: Date;
+  config: StarGameConfig;
+  banks: StarGameBankRecord[];
+  routineLogs: RoutineLogRecord[];
+  routineSummaries: RoutineWeeklySummaryRecord[];
+}): Promise<void> {
+  const { now, config, banks, routineLogs, routineSummaries } = params;
+  const activeEventDate = resolveEffectiveMonthlyOpenDate(now, config);
+  const windowStatus = getStarGameMonthlyWindowStatus(now, config);
+  const bankByPin = new Map(banks.map((b) => [b.userId, b]));
+
+  const [ey, em, ed] = activeEventDate.split('-').map(Number);
+  const dayAfterEventKey = formatLocalDateKey(
+    shiftDateDays(new Date(ey || now.getFullYear(), (em || 1) - 1, ed || 1), 1)
+  );
+
+  for (const kid of BUILT_IN_KIDS) {
+    const existing = bankByPin.get(kid.pin);
+    const defaultCycleStart = getCycleStartDateForEvent(activeEventDate, now);
+
+    // 1. End-of-event automatic bank reset to 0 for next month
+    if (
+      windowStatus.isEventFinished &&
+      existing &&
+      existing.resetForEventDate !== activeEventDate &&
+      existing.cycleStartDate <= activeEventDate
+    ) {
+      const bankRef = doc(db, 'star_game_banks', kid.pin);
+      try {
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(bankRef);
+          if (!snap.exists()) return;
+          const cur = snap.data() as StarGameBankRecord;
+          if (cur.resetForEventDate === activeEventDate) return;
+          tx.update(bankRef, {
+            cycleStartDate: dayAfterEventKey,
+            resetForEventDate: activeEventDate,
+            earnedWeeklyDraws: 0,
+            manualBonusDraws: 0,
+            usedDraws: 0,
+            creditedWeekKeys: [],
+            evaluatedPenaltyWeekKeys: [],
+            updatedByCreatorPin: '',
+            updatedAt: serverTimestamp(),
+          });
+        });
+      } catch (error) {
+        console.warn(`Unable to reset star bank for ${kid.pin}:`, error);
+      }
+      continue;
+    }
+
+    if (windowStatus.isEventFinished) {
+      continue;
+    }
+
+    // 2. Evaluate completed Mon–Sun weeks in current cycle
+    const cycleStartDate = existing?.cycleStartDate || defaultCycleStart;
+    const completedWeekSundays = getCompletedMonSunWeeksInCycle({
+      cycleStartDate,
+      activeEventDate,
+      now,
+    });
+
+    const alreadyCredited = new Set(existing?.creditedWeekKeys || []);
+    const alreadyPenalized = new Set(existing?.evaluatedPenaltyWeekKeys || []);
+    const pendingWeeks = completedWeekSundays.filter(
+      (wk) => !alreadyCredited.has(wk) && !alreadyPenalized.has(wk)
+    );
+
+    if (existing && pendingWeeks.length === 0) {
+      continue;
+    }
+
+    const bankRef = doc(db, 'star_game_banks', kid.pin);
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(bankRef);
+        const cur: StarGameBankRecord | null = snap.exists()
+          ? (snap.data() as StarGameBankRecord)
+          : null;
+        const curCycleStart = cur?.cycleStartDate || defaultCycleStart;
+        const curCredited = [...(cur?.creditedWeekKeys || [])];
+        const curPenalized = [...(cur?.evaluatedPenaltyWeekKeys || [])];
+        const creditedSet = new Set(curCredited);
+        const penalizedSet = new Set(curPenalized);
+
+        const weeksToCheck = getCompletedMonSunWeeksInCycle({
+          cycleStartDate: curCycleStart,
+          activeEventDate,
+          now,
+        });
+
+        let addedDraws = 0;
+        for (const wk of weeksToCheck) {
+          if (creditedSet.has(wk) || penalizedSet.has(wk)) continue;
+          const ev = evaluateMonSunWeekPenaltyStatus({
+            weekSundayKey: wk,
+            userId: kid.pin,
+            routineLogs,
+            routineSummaries,
+          });
+          if (ev.hasPenalty) {
+            curPenalized.push(wk);
+            penalizedSet.add(wk);
+          } else {
+            curCredited.push(wk);
+            creditedSet.add(wk);
+            addedDraws += 1;
+          }
+        }
+
+        if (!cur) {
+          tx.set(bankRef, {
+            userId: kid.pin,
+            nickname: kid.nickname,
+            cycleStartDate: curCycleStart,
+            resetForEventDate: '',
+            earnedWeeklyDraws: Math.min(20, curCredited.length),
+            manualBonusDraws: 0,
+            usedDraws: 0,
+            creditedWeekKeys: curCredited.slice(0, 20),
+            evaluatedPenaltyWeekKeys: curPenalized.slice(0, 20),
+            updatedByCreatorPin: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
+
+        if (
+          addedDraws === 0 &&
+          curPenalized.length === (cur.evaluatedPenaltyWeekKeys || []).length
+        ) {
+          return;
+        }
+
+        tx.update(bankRef, {
+          earnedWeeklyDraws: Math.min(20, curCredited.length),
+          creditedWeekKeys: curCredited.slice(0, 20),
+          evaluatedPenaltyWeekKeys: curPenalized.slice(0, 20),
+          updatedAt: serverTimestamp(),
+        });
+      });
+    } catch (error) {
+      console.warn(`Unable to sync star bank for ${kid.pin}:`, error);
+    }
+  }
+}
+
+export async function saveStarGameBankManualAdjustment(params: {
+  creatorPin: string;
+  userId: string;
+  nickname: string;
+  nextManualBonusDraws: number;
+  cycleStartDate: string;
+}): Promise<void> {
+  const check = await verifyCreatorPinInFirebase(params.creatorPin);
+  if (!check.ok) {
+    throw new Error(check.error || 'เฉพาะผู้สร้าง (Creator) เท่านั้น');
+  }
+  const path = `star_game_banks/${params.userId}`;
+  const bankRef = doc(db, 'star_game_banks', params.userId);
+  const clamped = Math.max(
+    -10,
+    Math.min(20, Math.round(params.nextManualBonusDraws))
+  );
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(bankRef);
+      if (!snap.exists()) {
+        tx.set(bankRef, {
+          userId: params.userId,
+          nickname: params.nickname,
+          cycleStartDate: params.cycleStartDate,
+          resetForEventDate: '',
+          earnedWeeklyDraws: 0,
+          manualBonusDraws: clamped,
+          usedDraws: 0,
+          creditedWeekKeys: [],
+          evaluatedPenaltyWeekKeys: [],
+          updatedByCreatorPin: params.creatorPin,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+      tx.update(bankRef, {
+        manualBonusDraws: clamped,
+        updatedByCreatorPin: params.creatorPin,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function resetAllStarGameBanksByCreator(params: {
+  creatorPin: string;
+  eventDate: string;
+}): Promise<void> {
+  const check = await verifyCreatorPinInFirebase(params.creatorPin);
+  if (!check.ok) {
+    throw new Error(check.error || 'เฉพาะผู้สร้าง (Creator) เท่านั้น');
+  }
+  const [ey, em, ed] = params.eventDate.split('-').map(Number);
+  const nextCycleStart = formatLocalDateKey(
+    shiftDateDays(new Date(ey || 2026, (em || 1) - 1, ed || 1), 1)
+  );
+
+  for (const kid of BUILT_IN_KIDS) {
+    const bankRef = doc(db, 'star_game_banks', kid.pin);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(bankRef);
+      if (!snap.exists()) {
+        tx.set(bankRef, {
+          userId: kid.pin,
+          nickname: kid.nickname,
+          cycleStartDate: nextCycleStart,
+          resetForEventDate: params.eventDate,
+          earnedWeeklyDraws: 0,
+          manualBonusDraws: 0,
+          usedDraws: 0,
+          creditedWeekKeys: [],
+          evaluatedPenaltyWeekKeys: [],
+          updatedByCreatorPin: params.creatorPin,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+      tx.update(bankRef, {
+        cycleStartDate: nextCycleStart,
+        resetForEventDate: params.eventDate,
+        earnedWeeklyDraws: 0,
+        manualBonusDraws: 0,
+        usedDraws: 0,
+        creditedWeekKeys: [],
+        evaluatedPenaltyWeekKeys: [],
+        updatedByCreatorPin: params.creatorPin,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  }
+}
+
+export function subscribeStarGameAdjustments(
+  roundKey: string,
+  onData: (items: StarGameQuotaAdjustment[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'star_game_adjustments';
+  const q = query(
+    collection(db, colName),
+    where('roundKey', '==', roundKey),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) =>
+          ({
+            id: d.id,
+            ...(d.data() as Omit<StarGameQuotaAdjustment, 'id'>),
+          })
+      );
+      onData(items);
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export async function saveStarGameQuotaAdjustment(params: {
+  creatorPin: string;
+  roundKey: string;
+  userId: string;
+  nickname: string;
+  deltaDraws: number;
+  note?: string;
+}): Promise<void> {
+  const check = await verifyCreatorPinInFirebase(params.creatorPin);
+  if (!check.ok) {
+    throw new Error(check.error || 'เฉพาะผู้สร้าง (Creator) เท่านั้น');
+  }
+  const adjId = `${params.roundKey}_${params.userId}`;
+  const path = `star_game_adjustments/${adjId}`;
+  const refDoc = doc(db, 'star_game_adjustments', adjId);
+  const clampedDelta = Math.max(-10, Math.min(20, Math.round(params.deltaDraws)));
+  try {
+    const existing = await getDoc(refDoc);
+    const payload = {
+      id: adjId,
+      roundKey: params.roundKey,
+      userId: params.userId,
+      nickname: params.nickname,
+      deltaDraws: clampedDelta,
+      note: (params.note || '').trim().slice(0, 200),
+      updatedByCreatorPin: params.creatorPin,
+      updatedAt: serverTimestamp(),
+      ...(existing.exists() ? {} : { createdAt: serverTimestamp() }),
+    };
+    await setDoc(refDoc, payload, { merge: existing.exists() });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeStarGameRound(
+  roundKey: string,
+  onData: (round: StarGameRoundRecord | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const refDoc = doc(db, 'star_game_rounds', roundKey);
+  return onSnapshot(
+    refDoc,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(snap.data() as StarGameRoundRecord);
+    },
+    (error) => {
+      onError?.(
+        formatFirestoreError(error, OperationType.GET, `star_game_rounds/${roundKey}`)
+      );
+    }
+  );
+}
+
+/**
+ * Ensures `star_game_rounds/{roundKey}` has exact `totalQuotaStars` (N) stars
+ * using a Firestore transaction so concurrent kids or Creator quota boosts
+ * add new stars safely without touching already-claimed stars.
+ */
+export async function syncStarGameRoundQuota(params: {
+  roundKey: string;
+  totalQuotaStars: number;
+  prizes: StarGamePrize[];
+  updatedBy: string;
+}): Promise<void> {
+  const path = `star_game_rounds/${params.roundKey}`;
+  const refDoc = doc(db, 'star_game_rounds', params.roundKey);
+  const targetN = Math.max(0, Math.min(100, Math.floor(params.totalQuotaStars)));
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(refDoc);
+      if (!snap.exists()) {
+        const initialStars = buildOrExpandRoundStars({
+          totalNeededDraws: targetN,
+          existingStars: [],
+          prizes: params.prizes,
+        });
+        tx.set(refDoc, {
+          roundKey: params.roundKey,
+          totalQuotaStars: initialStars.length,
+          stars: initialStars,
+          usedDrawsByPin: {},
+          updatedBy: params.updatedBy,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+      const existing = snap.data() as StarGameRoundRecord;
+      const existingStars = Array.isArray(existing.stars) ? existing.stars : [];
+      if (
+        existingStars.length === targetN &&
+        existing.totalQuotaStars === targetN
+      ) {
+        return;
+      }
+      const nextStars = buildOrExpandRoundStars({
+        totalNeededDraws: targetN,
+        existingStars,
+        prizes: params.prizes,
+      });
+      tx.update(refDoc, {
+        totalQuotaStars: nextStars.length,
+        stars: nextStars,
+        updatedBy: params.updatedBy,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Atomically picks a specific star (or random available star) via Firestore Transaction:
+ * 1. Reads BOTH `star_game_rounds/{roundKey}` AND `star_game_banks/{userId}` first.
+ * 2. Verifies remaining banked draws > 0 and star is unclaimed.
+ * 3. Deducts 1 draw from the child's bank (`usedDraws += 1`), locks the star,
+ *    and mints the prize coupon into `star_game_coupons` in one atomic transaction.
+ */
+export async function pickStarWithTransaction(params: {
+  roundKey: string;
+  userId: string;
+  nickname: string;
+  targetStarNumber: number | 'random';
+  prizes: StarGamePrize[];
+  totalQuotaStars: number;
+  cycleStartDate: string;
+}): Promise<{
+  star: StarGameRoundStar;
+  coupon: StarGameCouponRecord;
+  remainingDraws: number;
+}> {
+  const roundPath = `star_game_rounds/${params.roundKey}`;
+  const roundRef = doc(db, 'star_game_rounds', params.roundKey);
+  const bankRef = doc(db, 'star_game_banks', params.userId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      // Read phase FIRST (Firestore transaction rule)
+      const [roundSnap, bankSnap] = await Promise.all([
+        tx.get(roundRef),
+        tx.get(bankRef),
+      ]);
+
+      const bankData: StarGameBankRecord = bankSnap.exists()
+        ? (bankSnap.data() as StarGameBankRecord)
+        : {
+            userId: params.userId,
+            nickname: params.nickname,
+            cycleStartDate: params.cycleStartDate,
+            resetForEventDate: '',
+            earnedWeeklyDraws: 0,
+            manualBonusDraws: 0,
+            usedDraws: 0,
+            creditedWeekKeys: [],
+            evaluatedPenaltyWeekKeys: [],
+            updatedByCreatorPin: '',
+          };
+
+      const totalBankLimit =
+        Number(bankData.earnedWeeklyDraws || 0) +
+        Number(bankData.manualBonusDraws || 0);
+      const currentUsed = Number(bankData.usedDraws || 0);
+      const remainingBefore = Math.max(0, totalBankLimit - currentUsed);
+
+      if (remainingBefore <= 0) {
+        throw new Error(
+          'สิทธิ์ในคลังสะสมของคุณถูกใช้ครบแล้ว (สะสมใหม่ในเดือนถัดไปนะคะ!)'
+        );
+      }
+
+      let currentStars: StarGameRoundStar[];
+      let usedMap: Record<string, number>;
+
+      if (!roundSnap.exists()) {
+        currentStars = buildOrExpandRoundStars({
+          totalNeededDraws: params.totalQuotaStars,
+          existingStars: [],
+          prizes: params.prizes,
+        });
+        usedMap = {};
+      } else {
+        const data = roundSnap.data() as StarGameRoundRecord;
+        currentStars = Array.isArray(data.stars) ? [...data.stars] : [];
+        if (currentStars.length < params.totalQuotaStars) {
+          currentStars = buildOrExpandRoundStars({
+            totalNeededDraws: params.totalQuotaStars,
+            existingStars: currentStars,
+            prizes: params.prizes,
+          });
+        }
+        usedMap = { ...(data.usedDrawsByPin || {}) };
+      }
+
+      const availableStars = currentStars.filter((s) => !s.claimedByPin);
+      if (availableStars.length === 0) {
+        throw new Error('ดาวบนต้นคริสต์มาสรอบนี้ถูกสอยครบทุกดวงแล้ว!');
+      }
+
+      let chosenIdx = -1;
+      if (params.targetStarNumber === 'random') {
+        const randStar =
+          availableStars[Math.floor(Math.random() * availableStars.length)];
+        chosenIdx = currentStars.findIndex(
+          (s) => s.starNumber === randStar.starNumber
+        );
+      } else {
+        chosenIdx = currentStars.findIndex(
+          (s) => s.starNumber === params.targetStarNumber
+        );
+        if (chosenIdx === -1) {
+          throw new Error(`ไม่พบดาวหมายเลข ${params.targetStarNumber} บนต้นไม้`);
+        }
+        if (currentStars[chosenIdx].claimedByPin) {
+          throw new Error(
+            `ดาวดวงที่ ${params.targetStarNumber} มีเพื่อนสอยไปแล้ว กรุณาเลือกดวงอื่น!`
+          );
+        }
+      }
+
+      const targetStar = currentStars[chosenIdx];
+      const nowMs = Date.now();
+      const couponId = `coupon_${params.roundKey.replace(/-/g, '')}_${
+        params.userId
+      }_s${targetStar.starNumber}_${nowMs.toString(36)}`;
+
+      const claimedStar: StarGameRoundStar = {
+        ...targetStar,
+        claimedByPin: params.userId,
+        claimedByName: params.nickname,
+        claimedAtMs: nowMs,
+        couponId,
+      };
+      currentStars[chosenIdx] = claimedStar;
+      usedMap[params.userId] = Number(usedMap[params.userId] || 0) + 1;
+
+      // Write phase
+      if (!roundSnap.exists()) {
+        tx.set(roundRef, {
+          roundKey: params.roundKey,
+          totalQuotaStars: currentStars.length,
+          stars: currentStars,
+          usedDrawsByPin: usedMap,
+          updatedBy: params.nickname,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(roundRef, {
+          totalQuotaStars: currentStars.length,
+          stars: currentStars,
+          usedDrawsByPin: usedMap,
+          updatedBy: params.nickname,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (!bankSnap.exists()) {
+        tx.set(bankRef, {
+          ...bankData,
+          usedDraws: currentUsed + 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(bankRef, {
+          usedDraws: currentUsed + 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const couponRef = doc(db, 'star_game_coupons', couponId);
+      const couponBase = {
+        id: couponId,
+        roundKey: params.roundKey,
+        starNumber: claimedStar.starNumber,
+        userId: params.userId,
+        nickname: params.nickname,
+        prizeId: claimedStar.prizeId,
+        prizeTitle: claimedStar.prizeTitle,
+        prizeEmoji: claimedStar.prizeEmoji,
+        status: 'available' as const,
+        wonAtMs: nowMs,
+        redeemedAtMs: 0,
+        redeemedByCreatorPin: '',
+      };
+      tx.set(couponRef, {
+        ...couponBase,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const couponRecord: StarGameCouponRecord = {
+        ...couponBase,
+        createdAt: new Date(nowMs),
+        updatedAt: new Date(nowMs),
+      };
+
+      return {
+        star: claimedStar,
+        coupon: couponRecord,
+        remainingDraws: Math.max(0, remainingBefore - 1),
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && !error.message.includes('Missing or insufficient')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, roundPath);
+    throw error;
+  }
+}
+
+export function subscribeAllStarGameCoupons(
+  maxRows: number,
+  onData: (items: StarGameCouponRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'star_game_coupons';
+  const q = query(
+    collection(db, colName),
+    where('roundKey', '>=', '2020-01-01'),
+    where('roundKey', '<=', '2099-12-31'),
+    limit(Math.max(maxRows, 150))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) =>
+          ({
+            id: d.id,
+            ...(d.data() as Omit<StarGameCouponRecord, 'id'>),
+          })
+      );
+      items.sort((a, b) => (b.wonAtMs || 0) - (a.wonAtMs || 0));
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
+export async function redeemStarCouponAsCreator(params: {
+  couponId: string;
+  creatorPin: string;
+}): Promise<void> {
+  const check = await verifyCreatorPinInFirebase(params.creatorPin);
+  if (!check.ok) {
+    throw new Error(
+      check.error ||
+        'เฉพาะผู้สร้าง (Creator) เท่านั้นที่สามารถกรอกรหัสยืนยันตัดคูปองได้'
+    );
+  }
+  const path = `star_game_coupons/${params.couponId}`;
+  const refDoc = doc(db, 'star_game_coupons', params.couponId);
+  try {
+    await updateDoc(refDoc, {
+      status: 'redeemed',
+      redeemedAtMs: Date.now(),
+      redeemedByCreatorPin: params.creatorPin,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+

@@ -1,4 +1,4 @@
-import { ArrowLeft, ClipboardList, Images, Search, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, ClipboardList, Images, Search, Star, Volume2, VolumeX } from 'lucide-react';
 import { DeviceMode } from '../types';
 import { BearAvatar } from './BearIcons';
 
@@ -8,6 +8,7 @@ interface DeviceModeBarProps {
   isLineDeepLink: boolean;
   isHome: boolean;
   isGallery?: boolean;
+  isStarGame?: boolean;
   musicState?: 'playing' | 'waiting' | 'muted';
   onToggleMusic?: () => void;
   onBackHome: () => void;
@@ -15,6 +16,7 @@ interface DeviceModeBarProps {
   onOpenQuickQa: () => void;
   onOpenGallery: () => void;
   onOpenHouseDuties: () => void;
+  onOpenStarGame: () => void;
 }
 
 export function DeviceModeBar({
@@ -23,6 +25,7 @@ export function DeviceModeBar({
   isLineDeepLink,
   isHome,
   isGallery = false,
+  isStarGame = false,
   musicState = 'muted',
   onToggleMusic,
   onBackHome,
@@ -30,6 +33,7 @@ export function DeviceModeBar({
   onOpenQuickQa,
   onOpenGallery,
   onOpenHouseDuties,
+  onOpenStarGame,
 }: DeviceModeBarProps) {
   // When opened via LINE Rich Menu (?page=...), hide top header bar for full-screen LINE experience,
   // showing only a compact corner Back button & tiny device mode toggle if needed.
@@ -47,10 +51,22 @@ export function DeviceModeBar({
           </button>
           <button
             type="button"
-            onClick={onOpenHouseDuties}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-[#EFF8FD] border border-[#B8D9EA] text-xs font-bold text-[#1E4766] shadow-xs hover:bg-[#E1F2FB] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={onOpenStarGame}
+            className={`inline-flex items-center gap-1 min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-bold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isStarGame
+                ? 'bg-[#FCE8EB] border-[#D65A69] text-[#C84B59]'
+                : 'bg-white/90 border-[#EDD8C7] text-[#4A2E20] hover:bg-[#FFF3E8]'
+            }`}
           >
-            <ClipboardList className="w-3.5 h-3.5 text-[#388575]" />
+            <Star className="w-3.5 h-3.5 fill-[#FFD65C] text-[#D98A36]" />
+            <span>สอยดาว</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenHouseDuties}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-white/90 border border-[#EDD8C7] text-xs font-bold text-[#4A2E20] shadow-xs hover:bg-[#FFF3E8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-[#D98A36]" />
             <span>เวรบ้าน</span>
           </button>
         </div>
@@ -101,11 +117,25 @@ export function DeviceModeBar({
           )}
           <button
             type="button"
+            onClick={onOpenStarGame}
+            title="พี่หมีสอยดาวคริสต์มาส BARNHEM (เปิดเล่นทุกวันอาทิตย์ 09:00 - 20:30 น.)"
+            className={`inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl border text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97] ${
+              isStarGame
+                ? 'bg-[#D65A69] border-[#D65A69] text-white shadow-xs'
+                : 'bg-[#FFFBF2] border-[#E9C488] text-[#4A2E20] hover:bg-[#FFF2D9]'
+            }`}
+          >
+            <span aria-hidden="true">⭐</span>
+            <span className="hidden md:inline">สอยดาวลุ้นโชค</span>
+            <span className="md:hidden">สอยดาว</span>
+          </button>
+          <button
+            type="button"
             onClick={onOpenHouseDuties}
             title="ตารางเวรต่างๆ ของบ้าน (เวรทิ้งขยะ · 14 โซน · ห้องครัว)"
-            className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl border border-[#B8D9EA] bg-[#EFF8FD] hover:bg-[#E1F2FB] text-[11px] sm:text-xs font-bold text-[#1E4766] transition-all whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97]"
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl border border-[#EDD8C7] bg-[#FFFDF9] hover:bg-[#FFF3E8] text-[11px] sm:text-xs font-bold text-[#4A2E20] transition-all whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97]"
           >
-            <ClipboardList className="w-3.5 h-3.5 text-[#388575] shrink-0" />
+            <ClipboardList className="w-3.5 h-3.5 text-[#D98A36] shrink-0" />
             <span className="hidden md:inline">ตารางเวรต่างๆ</span>
             <span className="hidden sm:inline md:hidden">ตารางเวร</span>
             <span className="sm:hidden">เวรบ้าน</span>

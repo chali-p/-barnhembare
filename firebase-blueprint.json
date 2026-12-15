@@ -220,6 +220,13 @@
           "minLength": 7,
           "maxLength": 7
         },
+        "checkupDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "minLength": 10,
+          "maxLength": 10,
+          "description": "Explicit checkup date (YYYY-MM-DD)"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -707,6 +714,138 @@
         "verifiedAtMs",
         "createdAt"
       ]
+    },
+    "HealthMonthlySummary": {
+      "title": "HealthMonthlySummary",
+      "description": "Monthly kids health summary archived on the 2nd of every month for managers",
+      "type": "object",
+      "properties": {
+        "monthKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}$",
+          "minLength": 7,
+          "maxLength": 7
+        },
+        "monthLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "summaryDateKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "generatedAtMs": { "type": "number" },
+        "generatedBy": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "totalKids": { "type": "number" },
+        "submittedCount": { "type": "number" },
+        "missingCount": { "type": "number" },
+        "items": { "type": "array", "items": { "type": "object" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "monthKey",
+        "monthLabel",
+        "summaryDateKey",
+        "generatedAtMs",
+        "generatedBy",
+        "totalKids",
+        "submittedCount",
+        "missingCount",
+        "items",
+        "updatedAt"
+      ]
+    },
+    "StarGameConfig": {
+      "title": "StarGameConfig",
+      "description": "Creator-locked settings and prize pool for BARNHEM Christmas Star-Picking game",
+      "type": "object",
+      "properties": {
+        "creatorPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "monthlyOpenDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "minLength": 10, "maxLength": 10 },
+        "sundayStart": { "type": "string", "pattern": "^[0-9]{2}:[0-9]{2}$", "minLength": 5, "maxLength": 5 },
+        "sundayEnd": { "type": "string", "pattern": "^[0-9]{2}:[0-9]{2}$", "minLength": 5, "maxLength": 5 },
+        "forceOpenForTest": { "type": "boolean" },
+        "prizes": { "type": "array", "items": { "type": "object" } },
+        "updatedByPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorPin", "creatorName", "sundayStart", "sundayEnd", "forceOpenForTest", "prizes", "updatedByPin", "updatedAt"]
+    },
+    "StarGameBank": {
+      "title": "StarGameBank",
+      "description": "Per-child accumulated star draw bank (คลังสิทธิ์สะสม) earned from penalty-free weeks and monthly reset",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "nickname": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "cycleStartDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "minLength": 10, "maxLength": 10 },
+        "resetForEventDate": { "type": "string", "maxLength": 10 },
+        "earnedWeeklyDraws": { "type": "number" },
+        "manualBonusDraws": { "type": "number" },
+        "usedDraws": { "type": "number" },
+        "creditedWeekKeys": { "type": "array", "items": { "type": "string" } },
+        "evaluatedPenaltyWeekKeys": { "type": "array", "items": { "type": "string" } },
+        "updatedByCreatorPin": { "type": "string", "maxLength": 4 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "nickname", "cycleStartDate", "resetForEventDate", "earnedWeeklyDraws", "manualBonusDraws", "usedDraws", "creditedWeekKeys", "evaluatedPenaltyWeekKeys", "updatedByCreatorPin", "updatedAt"]
+    },
+    "StarGameQuotaAdjustment": {
+      "title": "StarGameQuotaAdjustment",
+      "description": "Creator-only manual bonus or deduction for a child's star draws in a round",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 15, "maxLength": 20 },
+        "roundKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "minLength": 10, "maxLength": 10 },
+        "userId": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "nickname": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "deltaDraws": { "type": "number" },
+        "note": { "type": "string", "maxLength": 200 },
+        "updatedByCreatorPin": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roundKey", "userId", "nickname", "deltaDraws", "note", "updatedByCreatorPin", "updatedAt"]
+    },
+    "StarGameRound": {
+      "title": "StarGameRound",
+      "description": "Sunday star-picking round holding exact-N stars with pre-filled prizes and atomic draw locks",
+      "type": "object",
+      "properties": {
+        "roundKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "minLength": 10, "maxLength": 10 },
+        "totalQuotaStars": { "type": "number" },
+        "stars": { "type": "array", "items": { "type": "object" } },
+        "usedDrawsByPin": { "type": "object" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roundKey", "totalQuotaStars", "stars", "usedDrawsByPin", "updatedBy", "updatedAt"]
+    },
+    "StarGameCoupon": {
+      "title": "StarGameCoupon",
+      "description": "Child's won star coupon redeemable only with Creator PIN verification",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 8, "maxLength": 96 },
+        "roundKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "minLength": 10, "maxLength": 10 },
+        "starNumber": { "type": "number" },
+        "userId": { "type": "string", "pattern": "^[0-9]{4}$", "minLength": 4, "maxLength": 4 },
+        "nickname": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "prizeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "prizeTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "prizeEmoji": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "status": { "type": "string", "enum": ["available", "redeemed"] },
+        "wonAtMs": { "type": "number" },
+        "redeemedAtMs": { "type": "number" },
+        "redeemedByCreatorPin": { "type": "string", "maxLength": 4 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roundKey", "starNumber", "userId", "nickname", "prizeId", "prizeTitle", "prizeEmoji", "status", "wonAtMs", "redeemedAtMs", "redeemedByCreatorPin", "updatedAt"]
     }
   },
   "firestore": {
@@ -789,6 +928,30 @@
     "/trash_duty_logs/{logId}": {
       "schema": { "$ref": "#/entities/TrashDutyLog" },
       "description": "PIN-verified trash duty completion records per zone/week/day"
+    },
+    "/health_monthly_summaries/{monthKey}": {
+      "schema": { "$ref": "#/entities/HealthMonthlySummary" },
+      "description": "Monthly kids health summary reports archived on the 2nd of each month for managers"
+    },
+    "/star_game_config/{docId}": {
+      "schema": { "$ref": "#/entities/StarGameConfig" },
+      "description": "Creator-locked settings, monthly open date, and prize pool for Christmas Star-Picking game"
+    },
+    "/star_game_banks/{userId}": {
+      "schema": { "$ref": "#/entities/StarGameBank" },
+      "description": "Per-child accumulated star draw bank earned from penalty-free weeks"
+    },
+    "/star_game_adjustments/{adjId}": {
+      "schema": { "$ref": "#/entities/StarGameQuotaAdjustment" },
+      "description": "Creator-only per-child star draw quota adjustments per Sunday round"
+    },
+    "/star_game_rounds/{roundKey}": {
+      "schema": { "$ref": "#/entities/StarGameRound" },
+      "description": "Sunday star-picking round state with exact-N star slots"
+    },
+    "/star_game_coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/StarGameCoupon" },
+      "description": "Child's won star-picking prize coupons (redemption locked to Creator PIN)"
     }
   }
 }

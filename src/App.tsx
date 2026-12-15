@@ -17,13 +17,17 @@ import { QuickQaModal } from './components/QuickQaModal';
 import { RegisterPage } from './components/RegisterPage';
 import { RoutineCheckinModal } from './components/RoutineCheckinModal';
 import { RoutineSettingsModal } from './components/RoutineSettingsModal';
-import { SettingsPage } from './components/SettingsPage';
+import { ReportCategory, SettingsPage } from './components/SettingsPage';
 import { ShoppingPage } from './components/ShoppingPage';
+import { StarGamePage } from './components/StarGamePage';
 import { WakeupPage } from './components/WakeupPage';
 import {
   DEFAULT_SYSTEM_CONFIG,
+  runHealthMonthlySummaryLifecycleCheck,
   runRoutineLifecycleCheck,
   saveRoutineConfig,
+  subscribeAllHealthLogs,
+  subscribeHealthMonthlySummaries,
   subscribeMorningCheckins,
   subscribeRoutineConfig,
   subscribeRoutineLogs,
@@ -37,6 +41,8 @@ import {
   AppPage,
   BarnhemUser,
   DeviceMode,
+  HealthLogRecord,
+  HealthMonthlySummaryRecord,
   MorningCheckinRecord,
   RoutineButtonConfig,
   RoutineLogRecord,
@@ -62,6 +68,7 @@ const VALID_PAGES: AppPage[] = [
   'leave',
   'driver',
   'gallery',
+  'star-game',
   'settings',
 ];
 
@@ -73,7 +80,7 @@ function getInitialRoute(): {
   kidCheckinCardType: 'primary' | 'backup';
   dynamicToken: string | null;
   hasDynamicToken: boolean;
-  settingsReportCategory?: 'leave';
+  settingsReportCategory?: ReportCategory;
 } {
   if (typeof window === 'undefined') {
     return {
@@ -88,9 +95,21 @@ function getInitialRoute(): {
   }
   const params = new URLSearchParams(window.location.search);
   const checkinParam = params.get('checkin');
+  const gameParam = params.get('game');
   const rawParam = params.get('page');
   const hasDynamicToken = params.has('token');
   const dynamicToken = params.get('token');
+  if (gameParam === 'star' || rawParam === 'star-game') {
+    return {
+      page: 'star-game',
+      isDeepLink: true,
+      openQuickQa: false,
+      isKidQuickCheckin: false,
+      kidCheckinCardType: 'primary',
+      dynamicToken: null,
+      hasDynamicToken: false,
+    };
+  }
   if (checkinParam === 'kid-backup' || rawParam === 'kid-backup') {
     return {
       page: 'home',
@@ -134,6 +153,18 @@ function getInitialRoute(): {
       dynamicToken: null,
       hasDynamicToken: false,
       settingsReportCategory: 'leave',
+    };
+  }
+  if (rawParam === 'health-summary' || rawParam === 'manager-health') {
+    return {
+      page: 'settings',
+      isDeepLink: true,
+      openQuickQa: false,
+      isKidQuickCheckin: false,
+      kidCheckinCardType: 'primary',
+      dynamicToken: null,
+      hasDynamicToken: false,
+      settingsReportCategory: 'health_summary',
     };
   }
   const param = rawParam === 'morning-checkin' ? 'wakeup' : rawParam;
@@ -219,6 +250,17 @@ export default function App() {
   const migratedInstantTapRef = useRef(false);
   const lastLifecycleSigRef = useRef<string>('');
 
+  // Monthly Health Checkup Summary (2nd of month) state
+  const [healthLogs, setHealthLogs] = useState<HealthLogRecord[]>([]);
+  const [healthMonthlySummaries, setHealthMonthlySummaries] = useState<
+    HealthMonthlySummaryRecord[]
+  >([]);
+  const [healthDataReady, setHealthDataReady] = useState({
+    logs: false,
+    summaries: false,
+  });
+  const lastHealthLifecycleSigRef = useRef<string>('');
+
   // Hidden Prompt Vault trigger & view state (invisible until 4 empty-space taps within 2s)
   const [vaultPinOpen, setVaultPinOpen] = useState(false);
   const [vaultPinInput, setVaultPinInput] = useState('');
@@ -231,7 +273,7 @@ export default function App() {
   );
   const [houseDutiesOpen, setHouseDutiesOpen] = useState(false);
   const [settingsReportCategory, setSettingsReportCategory] = useState<
-    'leave' | undefined
+    ReportCategory | undefined
   >(initialRoute.settingsReportCategory);
   const [kidCheckinMode, setKidCheckinMode] = useState<'qr' | 'test' | false>(
     initialRoute.isKidQuickCheckin ? 'qr' : false
@@ -382,6 +424,24 @@ export default function App() {
       (items) => setMorningCheckins(items),
       (err) => console.error('Failed to sync morning check-ins:', err)
     );
+    const unsubHealthLogs = subscribeAllHealthLogs(
+      250,
+      (items) => {
+        setHealthLogs(items);
+        setHealthDataReady((prev) => (prev.logs ? prev : { ...prev, logs: true }));
+      },
+      (err) => console.error('Failed to sync health logs:', err)
+    );
+    const unsubHealthSummaries = subscribeHealthMonthlySummaries(
+      24,
+      (items) => {
+        setHealthMonthlySummaries(items);
+        setHealthDataReady((prev) =>
+          prev.summaries ? prev : { ...prev, summaries: true }
+        );
+      },
+      (err) => console.error('Failed to sync health monthly summaries:', err)
+    );
     return () => {
       unsubConfig();
       unsubTheme();
@@ -390,6 +450,8 @@ export default function App() {
       unsubRoutineUnlocks();
       unsubRoutineSummaries();
       unsubMorningCheckins();
+      unsubHealthLogs();
+      unsubHealthSummaries();
     };
   }, []);
 
@@ -448,6 +510,29 @@ export default function App() {
   }, [routineDataReady, now, routineLogs, routineSummaries]);
 
   useEffect(() => {
+    if (!healthDataReady.logs || !healthDataReady.summaries) return;
+    const logsSig = healthLogs
+      .slice(0, 30)
+      .map((l) => `${l.id}:${l.monthKey}:${l.checkupDate || ''}`)
+      .join(',');
+    const summariesSig = healthMonthlySummaries
+      .slice(0, 6)
+      .map((s) => `${s.monthKey}:${s.submittedCount}`)
+      .join(',');
+    const sig = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}_${healthLogs.length}_${logsSig}_${summariesSig}`;
+    if (lastHealthLifecycleSigRef.current === sig) return;
+    lastHealthLifecycleSigRef.current = sig;
+
+    void runHealthMonthlySummaryLifecycleCheck({
+      now,
+      healthLogs,
+      summaries: healthMonthlySummaries,
+    }).catch((err) => {
+      console.error('Health monthly summary lifecycle check error:', err);
+    });
+  }, [healthDataReady, now, healthLogs, healthMonthlySummaries]);
+
+  useEffect(() => {
     const handlePopState = () => {
       const next = getInitialRoute();
       setCurrentPage(next.page);
@@ -482,7 +567,12 @@ export default function App() {
       const url = new URL(window.location.href);
       if (page === 'home') {
         url.searchParams.delete('page');
+        url.searchParams.delete('game');
+      } else if (page === 'star-game') {
+        url.searchParams.delete('page');
+        url.searchParams.set('game', 'star');
       } else {
+        url.searchParams.delete('game');
         url.searchParams.set('page', page);
       }
       window.history.pushState({}, '', url.toString());
@@ -549,6 +639,16 @@ export default function App() {
 
     if (currentPage === 'gallery') {
       return <GalleryPage deviceMode={deviceMode} />;
+    }
+
+    if (currentPage === 'star-game') {
+      return (
+        <StarGamePage
+          routineLogs={routineLogs}
+          routineSummaries={routineSummaries}
+          morningCheckins={morningCheckins}
+        />
+      );
     }
 
     if (currentPage === 'wakeup') {
@@ -741,6 +841,7 @@ export default function App() {
             isLineDeepLink={isLineDeepLink}
             isHome={currentPage === 'home'}
             isGallery={currentPage === 'gallery'}
+            isStarGame={currentPage === 'star-game'}
             musicState={musicState}
             onToggleMusic={() => void handleToggleMusic()}
             onBackHome={() => navigateTo('home', false)}
@@ -748,6 +849,7 @@ export default function App() {
             onOpenQuickQa={() => setQuickQaOpen(true)}
             onOpenGallery={() => navigateTo('gallery', false)}
             onOpenHouseDuties={() => setHouseDutiesOpen(true)}
+            onOpenStarGame={() => navigateTo('star-game', false)}
           />
         )}
 

@@ -40,6 +40,7 @@ import {
   subscribeOtRedemptions,
   subscribeRosterMode,
   subscribeStaffAttendanceHistory,
+  subscribeUserStaffAttendance,
   updateOtLogByAdmin,
 } from '../firebase';
 import {
@@ -55,7 +56,6 @@ import {
 } from '../types';
 import {
   formatThaiDateTime,
-  getTodayDateInput,
   stampDiagonalWatermark,
 } from '../utils/imageCompress';
 import {
@@ -87,10 +87,11 @@ interface AttendancePageProps {
 type AttendanceAction = StaffAttendanceRecord['actionType'];
 
 function getRecordTimestampMs(
-  val?: { seconds: number; nanoseconds?: number } | Date | null
+  val?: { seconds: number; nanoseconds?: number; toMillis?: () => number } | Date | null
 ): number {
   if (!val) return 0;
   if (val instanceof Date) return val.getTime();
+  if (typeof val.toMillis === 'function') return val.toMillis();
   if (typeof val.seconds === 'number') return val.seconds * 1000;
   return 0;
 }
@@ -177,7 +178,6 @@ export function AttendancePage({
   const isManager = !isMasterAdmin && isManagerUser(user);
   const canManage = isMasterAdmin || isManager;
   const isKookOrKik = staffKey === 'kook' || staffKey === 'kik';
-  const isKedOrAke = staffKey === 'ked' || staffKey === 'ake';
 
   const [actionType, setActionType] = useState<AttendanceAction>('clock_in');
   const [rawPhotoDataUrl, setRawPhotoDataUrl] = useState('');
@@ -195,6 +195,16 @@ export function AttendancePage({
   const [savingMode, setSavingMode] = useState(false);
   const [allLeaves, setAllLeaves] = useState<StaffLeaveRecord[]>([]);
   const [history, setHistory] = useState<StaffAttendanceRecord[]>([]);
+  const [myUserHistory, setMyUserHistory] = useState<StaffAttendanceRecord[]>(
+    []
+  );
+  const [justSubmittedActions, setJustSubmittedActions] = useState<
+    Set<AttendanceAction>
+  >(() => new Set());
+  const [optimisticClockInMs, setOptimisticClockInMs] = useState<number | null>(
+    null
+  );
+  const submittingRef = useRef(false);
   const [driverStatus, setDriverStatus] = useState<DriverStatusConfig>(
     DEFAULT_DRIVER_STATUS
   );
@@ -234,12 +244,27 @@ export function AttendancePage({
   }, [staffKey]);
 
   useEffect(() => {
+    setJustSubmittedActions(new Set());
+    setOptimisticClockInMs(null);
+  }, [user.userId]);
+
+  useEffect(() => {
     setLoadingRoster(true);
     setSubscriptionsReady(false);
-    const readyFlags = { mode: false, leaves: false, att: false };
-    const markReady = (key: 'mode' | 'leaves' | 'att') => {
+    const readyFlags = {
+      mode: false,
+      leaves: false,
+      att: false,
+      myAtt: false,
+    };
+    const markReady = (key: 'mode' | 'leaves' | 'att' | 'myAtt') => {
       readyFlags[key] = true;
-      if (readyFlags.mode && readyFlags.leaves && readyFlags.att) {
+      if (
+        readyFlags.mode &&
+        readyFlags.leaves &&
+        readyFlags.att &&
+        readyFlags.myAtt
+      ) {
         setLoadingRoster(false);
         setSubscriptionsReady(true);
       }
@@ -270,6 +295,15 @@ export function AttendancePage({
       handleSubErr,
       !isMasterAdmin
     );
+    const unsubMyAtt = subscribeUserStaffAttendance(
+      user.userId,
+      120,
+      (att) => {
+        setMyUserHistory(att);
+        markReady('myAtt');
+      },
+      handleSubErr
+    );
     const unsubDriver = subscribeDriverStatus(
       (dStatus) => setDriverStatus(dStatus),
       handleSubErr
@@ -288,14 +322,15 @@ export function AttendancePage({
       unsubMode();
       unsubLeaves();
       unsubAtt();
+      unsubMyAtt();
       unsubDriver();
       unsubOt();
       unsubRedeem();
     };
-  }, []);
+  }, [user.userId, isMasterAdmin]);
 
-  const todayStr = getTodayDateInput();
-  const currentYear = new Date().getFullYear();
+  const todayStr = getLocalDateKey(nowMs);
+  const currentYear = new Date(nowMs).getFullYear();
 
   const normalRoster = useMemo(
     () =>
@@ -323,11 +358,27 @@ export function AttendancePage({
   }, [staffKey, effectiveRoster, normalRoster]);
 
   const myRecords = useMemo(() => {
-    return history.filter((rec) => {
-      if (staffKey && rec.staffKey) return rec.staffKey === staffKey;
-      return rec.userId === user.userId || rec.nickname === user.nickname;
-    });
-  }, [history, staffKey, user.userId, user.nickname]);
+    const map = new Map<string, StaffAttendanceRecord>();
+    for (const rec of myUserHistory) {
+      map.set(rec.id, rec);
+    }
+    for (const rec of history) {
+      if (
+        (staffKey && rec.staffKey === staffKey) ||
+        rec.userId === user.userId ||
+        rec.nickname === user.nickname
+      ) {
+        if (!map.has(rec.id)) {
+          map.set(rec.id, rec);
+        }
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) =>
+        (b.createdAt === null ? nowMs : getRecordTimestampMs(b.createdAt)) -
+        (a.createdAt === null ? nowMs : getRecordTimestampMs(a.createdAt))
+    );
+  }, [myUserHistory, history, staffKey, user.userId, user.nickname, nowMs]);
 
   const emergencyUsedThisYear = useMemo(() => {
     return myRecords.filter((rec) => {
@@ -341,27 +392,55 @@ export function AttendancePage({
   const emergencyRemaining = Math.max(0, 3 - emergencyUsedThisYear);
 
   const activeClockInMs = useMemo(() => {
-    const todayRecords = myRecords
+    const todayBoundaries = myRecords
       .map((r) => ({
         r,
-        ms: r.createdAt === null ? nowMs : getRecordTimestampMs(r.createdAt),
+        ms:
+          r.createdAt === null
+            ? r.actionType === 'clock_in' && optimisticClockInMs !== null
+              ? optimisticClockInMs
+              : nowMs
+            : getRecordTimestampMs(r.createdAt),
       }))
-      .filter((x) => x.ms > 0 && getLocalDateKey(x.ms) === todayStr)
-      .sort((a, b) => b.ms - a.ms);
+      .filter(
+        (x) =>
+          x.ms > 0 &&
+          getLocalDateKey(x.ms) === todayStr &&
+          (x.r.actionType === 'clock_in' ||
+            x.r.actionType === 'clock_out' ||
+            x.r.actionType === 'emergency_leave')
+      )
+      .sort((a, b) => a.ms - b.ms);
 
-    const latestShiftBoundary = todayRecords.find(
-      (x) =>
-        x.r.actionType === 'clock_in' ||
-        x.r.actionType === 'clock_out' ||
-        x.r.actionType === 'emergency_leave'
-    );
-    if (latestShiftBoundary?.r.actionType === 'clock_in') {
-      return latestShiftBoundary.ms;
+    if (todayBoundaries.length === 0) {
+      return optimisticClockInMs;
+    }
+
+    let lastExitIdx = -1;
+    for (let i = todayBoundaries.length - 1; i >= 0; i -= 1) {
+      const act = todayBoundaries[i].r.actionType;
+      if (act === 'clock_out' || act === 'emergency_leave') {
+        lastExitIdx = i;
+        break;
+      }
+    }
+
+    // Use the earliest clock_in for the active shift so any duplicate morning check-in stays anchored to the first check-in time
+    const firstClockIn = todayBoundaries
+      .slice(lastExitIdx + 1)
+      .find((x) => x.r.actionType === 'clock_in');
+
+    if (firstClockIn) {
+      return firstClockIn.ms;
+    }
+    if (lastExitIdx === -1 && optimisticClockInMs !== null) {
+      return optimisticClockInMs;
     }
     return null;
-  }, [myRecords, todayStr, nowMs]);
+  }, [myRecords, todayStr, nowMs, optimisticClockInMs]);
 
   const hasClockedInToday = useMemo(() => {
+    if (justSubmittedActions.has('clock_in')) return true;
     return myRecords.some((r) => {
       if (r.actionType !== 'clock_in') return false;
       const ms =
@@ -369,9 +448,15 @@ export function AttendancePage({
       if (!ms) return false;
       return getLocalDateKey(ms) === todayStr;
     });
-  }, [myRecords, todayStr, nowMs]);
+  }, [myRecords, todayStr, nowMs, justSubmittedActions]);
 
   const hasClockedOutToday = useMemo(() => {
+    if (
+      justSubmittedActions.has('clock_out') ||
+      justSubmittedActions.has('emergency_leave')
+    ) {
+      return true;
+    }
     return myRecords.some((r) => {
       if (r.actionType !== 'clock_out' && r.actionType !== 'emergency_leave') {
         return false;
@@ -381,7 +466,7 @@ export function AttendancePage({
       if (!ms) return false;
       return getLocalDateKey(ms) === todayStr;
     });
-  }, [myRecords, todayStr, nowMs]);
+  }, [myRecords, todayStr, nowMs, justSubmittedActions]);
 
   const hasClockedInAnyToday = hasClockedInToday || hasClockedOutToday;
 
@@ -487,9 +572,10 @@ export function AttendancePage({
     : 0;
   const eightHoursMs = 8 * 3600 * 1000;
   const twoHoursMs = 2 * 3600 * 1000;
+  const clockOutUnlockMs =
+    activeClockInMs !== null ? activeClockInMs + eightHoursMs : null;
 
   const isClockOutLockedBy8Hrs =
-    isKedOrAke &&
     !adminTestUnlock &&
     activeClockInMs !== null &&
     elapsedSinceClockInMs < eightHoursMs;
@@ -520,13 +606,15 @@ export function AttendancePage({
     currentTotalMinutes >= 0 && currentTotalMinutes <= 240;
 
   const hasNightWatchTonight = useMemo(() => {
+    if (justSubmittedActions.has('night_watch')) return true;
     return myRecords.some((rec) => {
       if (rec.actionType !== 'night_watch') return false;
-      const ms = getRecordTimestampMs(rec.createdAt);
+      const ms =
+        rec.createdAt === null ? nowMs : getRecordTimestampMs(rec.createdAt);
       if (!ms) return false;
       return getLocalDateKey(ms) === todayStr;
     });
-  }, [myRecords, todayStr]);
+  }, [myRecords, todayStr, nowMs, justSubmittedActions]);
 
   const morningWorkersToday =
     effectiveRoster.shiftA.length > 0
@@ -538,13 +626,19 @@ export function AttendancePage({
 
   const canUseNightWatch =
     adminTestUnlock ||
-    (inNightWatchWindow && !hasNightWatchTonight && isNightWatchDutyWindowPerson);
+    (subscriptionsReady &&
+      inNightWatchWindow &&
+      !hasNightWatchTonight &&
+      isNightWatchDutyWindowPerson);
 
   const showDrivingOtButton = isKookOrKik || isMasterAdmin;
   const isClockInLockedToday = hasClockedInToday && !adminTestUnlock;
+  const isClockInDisabled =
+    (!subscriptionsReady && !adminTestUnlock) || isClockInLockedToday;
   const isClockOutLockedToday = hasClockedOutToday && !adminTestUnlock;
   const isClockOutLockedBeforeClockIn = !hasClockedInToday && !adminTestUnlock;
   const isClockOutDisabled =
+    (!subscriptionsReady && !adminTestUnlock) ||
     isClockOutLockedToday ||
     isClockOutLockedBeforeClockIn ||
     isClockOutLockedBy8Hrs;
@@ -797,7 +891,13 @@ export function AttendancePage({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg('');
+
+    if (!subscriptionsReady && !adminTestUnlock) {
+      setErrorMsg('กำลังตรวจสอบประวัติลงเวลาวันนี้ กรุณารอสักครู่...');
+      return;
+    }
 
     if (actionType === 'clock_in' && isClockInLockedToday) {
       setErrorMsg(
@@ -819,10 +919,13 @@ export function AttendancePage({
     }
 
     if (actionType === 'clock_out' && isClockOutLockedBy8Hrs) {
+      const unlockStr = clockOutUnlockMs
+        ? ` (กดออกงานได้ตั้งแต่ ${formatHHmm(new Date(clockOutUnlockMs))} น.)`
+        : '';
       setErrorMsg(
-        `ยังไม่ครบกำหนดกะงาน 8 ชั่วโมง (เหลืออีก ${formatCountdown(
+        `ยังไม่ครบกำหนดกะงาน 8 ชั่วโมง${unlockStr} · เหลืออีก ${formatCountdown(
           remaining8HrMs
-        )})`
+        )}`
       );
       return;
     }
@@ -874,6 +977,7 @@ export function AttendancePage({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const submitNow = new Date();
@@ -900,14 +1004,35 @@ export function AttendancePage({
             }${note.trim() ? ` · ${note.trim()}` : ''}`
           : note.trim();
 
+      const submitTodayStr = getLocalDateKey(submitNow.getTime());
+      const submitNormalRoster = computeRosterForDate({
+        dateStr: submitTodayStr,
+        rosterMode,
+        absentStaffKey: null,
+      });
+      const submitEffectiveRoster = computeRosterForDate({
+        dateStr: submitTodayStr,
+        rosterMode,
+        approvedLeaves: allLeaves,
+      });
+      const submitPersonalDuty = staffKey
+        ? getPersonalDutyForDate(
+            staffKey,
+            submitEffectiveRoster,
+            submitNormalRoster
+          )
+        : null;
+
       await submitStaffAttendance({
         user,
         staffKey: staffKey || '',
         actionType,
-        shiftLabel: personalDuty?.shiftLabel || '',
+        shiftLabel:
+          submitPersonalDuty?.shiftLabel || personalDuty?.shiftLabel || '',
         photoDataUrl: freshWatermarked,
         deviceMode,
         note: finalNote,
+        allowDuplicateForTest: adminTestUnlock,
       });
 
       if (actionType === 'driving_ot') {
@@ -926,6 +1051,20 @@ export function AttendancePage({
           });
         }
       }
+
+      if (!adminTestUnlock) {
+        setJustSubmittedActions((prev) => {
+          const next = new Set(prev);
+          next.add(actionType);
+          return next;
+        });
+        if (actionType === 'clock_in' && optimisticClockInMs === null) {
+          setOptimisticClockInMs(submitNow.getTime());
+        }
+      }
+      setRawPhotoDataUrl('');
+      setPhotoDataUrl('');
+      setNote('');
 
       const actionNames: Record<AttendanceAction, string> = {
         clock_in: 'เข้างาน',
@@ -947,6 +1086,7 @@ export function AttendancePage({
           : 'ไม่สามารถบันทึกเวลาได้ กรุณาลองอีกครั้ง'
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -998,6 +1138,15 @@ export function AttendancePage({
       onConfirm: async () => {
         await deleteStaffAttendance(rec.id);
         setHistory((prev) => prev.filter((item) => item.id !== rec.id));
+        setMyUserHistory((prev) => prev.filter((item) => item.id !== rec.id));
+        setJustSubmittedActions((prev) => {
+          const next = new Set(prev);
+          next.delete(rec.actionType);
+          return next;
+        });
+        if (rec.actionType === 'clock_in') {
+          setOptimisticClockInMs(null);
+        }
         setManageStatusMsg(`ลบรายการลงเวลาของ ${rec.nickname} เรียบร้อยแล้ว`);
       },
     });
@@ -1011,6 +1160,9 @@ export function AttendancePage({
       onConfirm: async () => {
         const count = await clearAllStaffAttendance();
         setHistory([]);
+        setMyUserHistory([]);
+        setJustSubmittedActions(new Set());
+        setOptimisticClockInMs(null);
         setManageStatusMsg(`ล้างประวัติเข้า-ออกงานแล้ว ${count} รายการ`);
       },
     });
@@ -1025,12 +1177,18 @@ export function AttendancePage({
   }[] = [
     {
       id: 'clock_in',
-      label: isClockInLockedToday ? '✅ เข้างานแล้ว' : '🟢 เข้างาน',
+      label: isClockInLockedToday
+        ? '✅ เข้างานแล้ว'
+        : !subscriptionsReady && !adminTestUnlock
+        ? '⏳ กำลังตรวจสอบ...'
+        : '🟢 เข้างาน',
       sublabel: isClockInLockedToday
         ? 'ลงแล้ววันนี้ (1 ครั้ง/วัน)'
+        : !subscriptionsReady && !adminTestUnlock
+        ? 'กำลังเช็คสถานะวันนี้'
         : 'Check-in เริ่มกะ (1 ครั้ง/วัน)',
-      Icon: isClockInLockedToday ? Lock : LogIn,
-      disabled: isClockInLockedToday,
+      Icon: isClockInDisabled ? Lock : LogIn,
+      disabled: isClockInDisabled,
     },
     {
       id: 'clock_out',
@@ -1043,11 +1201,13 @@ export function AttendancePage({
         : '🔴 ออกงาน',
       sublabel: isClockOutLockedToday
         ? 'ลงแล้ววันนี้ (1 ครั้ง/วัน)'
+        : !subscriptionsReady && !adminTestUnlock
+        ? 'กำลังเช็คสถานะวันนี้'
         : isClockOutLockedBeforeClockIn
         ? 'ต้องกดเข้างานก่อน'
-        : isKedOrAke
-        ? 'ล็อกครบ 8 ชม. (1 ครั้ง/วัน)'
-        : 'Check-out ออกกะ (1 ครั้ง/วัน)',
+        : isClockOutLockedBy8Hrs && clockOutUnlockMs
+        ? `กดได้หลัง ${formatHHmm(new Date(clockOutUnlockMs))} น. (ครบ 8 ชม.)`
+        : 'ครบ 8 ชม. แล้ว กดออกกะได้ (1 ครั้ง/วัน)',
       Icon: isClockOutDisabled ? Lock : LogOut,
       disabled: isClockOutDisabled,
     },
@@ -1056,6 +1216,8 @@ export function AttendancePage({
       label: canUseNightWatch ? '🌙 ไนท์วอช' : '🔒 ไนท์วอช',
       sublabel: hasNightWatchTonight
         ? 'ลงแล้วคืนนี้ (1 ครั้ง/คืน)'
+        : !subscriptionsReady && !adminTestUnlock
+        ? 'กำลังเช็คสถานะวันนี้'
         : !inNightWatchWindow
         ? 'เปิดเฉพาะ 00:00–04:00 น.'
         : !isNightWatchDutyWindowPerson
@@ -1398,9 +1560,14 @@ export function AttendancePage({
                   minute: '2-digit',
                 })}{' '}
                 น.
+                {clockOutUnlockMs && !hasClockedOutToday && (
+                  <span className="ml-1.5 text-[#287863]">
+                    (ออกงานได้ตั้งแต่ {formatHHmm(new Date(clockOutUnlockMs))} น.)
+                  </span>
+                )}
               </span>
             </div>
-            {isKedOrAke && isClockOutLockedBy8Hrs && (
+            {isClockOutLockedBy8Hrs && (
               <span className="font-bold text-[#C85A2B] tabular-nums">
                 ล็อกออกงาน 8 ชม. (เหลือ {formatCountdown(remaining8HrMs)})
               </span>
@@ -1603,6 +1770,7 @@ export function AttendancePage({
           <button
             type="submit"
             disabled={
+              (!subscriptionsReady && !adminTestUnlock) ||
               submitting ||
               stampingPhoto ||
               !photoDataUrl ||
@@ -1612,7 +1780,11 @@ export function AttendancePage({
           >
             <BearPawIcon className="w-5 h-5" />
             <span>
-              {submitting ? 'กำลังบันทึกเวลา...' : 'ยืนยันและบันทึกเวลา'}
+              {!subscriptionsReady && !adminTestUnlock
+                ? 'กำลังตรวจสอบข้อมูลวันนี้...'
+                : submitting
+                ? 'กำลังบันทึกเวลา...'
+                : 'ยืนยันและบันทึกเวลา'}
             </span>
           </button>
         </form>

@@ -614,7 +614,7 @@ export function GalleryPage({ deviceMode }: GalleryPageProps) {
               ผลงานและกิจกรรมน้องๆ มูลนิธิ BARNHEM
             </h1>
             <p className="text-xs text-[#7C5C4C] mt-0.5">
-              ภาพแห่งความภูมิใจ รอยยิ้ม และก้าวสำคัญของน้องๆ ทั้งในมูลนิธิและที่โรงเรียน
+              ภาพแห่งความภูมิใจ รอยยิ้ม และก้าวสำคัญของน้องๆ ทั้งในมูลนิธิ ที่โรงเรียน และกิจกรรมนอกสถานที่
             </p>
           </div>
         </div>
@@ -1247,7 +1247,7 @@ export function GalleryPage({ deviceMode }: GalleryPageProps) {
                 maxLength={160}
                 value={formTitle}
                 onChange={(e) => setFormTitle(e.target.value)}
-                placeholder="เช่น รางวัลชนะเลิศวาดภาพวันแม่, กิจกรรมทำคุกกี้วันอาทิตย์"
+                placeholder="เช่น รางวัลชนะเลิศวาดภาพวันแม่, ทัศนศึกษาสวนสัตว์, กิจกรรมทำคุกกี้วันอาทิตย์"
                 className="w-full min-h-[44px] rounded-xl bg-[#FFF9F2] border-2 border-[#EAD5C3] px-3.5 py-2 text-sm text-[#4A2E20] placeholder:text-[#A98D7B] focus:outline-none focus:border-[#388575]"
               />
             </div>

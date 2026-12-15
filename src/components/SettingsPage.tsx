@@ -1,12 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Car,
+  Check,
+  Copy,
   Download,
+  Edit3,
+  Eye,
+  EyeOff,
   ImagePlus,
+  KeyRound,
   QrCode,
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   SlidersHorizontal,
   TableProperties,
   Trash2,
@@ -24,12 +31,14 @@ import {
   deleteStaffAttendance,
   deleteStaffLeaveRecord,
   deleteSupplyRequest,
+  fetchAllMemberPinsForCreator,
   fetchAllReports,
   fetchDriverStatus,
   fetchDriverWeatherAssets,
   fetchRecentDriverAttendance,
   saveDriverStatus,
   saveDriverWeatherAsset,
+  saveHealthMonthlySummary,
   saveRoutineWeeklySummary,
   saveSystemConfig,
   saveSystemThemeAssets,
@@ -38,11 +47,13 @@ import {
   subscribeAllSupplies,
   subscribeDriverStatus,
   subscribeDriverWeatherAssets,
+  subscribeHealthMonthlySummaries,
   subscribeMorningCheckins,
   subscribeRoutineLogs,
   subscribeRoutineWeeklySummaries,
   subscribeStaffAttendanceHistory,
   syncBuiltInUsersToFirestore,
+  updateStaffAttendanceShift,
   updateStaffLeaveStatus,
   updateSupplyRequestStatus,
 } from '../firebase';
@@ -57,6 +68,8 @@ import {
   DriverWeatherAssetsMap,
   DriverWeatherSlotId,
   HealthLogRecord,
+  HealthMonthlySummaryRecord,
+  MemberPinDirectoryEntry,
   MorningCheckinRecord,
   PIN_VERIFIED_WAKEUP_TOKEN,
   RoutineLogRecord,
@@ -74,6 +87,14 @@ import {
   downloadCsv,
   formatThaiDateTime,
 } from '../utils/imageCompress';
+import {
+  buildHealthMonthlySummaryItems,
+  formatHealthCheckupDateThai,
+  formatLocalMonthKey,
+  formatThaiFullDateFromKey,
+  formatThaiMonthYear,
+  getActiveHealthCycleState,
+} from '../utils/healthSchedule';
 import {
   buildWeeklySummaryItems,
   formatWeekCyclePeriodLabel,
@@ -95,11 +116,12 @@ interface SettingsPageProps {
   onUserUpdated?: (updated: BarnhemUser) => void;
 }
 
-type SettingsTab = 'controls' | 'links' | 'reports';
-type ReportCategory =
+type SettingsTab = 'controls' | 'links' | 'reports' | 'pins';
+export type ReportCategory =
   | 'wakeup'
   | 'shopping'
   | 'health'
+  | 'health_summary'
   | 'attendance'
   | 'leave'
   | 'routine_penalties'
@@ -200,9 +222,40 @@ export function SettingsPage({
   const [selectedSummaryWeekKey, setSelectedSummaryWeekKey] =
     useState<string>('');
   const [savingRoutineSummary, setSavingRoutineSummary] = useState(false);
+  const [healthMonthlySummaries, setHealthMonthlySummaries] = useState<
+    HealthMonthlySummaryRecord[]
+  >([]);
+  const [selectedHealthSummaryMonthKey, setSelectedHealthSummaryMonthKey] =
+    useState<string>('');
+  const [savingHealthSummary, setSavingHealthSummary] = useState(false);
   const [previewPhoto, setPreviewPhoto] = useState<string>('');
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [editingAttendanceId, setEditingAttendanceId] = useState('');
+  const [editingAttendanceShift, setEditingAttendanceShift] = useState('');
+  const [savingAttendanceShift, setSavingAttendanceShift] = useState(false);
+
+  // Creator-only (1942) live Member PIN Directory state
+  const [memberPins, setMemberPins] = useState<MemberPinDirectoryEntry[]>(() =>
+    BUILT_IN_USERS.map((u) => ({
+      pin: u.pin,
+      defaultPin: u.pin,
+      nickname: u.nickname,
+      role: u.role,
+      position: u.position,
+      hasMobile: u.hasMobile,
+      staffKey: u.staffKey || '',
+      source: 'built_in',
+      isPinChanged: false,
+    }))
+  );
+  const [loadingPins, setLoadingPins] = useState(false);
+  const [pinSearch, setPinSearch] = useState('');
+  const [pinGroupFilter, setPinGroupFilter] = useState<
+    'all' | 'staff' | 'kids' | 'registered'
+  >('all');
+  const [maskAllPins, setMaskAllPins] = useState(false);
+  const [copiedPinKey, setCopiedPinKey] = useState('');
 
   const loadDriverPanel = async () => {
     setLoadingDrivers(true);
@@ -455,6 +508,18 @@ export function SettingsPage({
       (items) => setRoutineLogs(items),
       handleSubErr
     );
+    const unsubHealthSummaries = subscribeHealthMonthlySummaries(
+      24,
+      (items) => {
+        setHealthMonthlySummaries(items);
+        setSelectedHealthSummaryMonthKey((prev) =>
+          prev && items.some((s) => s.monthKey === prev)
+            ? prev
+            : items[0]?.monthKey || formatLocalMonthKey(new Date())
+        );
+      },
+      handleSubErr
+    );
 
     return () => {
       unsubWakeups();
@@ -464,8 +529,79 @@ export function SettingsPage({
       unsubLeaves();
       unsubRoutineSummaries();
       unsubRoutineLogs();
+      unsubHealthSummaries();
     };
   }, [activeTab, isManager]);
+
+  const loadCreatorPins = async () => {
+    if (!isMasterAdmin) return;
+    setLoadingPins(true);
+    try {
+      const list = await fetchAllMemberPinsForCreator();
+      setMemberPins(list);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถโหลดรายการรหัส PIN ล่าสุดได้'
+      );
+    } finally {
+      setLoadingPins(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isMasterAdmin) return;
+    if (
+      activeTab === 'pins' ||
+      (activeTab === 'reports' && reportCategory === 'directory')
+    ) {
+      void loadCreatorPins();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMasterAdmin, activeTab, reportCategory]);
+
+  const filteredMemberPins = useMemo(() => {
+    const q = pinSearch.trim().toLowerCase();
+    return memberPins.filter((m) => {
+      if (pinGroupFilter === 'staff' && m.role !== 'staff') return false;
+      if (pinGroupFilter === 'kids' && m.role !== 'kid') return false;
+      if (pinGroupFilter === 'registered' && m.source !== 'registered') return false;
+      if (!q) return true;
+      return (
+        m.nickname.toLowerCase().includes(q) ||
+        m.position.toLowerCase().includes(q) ||
+        m.pin.includes(q) ||
+        (m.defaultPin && m.defaultPin.includes(q))
+      );
+    });
+  }, [memberPins, pinGroupFilter, pinSearch]);
+
+  const handleCopyMemberPin = async (pin: string) => {
+    try {
+      await navigator.clipboard.writeText(pin);
+      setCopiedPinKey(pin);
+      window.setTimeout(() => {
+        setCopiedPinKey((cur) => (cur === pin ? '' : cur));
+      }, 1600);
+    } catch {
+      // Fallback copy
+      try {
+        const el = document.createElement('textarea');
+        el.value = pin;
+        el.style.position = 'fixed';
+        el.style.left = '-9999px';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        setCopiedPinKey(pin);
+        window.setTimeout(() => {
+          setCopiedPinKey((cur) => (cur === pin ? '' : cur));
+        }, 1600);
+      } catch {
+        // Ignore
+      }
+    }
+  };
 
   const handleSyncBuiltInUsers = async () => {
     setSyncingUsers(true);
@@ -660,6 +796,35 @@ export function SettingsPage({
         setStatusMessage(`ลบข้อมูลสุขภาพของ ${name} เรียบร้อยแล้ว`);
       },
     });
+  };
+
+  const handleSaveAttendanceShift = async (row: StaffAttendanceRecord) => {
+    const cleanShift = editingAttendanceShift.trim().slice(0, 160);
+    if (!cleanShift) {
+      setErrorMessage('กรุณาระบุชื่อกะงานก่อนบันทึก');
+      return;
+    }
+    setSavingAttendanceShift(true);
+    setErrorMessage('');
+    try {
+      await updateStaffAttendanceShift(row.id, cleanShift);
+      setAttendances((prev) =>
+        prev.map((item) =>
+          item.id === row.id ? { ...item, shiftLabel: cleanShift } : item
+        )
+      );
+      setEditingAttendanceId('');
+      setEditingAttendanceShift('');
+      setStatusMessage(
+        `แก้ไขกะงานของ ${row.nickname} เป็น "${cleanShift}" เรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถแก้ไขกะงานได้'
+      );
+    } finally {
+      setSavingAttendanceShift(false);
+    }
   };
 
   const requestDeleteAttendanceRow = (row: StaffAttendanceRecord) => {
@@ -911,12 +1076,13 @@ export function SettingsPage({
     } else if (reportCategory === 'health') {
       downloadCsv(
         `barnhem-health-${todayTag}.csv`,
-        ['ชื่อเล่น', 'เดือน', 'น้ำหนัก(กก.)', 'ส่วนสูง(ซม.)', 'ไซส์เสื้อ', 'เบอร์รองเท้า', 'อาการ/สุขภาพ', 'หมายเหตุ', 'เวลาบันทึก'],
+        ['ชื่อเล่น', 'รอบเดือน', 'วันเดือนปีที่ตรวจสุขภาพ', 'น้ำหนัก(กก.)', 'ส่วนสูง(ซม.)', 'ไซส์เสื้อ', 'เบอร์รองเท้า', 'อาการ/สุขภาพ', 'หมายเหตุ', 'เวลาบันทึก'],
         healths.map((r) => [
           r.role === 'kid'
             ? formatKidDisplayName(r.nickname, r.userId)
             : r.nickname,
-          r.monthKey,
+          formatThaiMonthYear(r.monthKey),
+          formatHealthCheckupDateThai(r),
           r.weightKg,
           r.heightCm,
           r.shirtSize || '-',
@@ -924,6 +1090,53 @@ export function SettingsPage({
           r.condition,
           r.note || '-',
           formatThaiDateTime(r.createdAt),
+        ])
+      );
+    } else if (reportCategory === 'health_summary') {
+      const fallbackMonthKey = formatLocalMonthKey(new Date());
+      const targetMonth =
+        selectedHealthSummaryMonthKey ||
+        healthMonthlySummaries[0]?.monthKey ||
+        fallbackMonthKey;
+      const targetSummary = healthMonthlySummaries.find(
+        (s) => s.monthKey === targetMonth
+      );
+      const items = targetSummary
+        ? targetSummary.items
+        : buildHealthMonthlySummaryItems(healths, targetMonth).items;
+      const summaryDateLabel = formatThaiFullDateFromKey(`${targetMonth}-02`);
+      const monthLabel = formatThaiMonthYear(targetMonth);
+      downloadCsv(
+        `barnhem-health-summary-${targetMonth}.csv`,
+        [
+          'รอบเดือน',
+          'วันที่สรุปส่งผู้จัดการ',
+          'ชื่อเล่น',
+          'PIN',
+          'สถานะการส่ง',
+          'วันเดือนปีที่ตรวจสุขภาพ',
+          'น้ำหนัก(กก.)',
+          'ส่วนสูง(ซม.)',
+          'BMI',
+          'ไซส์เสื้อ',
+          'เบอร์รองเท้า',
+          'สถานะสุขภาพ',
+          'หมายเหตุ',
+        ],
+        items.map((item) => [
+          monthLabel,
+          summaryDateLabel,
+          item.nickname,
+          item.userId,
+          item.submitted ? 'ส่งข้อมูลแล้ว' : 'ยังไม่ส่ง',
+          item.submitted ? item.checkupDateLabel : 'ยังไม่ส่งข้อมูล',
+          item.submitted ? item.weightKg : '-',
+          item.submitted ? item.heightCm : '-',
+          item.submitted ? item.bmi : '-',
+          item.submitted ? item.shirtSize : '-',
+          item.submitted && item.shoeSize ? item.shoeSize : '-',
+          item.submitted ? item.condition : '-',
+          item.note || '-',
         ])
       );
     } else if (reportCategory === 'attendance') {
@@ -979,10 +1192,19 @@ export function SettingsPage({
         ])
       );
     } else if (reportCategory === 'directory') {
+      const directoryRows = isMasterAdmin
+        ? memberPins
+        : BUILT_IN_USERS.map((u) => ({
+            pin: u.pin,
+            nickname: u.nickname,
+            role: u.role,
+            position: u.position,
+            hasMobile: u.hasMobile,
+          }));
       downloadCsv(
         `barnhem-members-${todayTag}.csv`,
         ['ชื่อ', 'ตำแหน่ง', 'ประเภทบัญชี', 'สถานะมือถือ', 'เช็กอินเช้า', 'PIN'],
-        BUILT_IN_USERS.map((u) => [
+        directoryRows.map((u) => [
           u.role === 'kid' ? formatKidDisplayName(u.nickname, u) : u.nickname,
           u.position,
           u.role === 'staff' ? 'ผู้ใหญ่/พี่เลี้ยง' : 'เด็ก',
@@ -1072,6 +1294,20 @@ export function SettingsPage({
               <TableProperties className="w-4 h-4" />
               <span>{isManager ? 'อนุมัติลา & สรุปข้อมูล' : 'ดูสรุปข้อมูลทั้งหมด'}</span>
             </button>
+            {isMasterAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('pins')}
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                  activeTab === 'pins'
+                    ? 'bg-[#4A2E20] text-white shadow-xs'
+                    : 'text-[#7C5C4C] hover:text-[#4A2E20]'
+                }`}
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>รหัสผ่านทุกคน</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1705,6 +1941,255 @@ export function SettingsPage({
       {/* TAB 2: Dedicated LINE Rich Menu Links & QR Code Designer */}
       {activeTab === 'links' && <RichMenuQrHub />}
 
+      {/* TAB 4: Creator-Only Live PIN Directory for Everyone */}
+      {isMasterAdmin && activeTab === 'pins' && (
+        <section className="rounded-3xl bg-white border-2 border-[#EDD8C7] p-4 sm:p-6 shadow-sm space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#F2E4D8]">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[#FFF3E8] border border-[#EAD5C3] text-[#4A2E20] flex items-center justify-center shrink-0">
+                <KeyRound className="w-5 h-5 text-[#D98A36]" />
+              </div>
+              <div>
+                <h2 className="text-lg font-bold text-[#4A2E20] font-display">
+                  สมุดรหัสผ่าน (PIN 4 หลัก) ของทุกคนในบ้าน
+                </h2>
+                <p className="text-xs text-[#7C5C4C] mt-0.5">
+                  แสดงรหัสล่าสุดแบบเรียลไทม์ทั้งสมาชิกหลัก, พี่เลี้ยงที่เปลี่ยนรหัสแล้ว และสมาชิกที่ลงทะเบียนใหม่ (ดูได้เฉพาะผู้สร้าง 1942)
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMaskAllPins((prev) => !prev)}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FFF3E8] border border-[#EAD5C3] text-xs font-bold text-[#4A2E20] inline-flex items-center gap-1.5 hover:bg-[#FFE8D6] cursor-pointer"
+              >
+                {maskAllPins ? (
+                  <>
+                    <Eye className="w-3.5 h-3.5 text-[#388575]" />
+                    <span>แสดงรหัสทั้งหมด</span>
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5 text-[#7C5C4C]" />
+                    <span>ซ่อนรหัสชั่วคราว</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadCreatorPins()}
+                disabled={loadingPins}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#287863] inline-flex items-center gap-1.5 hover:bg-[#D8F2E8] disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingPins ? 'animate-spin' : ''}`}
+                />
+                <span>รีเฟรชรหัสล่าสุด</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const todayTag = new Date().toISOString().slice(0, 10);
+                  downloadCsv(
+                    `barnhem-all-pins-${todayTag}.csv`,
+                    ['ชื่อ', 'ตำแหน่ง', 'ประเภทบัญชี', 'สถานะ', 'รหัส PIN ปัจจุบัน', 'รหัสเดิม'],
+                    memberPins.map((m) => [
+                      m.role === 'kid'
+                        ? formatKidDisplayName(m.nickname, m)
+                        : m.nickname,
+                      m.position,
+                      m.role === 'staff' ? 'ผู้ใหญ่/พี่เลี้ยง' : 'เด็ก',
+                      m.source === 'registered' ? 'ลงทะเบียนใหม่' : 'รายชื่อหลัก',
+                      m.pin,
+                      m.isPinChanged && m.defaultPin ? m.defaultPin : '-',
+                    ])
+                  );
+                }}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#388575] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#2E7062] cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>ดาวน์โหลด CSV</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Search & Group Filter */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `ทั้งหมด (${memberPins.length})` },
+                  {
+                    id: 'staff',
+                    label: `ผู้จัดการ / พี่เลี้ยง (${
+                      memberPins.filter((m) => m.role === 'staff').length
+                    })`,
+                  },
+                  {
+                    id: 'kids',
+                    label: `น้องๆ (${
+                      memberPins.filter((m) => m.role === 'kid').length
+                    })`,
+                  },
+                  {
+                    id: 'registered',
+                    label: `ลงทะเบียนใหม่ (${
+                      memberPins.filter((m) => m.source === 'registered').length
+                    })`,
+                  },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setPinGroupFilter(tab.id)}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    pinGroupFilter === tab.id
+                      ? 'bg-[#4A2E20] text-white shadow-xs'
+                      : 'bg-[#FFF3E8] text-[#7C5C4C] hover:text-[#4A2E20]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full md:w-72">
+              <Search className="w-4 h-4 text-[#9C7B68] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={pinSearch}
+                onChange={(e) => setPinSearch(e.target.value)}
+                placeholder="ค้นหาชื่อเล่น หรือ รหัส 4 หลัก..."
+                className="w-full min-h-[38px] rounded-xl border border-[#E6D0BE] bg-[#FFFDF9] pl-9 pr-8 py-1.5 text-xs sm:text-sm text-[#4A2E20] placeholder:text-[#B09280] focus:outline-none focus:border-[#D98A36]"
+              />
+              {pinSearch && (
+                <button
+                  type="button"
+                  onClick={() => setPinSearch('')}
+                  aria-label="ล้างคำค้นหา"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9C7B68] hover:text-[#4A2E20] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Member PIN Cards / Table */}
+          {filteredMemberPins.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#EAD5C3] bg-[#FFFDF9] py-10 text-center text-xs sm:text-sm text-[#7C5C4C]">
+              ไม่พบรายชื่อที่ตรงกับเงื่อนไขการค้นหา
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-[#F2E4D8]">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                  <tr>
+                    <th className="p-3 font-bold">ชื่อเล่น</th>
+                    <th className="p-3 font-bold">ตำแหน่ง / กลุ่ม</th>
+                    <th className="p-3 font-bold">มือถือ</th>
+                    <th className="p-3 font-bold">รหัสผ่าน (PIN 4 หลัก)</th>
+                    <th className="p-3 font-bold text-right">คัดลอก</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F2E4D8] bg-white">
+                  {filteredMemberPins.map((m) => {
+                    const isCopied = copiedPinKey === m.pin;
+                    return (
+                      <tr key={`${m.pin}-${m.nickname}`} className="hover:bg-[#FFFDF9]">
+                        <td className="p-3 font-bold text-[#4A2E20]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>
+                              {m.role === 'kid'
+                                ? formatKidDisplayName(m.nickname, m)
+                                : m.nickname}
+                            </span>
+                            {m.source === 'registered' && (
+                              <span className="rounded-md bg-[#EEF0FC] border border-[#C6C8F0] text-[#353775] px-1.5 py-0.5 text-[10px] font-bold">
+                                ลงทะเบียนใหม่
+                              </span>
+                            )}
+                            {m.isPinChanged && (
+                              <span className="rounded-md bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#92400E] px-1.5 py-0.5 text-[10px] font-bold">
+                                เปลี่ยนรหัสแล้ว
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-lg border text-[11px] font-bold ${
+                              m.role === 'staff'
+                                ? 'bg-[#E3F3EE] border-[#A7DACD] text-[#1F5A4F]'
+                                : m.position === 'พี่ใหญ่'
+                                ? 'bg-[#F3EAFF] border-[#D7C3F6] text-[#5B3A8C]'
+                                : m.position === 'พี่โต'
+                                ? 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
+                                : 'bg-[#FFF3E8] border-[#EAD5C3] text-[#8F6814]'
+                            }`}
+                          >
+                            {m.position}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          {m.hasMobile ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#DBEEFC] border border-[#A9D4F5] text-[#2E6FA3] text-[11px] font-bold">
+                              📱 มีมือถือ
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#F5EFEA] border border-[#E2D4C8] text-[#7C5C4C] text-[11px] font-semibold">
+                              ไม่มีมือถือ
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center justify-center rounded-xl bg-[#FFF6EC] border border-[#EAD5C3] px-3 py-1 font-mono text-sm sm:text-base font-extrabold tracking-[0.25em] text-[#4A2E20] tabular-nums">
+                              {maskAllPins ? '••••' : m.pin}
+                            </span>
+                            {!maskAllPins && m.isPinChanged && m.defaultPin && (
+                              <span className="text-[11px] text-[#8C6854]">
+                                (รหัสเดิม: {m.defaultPin})
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyMemberPin(m.pin)}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold border transition cursor-pointer ${
+                              isCopied
+                                ? 'bg-[#E6F7EE] border-[#A6DFC0] text-[#1E7A4D]'
+                                : 'bg-white hover:bg-[#FFF3E8] border-[#EAD5C3] text-[#4A2E20]'
+                            }`}
+                          >
+                            {isCopied ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>คัดลอกแล้ว</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>คัดลอก</span>
+                              </>
+                            )}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* TAB 3: All Reports Summary & CSV Export */}
       {activeTab === 'reports' && (
         <section className="rounded-3xl bg-white border-2 border-[#EDD8C7] p-4 sm:p-6 shadow-sm space-y-4">
@@ -1720,7 +2205,8 @@ export function SettingsPage({
                 <span>ดาวน์โหลด CSV / Excel</span>
               </button>
               {reportCategory !== 'directory' &&
-                reportCategory !== 'routine_penalties' && (
+                reportCategory !== 'routine_penalties' &&
+                reportCategory !== 'health_summary' && (
                 <button
                   type="button"
                   onClick={requestResetCurrentCategory}
@@ -1752,6 +2238,10 @@ export function SettingsPage({
                       { id: 'wakeup', label: `เช็กอินตื่นเช้า (${wakeups.length})` },
                       { id: 'shopping', label: `เบิกของใช้ (${supplies.length})` },
                       { id: 'health', label: `สุขภาพ (${healths.length})` },
+                      {
+                        id: 'health_summary',
+                        label: `สรุปสุขภาพวันที่ 2 (${healthMonthlySummaries.length})`,
+                      },
                       { id: 'attendance', label: `เข้า-ออกงาน (${attendances.length})` },
                       {
                         id: 'leave',
@@ -1816,6 +2306,35 @@ export function SettingsPage({
               </div>
             </div>
           </div>
+
+          {isManager &&
+            healthMonthlySummaries.length > 0 &&
+            reportCategory !== 'health_summary' && (() => {
+              const latest = healthMonthlySummaries[0];
+              return (
+                <div className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#1F5A4F]">
+                  <div>
+                    <span className="font-bold">
+                      📋 มีสรุปตรวจสุขภาพประจำเดือน {latest.monthLabel} (วันที่สรุป{' '}
+                      {formatThaiFullDateFromKey(latest.summaryDateKey)})
+                    </span>{' '}
+                    <span>
+                      · ส่งแล้ว {latest.submittedCount}/{latest.totalKids} คน
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedHealthSummaryMonthKey(latest.monthKey);
+                      setReportCategory('health_summary');
+                    }}
+                    className="px-3 py-1 rounded-xl bg-[#388575] text-white font-bold hover:bg-[#2E7062] cursor-pointer"
+                  >
+                    ดูสรุปสุขภาพวันที่ 2
+                  </button>
+                </div>
+              );
+            })()}
 
           {loadingReports ? (
             <div className="py-12 text-center text-sm text-[#7C5C4C]">
@@ -2010,7 +2529,8 @@ export function SettingsPage({
                   <thead className="bg-[#FFF3E8] text-[#4A2E20]">
                     <tr>
                       <th className="p-3 font-bold">ชื่อเล่น</th>
-                      <th className="p-3 font-bold">เดือน</th>
+                      <th className="p-3 font-bold">รอบเดือน</th>
+                      <th className="p-3 font-bold">วันเดือนปีที่ตรวจสุขภาพ</th>
                       <th className="p-3 font-bold">น้ำหนัก</th>
                       <th className="p-3 font-bold">ส่วนสูง</th>
                       <th className="p-3 font-bold">เสื้อ/รองเท้า</th>
@@ -2024,7 +2544,7 @@ export function SettingsPage({
                   <tbody className="divide-y divide-[#F2E4D8]">
                     {healths.length === 0 ? (
                       <tr>
-                        <td colSpan={10} className="p-6 text-center text-[#7C5C4C]">
+                        <td colSpan={11} className="p-6 text-center text-[#7C5C4C]">
                           ยังไม่มีข้อมูลสุขภาพประจำเดือน
                         </td>
                       </tr>
@@ -2044,8 +2564,11 @@ export function SettingsPage({
                                 ? formatKidDisplayName(row.nickname, row.userId)
                                 : row.nickname}
                             </td>
-                            <td className="p-3 tabular-nums text-[#7C5C4C]">
-                              {row.monthKey}
+                            <td className="p-3 whitespace-nowrap text-[#7C5C4C]">
+                              {formatThaiMonthYear(row.monthKey)}
+                            </td>
+                            <td className="p-3 whitespace-nowrap font-bold text-[#9C332D]">
+                              {formatHealthCheckupDateThai(row)}
                             </td>
                             <td className="p-3 tabular-nums">
                               {row.weightKg} กก.
@@ -2101,6 +2624,224 @@ export function SettingsPage({
                 </table>
               )}
 
+              {/* 3B. Health Monthly Summary (Archived on the 2nd of every month for Managers) */}
+              {reportCategory === 'health_summary' && (() => {
+                const nowDate = new Date();
+                const currentCalendarMonthKey = formatLocalMonthKey(nowDate);
+                const activeTargetCycle = getActiveHealthCycleState(nowDate).activeWindow;
+                const availableMonthKeys = Array.from(
+                  new Set([
+                    ...healthMonthlySummaries.map((s) => s.monthKey),
+                    ...healths
+                      .map((h) => h.monthKey)
+                      .filter((mk) => /^\d{4}-\d{2}$/.test(mk)),
+                    currentCalendarMonthKey,
+                    activeTargetCycle.monthKey,
+                  ])
+                ).sort((a, b) => b.localeCompare(a));
+
+                const targetMonthKey =
+                  selectedHealthSummaryMonthKey &&
+                  availableMonthKeys.includes(selectedHealthSummaryMonthKey)
+                    ? selectedHealthSummaryMonthKey
+                    : availableMonthKeys[0] || currentCalendarMonthKey;
+
+                const archivedSummary = healthMonthlySummaries.find(
+                  (s) => s.monthKey === targetMonthKey
+                );
+                const liveBuilt = buildHealthMonthlySummaryItems(
+                  healths,
+                  targetMonthKey
+                );
+                const displayItems = archivedSummary
+                  ? archivedSummary.items
+                  : liveBuilt.items;
+                const submittedCount = archivedSummary
+                  ? archivedSummary.submittedCount
+                  : liveBuilt.submittedCount;
+                const missingCount = archivedSummary
+                  ? archivedSummary.missingCount
+                  : liveBuilt.missingCount;
+                const totalKids = archivedSummary
+                  ? archivedSummary.totalKids
+                  : liveBuilt.totalKids;
+                const targetMonthLabel = formatThaiMonthYear(targetMonthKey);
+                const summaryDateLabel = formatThaiFullDateFromKey(
+                  `${targetMonthKey}-02`
+                );
+
+                const handleArchiveHealthSummaryNow = async () => {
+                  setSavingHealthSummary(true);
+                  setStatusMessage('');
+                  setErrorMessage('');
+                  try {
+                    await saveHealthMonthlySummary({
+                      monthKey: targetMonthKey,
+                      generatedBy: `${user.nickname} (สรุปส่งผู้จัดการ)`,
+                      logs: healths,
+                    });
+                    setSelectedHealthSummaryMonthKey(targetMonthKey);
+                    setStatusMessage(
+                      `บันทึกสรุปตรวจสุขภาพประจำเดือน ${targetMonthLabel} (วันที่สรุป ${summaryDateLabel}) ส่งผู้จัดการเรียบร้อยแล้ว`
+                    );
+                  } catch (err) {
+                    setErrorMessage(
+                      err instanceof Error
+                        ? err.message
+                        : 'สรุปข้อมูลสุขภาพประจำเดือนไม่สำเร็จ'
+                    );
+                  } finally {
+                    setSavingHealthSummary(false);
+                  }
+                };
+
+                return (
+                  <div className="p-3 sm:p-4 space-y-4 bg-[#FFFDF9]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F2E4D8]">
+                      <div>
+                        <div className="text-sm font-bold text-[#4A2E20]">
+                          สรุปข้อมูลตรวจสุขภาพประจำเดือน (จัดเก็บส่งผู้จัดการทุกวันที่ 2 ประจำเดือน)
+                        </div>
+                        <div className="text-xs text-[#7C5C4C] mt-0.5">
+                          เปิดให้เด็กลงทะเบียนล่วงหน้า 3 วันทำการ ก่อนวันที่ 1 ถึงวันที่ 1 · ระบบรวบรวมสรุปส่งให้ผู้จัดการทุกวันที่ 2 ของเดือนพร้อมวันเดือนปีที่ตรวจสุขภาพ
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingHealthSummary}
+                        onClick={() => void handleArchiveHealthSummaryNow()}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#388575] text-white text-xs font-bold hover:bg-[#2E7062] disabled:opacity-60 cursor-pointer"
+                      >
+                        {savingHealthSummary
+                          ? 'กำลังสรุปส่งผู้จัดการ...'
+                          : `สรุปส่งผู้จัดการเดี๋ยวนี้ (${targetMonthLabel})`}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {availableMonthKeys.map((mk) => {
+                        const isSaved = healthMonthlySummaries.some(
+                          (s) => s.monthKey === mk
+                        );
+                        return (
+                          <button
+                            key={mk}
+                            type="button"
+                            onClick={() => setSelectedHealthSummaryMonthKey(mk)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                              targetMonthKey === mk
+                                ? 'bg-[#FCE8EB] border-[#D65A69] text-[#8F2835]'
+                                : 'bg-white border-[#EAD5C3] text-[#7C5C4C] hover:text-[#4A2E20]'
+                            }`}
+                          >
+                            <span>{formatThaiMonthYear(mk)}</span>
+                            {isSaved && (
+                              <span className="rounded-md bg-[#E3F3EE] text-[#1F5A4F] px-1.5 py-0.5 text-[10px] font-bold">
+                                สรุปแล้ว
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="rounded-2xl bg-white border border-[#EAD5C3] p-3">
+                        <div className="text-[11px] text-[#7C5C4C]">รอบเดือน / วันสรุป</div>
+                        <div className="text-sm font-bold text-[#4A2E20] mt-0.5">
+                          {summaryDateLabel}
+                        </div>
+                      </div>
+                      <div className="rounded-2xl bg-white border border-[#EAD5C3] p-3">
+                        <div className="text-[11px] text-[#7C5C4C]">จำนวนน้องทั้งหมด</div>
+                        <div className="text-base font-extrabold text-[#4A2E20] tabular-nums mt-0.5">
+                          {totalKids} คน
+                        </div>
+                      </div>
+                      <div className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] p-3">
+                        <div className="text-[11px] text-[#1F5A4F]">ส่งตรวจสุขภาพแล้ว</div>
+                        <div className="text-base font-extrabold text-[#1F5A4F] tabular-nums mt-0.5">
+                          {submittedCount} คน
+                        </div>
+                      </div>
+                      <div className="rounded-2xl bg-[#FCE8EB] border border-[#EFAFB7] p-3">
+                        <div className="text-[11px] text-[#8F2835]">ยังไม่ส่งข้อมูล</div>
+                        <div className="text-base font-extrabold text-[#8F2835] tabular-nums mt-0.5">
+                          {missingCount} คน
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-xs font-semibold text-[#7C5C4C]">
+                      {archivedSummary
+                        ? `สถานะ: จัดเก็บสรุปส่งผู้จัดการแล้ว · วันที่สรุป ${summaryDateLabel} · โดย ${archivedSummary.generatedBy}`
+                        : `สถานะ: พรีวิวข้อมูลรอบเดือน ${targetMonthLabel} (ระบบจะจัดเก็บอัตโนมัติในวันที่ ${summaryDateLabel})`}
+                    </div>
+
+                    <div className="overflow-x-auto rounded-xl border border-[#EAD5C3] bg-white">
+                      <table className="w-full text-left text-xs sm:text-sm">
+                        <thead className="bg-[#FFF3E8] text-[#4A2E20]">
+                          <tr>
+                            <th className="p-2.5 font-bold">ชื่อเล่น</th>
+                            <th className="p-2.5 font-bold">สถานะ</th>
+                            <th className="p-2.5 font-bold">วันเดือนปีที่ตรวจสุขภาพ</th>
+                            <th className="p-2.5 font-bold">น้ำหนัก / ส่วนสูง</th>
+                            <th className="p-2.5 font-bold">BMI</th>
+                            <th className="p-2.5 font-bold">เสื้อ / รองเท้า</th>
+                            <th className="p-2.5 font-bold">สถานะสุขภาพ</th>
+                            <th className="p-2.5 font-bold">หมายเหตุ</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#F2E4D8]">
+                          {displayItems.map((item) => (
+                            <tr key={item.userId} className="hover:bg-[#FFFDF9]">
+                              <td className="p-2.5 font-bold text-[#4A2E20] whitespace-nowrap">
+                                {item.nickname}
+                              </td>
+                              <td className="p-2.5 whitespace-nowrap">
+                                {item.submitted ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#E3F3EE] border border-[#A7DACD] text-[#1F5A4F] text-[11px] font-bold">
+                                    ส่งแล้ว
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-[11px] font-bold">
+                                    ยังไม่ส่ง
+                                  </span>
+                                )}
+                              </td>
+                              <td className="p-2.5 whitespace-nowrap font-bold text-[#9C332D]">
+                                {item.submitted ? item.checkupDateLabel : 'ยังไม่ส่งข้อมูล'}
+                              </td>
+                              <td className="p-2.5 tabular-nums whitespace-nowrap">
+                                {item.submitted
+                                  ? `${item.weightKg} กก. / ${item.heightCm} ซม.`
+                                  : '-'}
+                              </td>
+                              <td className="p-2.5 tabular-nums font-semibold">
+                                {item.submitted ? item.bmi : '-'}
+                              </td>
+                              <td className="p-2.5 whitespace-nowrap text-xs text-[#7C5C4C]">
+                                {item.submitted
+                                  ? `${item.shirtSize} / ${
+                                      item.shoeSize ? `เบอร์ ${item.shoeSize}` : '-'
+                                    }`
+                                  : '-'}
+                              </td>
+                              <td className="p-2.5 text-xs">
+                                {item.submitted ? item.condition : '-'}
+                              </td>
+                              <td className="p-2.5 text-xs text-[#7C5C4C]">
+                                {item.note || '-'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* 4. Staff Attendance */}
               {reportCategory === 'attendance' && (
                 <table className="w-full text-left text-xs sm:text-sm">
@@ -2143,10 +2884,73 @@ export function SettingsPage({
                           </td>
                           <td className="p-3 font-bold text-[#4A2E20]">
                             {row.nickname}
-                            {row.shiftLabel && (
-                              <div className="text-[11px] font-normal text-[#7C5C4C]">
-                                {row.shiftLabel}
+                            {editingAttendanceId === row.id ? (
+                              <div className="mt-1.5 space-y-1.5 font-normal">
+                                <div className="flex flex-wrap gap-1">
+                                  {[
+                                    'กะ A (05:30-13:30)',
+                                    'กะ B (07:00-15:00)',
+                                    'กะ C (09:00-17:00)',
+                                    'กะ D (15:00-23:00)',
+                                  ].map((preset) => (
+                                    <button
+                                      key={preset}
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingAttendanceShift(preset)
+                                      }
+                                      className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border transition-all ${
+                                        editingAttendanceShift === preset
+                                          ? 'bg-[#388575] border-[#287863] text-white'
+                                          : 'bg-[#FFFDF9] border-[#E8D5C4] text-[#5C3A21] hover:bg-[#FFF3E8]'
+                                      }`}
+                                    >
+                                      {preset.split(' ')[0]} {preset.split(' ')[1]}
+                                    </button>
+                                  ))}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={editingAttendanceShift}
+                                    onChange={(e) =>
+                                      setEditingAttendanceShift(e.target.value)
+                                    }
+                                    maxLength={160}
+                                    placeholder="ระบุกะงาน..."
+                                    className="min-w-[170px] flex-1 rounded-lg border border-[#D8BFA9] bg-white px-2.5 py-1 text-xs text-[#4A2E20] focus:outline-none focus:border-[#388575]"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={savingAttendanceShift}
+                                    onClick={() =>
+                                      void handleSaveAttendanceShift(row)
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-[#388575] text-white text-[11px] font-bold hover:bg-[#2C6B5E] disabled:opacity-50"
+                                  >
+                                    {savingAttendanceShift
+                                      ? 'กำลังบันทึก...'
+                                      : 'บันทึก'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingAttendanceShift}
+                                    onClick={() => {
+                                      setEditingAttendanceId('');
+                                      setEditingAttendanceShift('');
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-white border border-[#E2CBB8] text-[#7C5C4C] text-[11px] font-bold hover:bg-[#FFF8F1]"
+                                  >
+                                    ยกเลิก
+                                  </button>
+                                </div>
                               </div>
+                            ) : (
+                              row.shiftLabel && (
+                                <div className="text-[11px] font-normal text-[#7C5C4C]">
+                                  {row.shiftLabel}
+                                </div>
+                              )
                             )}
                           </td>
                           <td className="p-3 font-semibold text-[#388575]">
@@ -2159,14 +2963,29 @@ export function SettingsPage({
                             {formatThaiDateTime(row.createdAt)}
                           </td>
                           <td className="p-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => requestDeleteAttendanceRow(row)}
-                              className="px-2.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>ลบ</span>
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingAttendanceId(row.id);
+                                  setEditingAttendanceShift(
+                                    row.shiftLabel || 'กะ A (05:30-13:30)'
+                                  );
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-[#287863] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#D8F2E8]"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>แก้ไขกะ</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => requestDeleteAttendanceRow(row)}
+                                className="px-2.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>ลบ</span>
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -2701,7 +3520,7 @@ export function SettingsPage({
                 );
               })()}
 
-              {/* 7. 21-User Directory & Mobile Ownership Table (Excludes 1942) */}
+              {/* 7. Member Directory & Mobile Ownership Table (Excludes 1942) */}
               {reportCategory === 'directory' && (
                 <table className="w-full text-left text-xs sm:text-sm">
                   <thead className="bg-[#FFF3E8] text-[#4A2E20]">
@@ -2714,8 +3533,8 @@ export function SettingsPage({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F2E4D8]">
-                    {BUILT_IN_USERS.map((u) => (
-                      <tr key={u.pin} className="hover:bg-[#FFFDF9]">
+                    {(isMasterAdmin ? memberPins : BUILT_IN_USERS).map((u) => (
+                      <tr key={`${u.pin}-${u.nickname}`} className="hover:bg-[#FFFDF9]">
                         <td className="p-3 font-bold text-[#4A2E20]">
                           {u.role === 'kid'
                             ? formatKidDisplayName(u.nickname, u)

@@ -301,4 +301,31 @@ export const PAGE_PASTEL_THEMES: Record<
       glowColor: '#FFF3E8',
     },
   },
+
+  // 9. เกมพาสเทลสอยดาวคริสต์มาส BARNHEM
+  'star-game': {
+    name: 'คริสต์มาสพาสเทล',
+    pageBg: 'bg-[#FFF5F2]',
+    cardClass: 'bg-white border-[#F2CFD6]',
+    softSurface: 'bg-[#FCE8EB]',
+    accentText: 'text-[#C84B59]',
+    filledBox: 'bg-[#FCE8EB] border-[#D65A69] text-[#C84B59]',
+    emptyBox: 'bg-[#FFF9F2] border-[#E6D0BE] text-[#D6C1AF]',
+    emptyDot: 'bg-[#DEC9B8]',
+    keyClass:
+      'bg-[#FFF9F2] border-[#EAD5C3] hover:bg-[#FFF0E2] hover:border-[#D98A36]',
+    keyPawColor: 'text-[#EAD5C3]',
+    actionKeyClass: 'bg-[#FFF3E8] border-[#EAD5C3] hover:bg-[#FFE8D6]',
+    primaryBtn: 'bg-[#D65A69] hover:bg-[#C24A59] text-white',
+    inputClass: 'bg-[#FFF9F2] border-[#E6D0BE] focus:border-[#D65A69]',
+    dividerClass: 'border-[#F2E4D8]',
+    doorFrameStyle: {
+      frameBg: '#F7B7C8',
+      leafBg: '#FFD9E3',
+      panelBg: '#FFF5F8',
+      panelBorder: '#E796AC',
+      stepBg: '#EEA1B6',
+      glowColor: '#FFE6EE',
+    },
+  },
 };

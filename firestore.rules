@@ -25,7 +25,9 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isPin(userId);
-      allow list: if false;
+      allow list: if resource.data.userId >= '0000'
+        && resource.data.userId <= '9999'
+        && resource.data.role in ['kid', 'staff'];
       allow create: if isPin(userId)
         && userId != '1942'
         && !exists(/databases/$(database)/documents/users/$(userId))
@@ -100,7 +102,7 @@ service cloud.firestore {
       allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
       allow create: if logId.size() <= 128
         && request.resource.data.keys().hasAll(['userId', 'nickname', 'role', 'weightKg', 'heightCm', 'condition', 'note', 'monthKey', 'createdAt'])
-        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'role', 'weightKg', 'heightCm', 'shirtSize', 'shoeSize', 'condition', 'conditions', 'photoDataUrl', 'note', 'monthKey', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'role', 'weightKg', 'heightCm', 'shirtSize', 'shoeSize', 'condition', 'conditions', 'photoDataUrl', 'note', 'monthKey', 'checkupDate', 'createdAt'])
         && isPin(request.resource.data.userId)
         && request.resource.data.userId != '0000'
         && request.resource.data.role in ['kid', 'staff']
@@ -110,6 +112,7 @@ service cloud.firestore {
         && (!('photoDataUrl' in request.resource.data.keys()) || (request.resource.data.photoDataUrl is string && request.resource.data.photoDataUrl.size() <= 450000))
         && request.resource.data.note is string && request.resource.data.note.size() <= 500
         && request.resource.data.monthKey is string && request.resource.data.monthKey.size() == 7
+        && (!('checkupDate' in request.resource.data.keys()) || (request.resource.data.checkupDate is string && request.resource.data.checkupDate.size() == 10 && request.resource.data.checkupDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
         && request.resource.data.createdAt == request.time;
       allow update: if false;
       allow delete: if logId.size() <= 128;
@@ -127,7 +130,13 @@ service cloud.firestore {
         && request.resource.data.deviceMode in ['iphone', 'android']
         && request.resource.data.note is string && request.resource.data.note.size() <= 300
         && request.resource.data.createdAt == request.time;
-      allow update: if false;
+      allow update: if attendanceId.size() <= 128
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shiftLabel'])
+        && request.resource.data.shiftLabel is string
+        && request.resource.data.shiftLabel.size() <= 160
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.actionType == resource.data.actionType
+        && request.resource.data.createdAt == resource.data.createdAt;
       allow delete: if attendanceId.size() <= 128;
     }
 
@@ -464,6 +473,239 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time;
       allow update: if false;
       allow delete: if isValidTrashDutyLogId(logId);
+    }
+
+    function isValidHealthMonthKey(val) {
+      return val is string
+        && val.size() == 7
+        && val.matches('^[0-9]{4}-[0-9]{2}$');
+    }
+
+    function isValidHealthMonthlySummary(data, monthKey) {
+      return data.keys().hasAll(['monthKey', 'monthLabel', 'summaryDateKey', 'generatedAtMs', 'generatedBy', 'totalKids', 'submittedCount', 'missingCount', 'items', 'updatedAt'])
+        && data.keys().hasOnly(['monthKey', 'monthLabel', 'summaryDateKey', 'generatedAtMs', 'generatedBy', 'totalKids', 'submittedCount', 'missingCount', 'items', 'createdAt', 'updatedAt'])
+        && data.monthKey == monthKey
+        && data.monthLabel is string && data.monthLabel.size() >= 1 && data.monthLabel.size() <= 80
+        && data.summaryDateKey is string && data.summaryDateKey.size() == 10 && data.summaryDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.generatedAtMs is number && data.generatedAtMs > 0
+        && data.generatedBy is string && data.generatedBy.size() >= 1 && data.generatedBy.size() <= 80
+        && data.totalKids is number && data.totalKids >= 0 && data.totalKids <= 200
+        && data.submittedCount is number && data.submittedCount >= 0 && data.submittedCount <= 200
+        && data.missingCount is number && data.missingCount >= 0 && data.missingCount <= 200
+        && data.items is list && data.items.size() <= 100
+        && (data.items.size() == 0 || data.items[0] is map);
+    }
+
+    match /health_monthly_summaries/{monthKey} {
+      allow get: if isValidHealthMonthKey(monthKey);
+      allow list: if resource.data.monthKey >= '2000-01' && resource.data.monthKey <= '2099-12';
+      allow create: if isValidHealthMonthKey(monthKey)
+        && isValidHealthMonthlySummary(request.resource.data, monthKey)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidHealthMonthKey(monthKey)
+        && isValidHealthMonthlySummary(request.resource.data, monthKey)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['monthLabel', 'summaryDateKey', 'generatedAtMs', 'generatedBy', 'totalKids', 'submittedCount', 'missingCount', 'items', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    function isValidStarRoundKey(val) {
+      return val is string
+        && val.size() == 10
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidStarAdjId(val) {
+      return val is string
+        && val.size() == 15
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}$');
+    }
+
+    function isValidStarCouponId(val) {
+      return val is string
+        && val.size() >= 8
+        && val.size() <= 96
+        && val.matches('^[A-Za-z0-9_-]+$');
+    }
+
+    function isValidStarGameConfig(data) {
+      return data.keys().hasAll(['creatorPin', 'creatorName', 'sundayStart', 'sundayEnd', 'forceOpenForTest', 'prizes', 'updatedByPin', 'updatedAt'])
+        && data.keys().hasOnly(['creatorPin', 'creatorName', 'monthlyOpenDate', 'sundayStart', 'sundayEnd', 'forceOpenForTest', 'prizes', 'updatedByPin', 'createdAt', 'updatedAt'])
+        && isPin(data.creatorPin)
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 60
+        && (!('monthlyOpenDate' in data.keys()) || isValidStarRoundKey(data.monthlyOpenDate))
+        && data.sundayStart is string && data.sundayStart.size() == 5 && data.sundayStart.matches('^[0-9]{2}:[0-9]{2}$')
+        && data.sundayEnd is string && data.sundayEnd.size() == 5 && data.sundayEnd.matches('^[0-9]{2}:[0-9]{2}$')
+        && data.forceOpenForTest is bool
+        && data.prizes is list && data.prizes.size() <= 40
+        && (data.prizes.size() == 0 || data.prizes[0] is map)
+        && isPin(data.updatedByPin);
+    }
+
+    match /star_game_config/{docId} {
+      allow get: if docId == 'settings';
+      allow list: if false;
+      allow create: if docId == 'settings'
+        && !exists(/databases/$(database)/documents/star_game_config/settings)
+        && isValidStarGameConfig(request.resource.data)
+        && request.resource.data.creatorPin == '1942'
+        && request.resource.data.updatedByPin == '1942'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if docId == 'settings'
+        && isValidStarGameConfig(request.resource.data)
+        && request.resource.data.creatorPin == resource.data.creatorPin
+        && request.resource.data.updatedByPin == resource.data.creatorPin
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    function isValidStarAdjustment(data, adjId) {
+      return data.keys().hasAll(['id', 'roundKey', 'userId', 'nickname', 'deltaDraws', 'note', 'updatedByCreatorPin', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'roundKey', 'userId', 'nickname', 'deltaDraws', 'note', 'updatedByCreatorPin', 'createdAt', 'updatedAt'])
+        && data.id == adjId
+        && isValidStarRoundKey(data.roundKey)
+        && isPin(data.userId)
+        && data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 60
+        && data.deltaDraws is number && data.deltaDraws >= -10 && data.deltaDraws <= 20
+        && data.note is string && data.note.size() <= 200
+        && isPin(data.updatedByCreatorPin)
+        && exists(/databases/$(database)/documents/star_game_config/settings)
+        && data.updatedByCreatorPin == get(/databases/$(database)/documents/star_game_config/settings).data.creatorPin;
+    }
+
+    match /star_game_adjustments/{adjId} {
+      allow get: if isValidStarAdjId(adjId);
+      allow list: if resource.data.roundKey >= '2020-01-01' && resource.data.roundKey <= '2099-12-31';
+      allow create: if isValidStarAdjId(adjId)
+        && !exists(/databases/$(database)/documents/star_game_adjustments/$(adjId))
+        && isValidStarAdjustment(request.resource.data, adjId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidStarAdjId(adjId)
+        && isValidStarAdjustment(request.resource.data, adjId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.roundKey == resource.data.roundKey
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    function isValidStarGameRound(data, roundKey) {
+      return data.keys().hasAll(['roundKey', 'totalQuotaStars', 'stars', 'usedDrawsByPin', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['roundKey', 'totalQuotaStars', 'stars', 'usedDrawsByPin', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.roundKey == roundKey
+        && data.totalQuotaStars is number && data.totalQuotaStars >= 0 && data.totalQuotaStars <= 100
+        && data.stars is list && data.stars.size() <= 100
+        && (data.stars.size() == 0 || data.stars[0] is map)
+        && data.usedDrawsByPin is map && data.usedDrawsByPin.size() <= 50
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 60;
+    }
+
+    match /star_game_rounds/{roundKey} {
+      allow get: if isValidStarRoundKey(roundKey);
+      allow list: if resource.data.roundKey >= '2020-01-01' && resource.data.roundKey <= '2099-12-31';
+      allow create: if isValidStarRoundKey(roundKey)
+        && !exists(/databases/$(database)/documents/star_game_rounds/$(roundKey))
+        && isValidStarGameRound(request.resource.data, roundKey)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidStarRoundKey(roundKey)
+        && isValidStarGameRound(request.resource.data, roundKey)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    function isValidStarCouponCreate(data, couponId) {
+      return data.keys().hasAll(['id', 'roundKey', 'starNumber', 'userId', 'nickname', 'prizeId', 'prizeTitle', 'prizeEmoji', 'status', 'wonAtMs', 'redeemedAtMs', 'redeemedByCreatorPin', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'roundKey', 'starNumber', 'userId', 'nickname', 'prizeId', 'prizeTitle', 'prizeEmoji', 'status', 'wonAtMs', 'redeemedAtMs', 'redeemedByCreatorPin', 'createdAt', 'updatedAt'])
+        && data.id == couponId
+        && isValidStarRoundKey(data.roundKey)
+        && data.starNumber is number && data.starNumber >= 1 && data.starNumber <= 100
+        && isPin(data.userId)
+        && data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 60
+        && data.prizeId is string && data.prizeId.size() >= 1 && data.prizeId.size() <= 64
+        && data.prizeTitle is string && data.prizeTitle.size() >= 1 && data.prizeTitle.size() <= 120
+        && data.prizeEmoji is string && data.prizeEmoji.size() >= 1 && data.prizeEmoji.size() <= 16
+        && data.status == 'available'
+        && data.wonAtMs is number && data.wonAtMs > 0
+        && data.redeemedAtMs == 0
+        && data.redeemedByCreatorPin == '';
+    }
+
+    match /star_game_coupons/{couponId} {
+      allow get: if isValidStarCouponId(couponId);
+      allow list: if (resource.data.roundKey >= '2020-01-01' && resource.data.roundKey <= '2099-12-31')
+        || (resource.data.userId >= '0000' && resource.data.userId <= '9999');
+      allow create: if isValidStarCouponId(couponId)
+        && !exists(/databases/$(database)/documents/star_game_coupons/$(couponId))
+        && isValidStarCouponCreate(request.resource.data, couponId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidStarCouponId(couponId)
+        && resource.data.status == 'available'
+        && request.resource.data.status == 'redeemed'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'redeemedAtMs', 'redeemedByCreatorPin', 'updatedAt'])
+        && exists(/databases/$(database)/documents/star_game_config/settings)
+        && request.resource.data.redeemedByCreatorPin == get(/databases/$(database)/documents/star_game_config/settings).data.creatorPin
+        && request.resource.data.redeemedAtMs is number && request.resource.data.redeemedAtMs > 0
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    function isValidStarGameBank(data, userId) {
+      return data.keys().hasAll(['userId', 'nickname', 'cycleStartDate', 'resetForEventDate', 'earnedWeeklyDraws', 'manualBonusDraws', 'usedDraws', 'creditedWeekKeys', 'evaluatedPenaltyWeekKeys', 'updatedByCreatorPin', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'nickname', 'cycleStartDate', 'resetForEventDate', 'earnedWeeklyDraws', 'manualBonusDraws', 'usedDraws', 'creditedWeekKeys', 'evaluatedPenaltyWeekKeys', 'updatedByCreatorPin', 'createdAt', 'updatedAt'])
+        && data.userId == userId
+        && data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 60
+        && isValidStarRoundKey(data.cycleStartDate)
+        && data.resetForEventDate is string && data.resetForEventDate.size() <= 10
+        && data.earnedWeeklyDraws is number && data.earnedWeeklyDraws >= 0 && data.earnedWeeklyDraws <= 20
+        && data.manualBonusDraws is number && data.manualBonusDraws >= -10 && data.manualBonusDraws <= 20
+        && data.usedDraws is number && data.usedDraws >= 0 && data.usedDraws <= 50
+        && data.creditedWeekKeys is list && data.creditedWeekKeys.size() <= 20
+        && (data.creditedWeekKeys.size() == 0 || data.creditedWeekKeys[0] is string)
+        && data.evaluatedPenaltyWeekKeys is list && data.evaluatedPenaltyWeekKeys.size() <= 20
+        && (data.evaluatedPenaltyWeekKeys.size() == 0 || data.evaluatedPenaltyWeekKeys[0] is string)
+        && data.updatedByCreatorPin is string && data.updatedByCreatorPin.size() <= 4;
+    }
+
+    function isCreatorBankOverride(data) {
+      return isPin(data.updatedByCreatorPin)
+        && exists(/databases/$(database)/documents/star_game_config/settings)
+        && data.updatedByCreatorPin == get(/databases/$(database)/documents/star_game_config/settings).data.creatorPin;
+    }
+
+    match /star_game_banks/{userId} {
+      allow get: if isPin(userId);
+      allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
+      allow create: if isPin(userId)
+        && !exists(/databases/$(database)/documents/star_game_banks/$(userId))
+        && isValidStarGameBank(request.resource.data, userId)
+        && (request.resource.data.manualBonusDraws == 0 || isCreatorBankOverride(request.resource.data))
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isPin(userId)
+        && isValidStarGameBank(request.resource.data, userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          request.resource.data.manualBonusDraws == resource.data.manualBonusDraws
+          || isCreatorBankOverride(request.resource.data)
+          || (
+            request.resource.data.manualBonusDraws == 0
+            && request.resource.data.earnedWeeklyDraws == 0
+            && request.resource.data.usedDraws == 0
+            && request.resource.data.resetForEventDate != ''
+          )
+        )
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
     }
   }
 }
