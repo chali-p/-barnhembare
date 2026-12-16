@@ -300,10 +300,18 @@ export function formatKidDisplayName(
 
 export type SchoolMode = 'normal' | 'school_holiday';
 
+export type AttendanceVerificationMode = 'photo' | 'board_code';
+export type AttendanceVerificationMethod = 'photo' | 'board_code' | 'forgot_tap';
+export type AttendanceApprovalStatus = 'approved' | 'pending' | 'rejected';
+
 export interface RosterModeConfig {
   schoolMode: SchoolMode;
   weekendSchool: boolean;
   clearedLateKeys?: string[];
+  attendanceVerificationMode?: AttendanceVerificationMode;
+  dailyBoardCode?: string;
+  dailyBoardCodeDate?: string;
+  dailyBoardCodeUpdatedAtMs?: number;
   updatedByPin?: string;
   updatedAt?: unknown;
 }
@@ -513,6 +521,14 @@ export interface StaffAttendanceRecord {
   photoDataUrl: string;
   deviceMode: DeviceMode;
   note: string;
+  verificationMethod?: AttendanceVerificationMethod;
+  boardCodeUsed?: string;
+  approvalStatus?: AttendanceApprovalStatus;
+  adjustedTimeStr?: string;
+  adjustedTimestampMs?: number;
+  reviewedByPin?: string;
+  reviewedAtMs?: number;
+  linkedLeaveId?: string;
   createdAt?: { seconds: number; nanoseconds: number } | Date | null;
 }
 

@@ -246,7 +246,7 @@
     },
     "StaffAttendance": {
       "title": "StaffAttendance",
-      "description": "Staff clock-in, clock-out, night watch, emergency leave, and off-hours driving log with photo",
+      "description": "Staff clock-in, clock-out, night watch, emergency leave, and off-hours driving log with photo, board code, or forgot-tap approval",
       "type": "object",
       "properties": {
         "userId": {
@@ -274,7 +274,6 @@
         },
         "photoDataUrl": {
           "type": "string",
-          "minLength": 20,
           "maxLength": 450000
         },
         "deviceMode": {
@@ -284,6 +283,36 @@
         "note": {
           "type": "string",
           "maxLength": 300
+        },
+        "verificationMethod": {
+          "type": "string",
+          "enum": ["photo", "board_code", "forgot_tap"]
+        },
+        "boardCodeUsed": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "approvalStatus": {
+          "type": "string",
+          "enum": ["approved", "pending", "rejected"]
+        },
+        "adjustedTimeStr": {
+          "type": "string",
+          "maxLength": 5
+        },
+        "adjustedTimestampMs": {
+          "type": "number"
+        },
+        "reviewedByPin": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "reviewedAtMs": {
+          "type": "number"
+        },
+        "linkedLeaveId": {
+          "type": "string",
+          "maxLength": 128
         },
         "createdAt": {
           "type": "string",

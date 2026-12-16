@@ -2,10 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
-  Car,
   CheckCircle2,
   Clock,
   Edit3,
+  Hash,
+  LifeBuoy,
   Lock,
   LogIn,
   LogOut,
@@ -28,8 +29,11 @@ import {
   deleteOtRedemption,
   deleteStaffAttendance,
   deleteStaffLeaveRecord,
+  reconcileTodayFalsePositiveAutoLate,
   recordAutoLateLeaveDeduction,
   reviewOtRedemption,
+  rotateDailyBoardCode,
+  saveAttendanceVerificationMode,
   saveRosterMode,
   startDriverSession,
   stopDriverSession,
@@ -44,6 +48,8 @@ import {
   updateOtLogByAdmin,
 } from '../firebase';
 import {
+  AttendanceVerificationMethod,
+  AttendanceVerificationMode,
   BarnhemUser,
   DeviceMode,
   DriverStatusConfig,
@@ -64,6 +70,7 @@ import {
   countLeaveDaysUsedInYear,
   evaluateLateStaffForDate,
   formatStaffList,
+  getEffectiveAttendanceTimestampMs,
   getPersonalDutyForDate,
   getShiftDeadlineMsForDate,
   getStaffDisplayName,
@@ -72,6 +79,7 @@ import {
   resolveLeaveStaffKey,
   resolveStaffKey,
 } from '../utils/rosterSchedule';
+import { AttendanceVerificationModeCard } from './AttendanceVerificationModeCard';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { CameraCapture } from './CameraCapture';
 import { ChangePinButton } from './ChangePinModal';
@@ -85,16 +93,6 @@ interface AttendancePageProps {
 }
 
 type AttendanceAction = StaffAttendanceRecord['actionType'];
-
-function getRecordTimestampMs(
-  val?: { seconds: number; nanoseconds?: number; toMillis?: () => number } | Date | null
-): number {
-  if (!val) return 0;
-  if (val instanceof Date) return val.getTime();
-  if (typeof val.toMillis === 'function') return val.toMillis();
-  if (typeof val.seconds === 'number') return val.seconds * 1000;
-  return 0;
-}
 
 function getLocalDateKey(ms: number): string {
   const d = new Date(ms);
@@ -183,6 +181,7 @@ export function AttendancePage({
   const [rawPhotoDataUrl, setRawPhotoDataUrl] = useState('');
   const [photoDataUrl, setPhotoDataUrl] = useState('');
   const [stampingPhoto, setStampingPhoto] = useState(false);
+  const [boardCodeInput, setBoardCodeInput] = useState('');
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -193,6 +192,8 @@ export function AttendancePage({
   const [rosterMode, setRosterMode] =
     useState<RosterModeConfig>(DEFAULT_ROSTER_MODE);
   const [savingMode, setSavingMode] = useState(false);
+  const [savingVerificationMode, setSavingVerificationMode] = useState(false);
+  const [rotatingBoardCode, setRotatingBoardCode] = useState(false);
   const [allLeaves, setAllLeaves] = useState<StaffLeaveRecord[]>([]);
   const [history, setHistory] = useState<StaffAttendanceRecord[]>([]);
   const [myUserHistory, setMyUserHistory] = useState<StaffAttendanceRecord[]>(
@@ -215,7 +216,7 @@ export function AttendancePage({
   const [otDriverTarget, setOtDriverTarget] = useState<'kook' | 'kik'>(
     staffKey === 'kik' ? 'kik' : 'kook'
   );
-  const [otStepMode, setOtStepMode] = useState<'start' | 'stop'>('start');
+  const [otDirectBusy, setOtDirectBusy] = useState(false);
 
   // Manager OT Redemption Approval & OT Edit state
   const [reviewingRedeemId, setReviewingRedeemId] = useState('');
@@ -229,8 +230,21 @@ export function AttendancePage({
   const [subscriptionsReady, setSubscriptionsReady] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [adminTestUnlock, setAdminTestUnlock] = useState(false);
+  const [earlyTapCount, setEarlyTapCount] = useState(0);
+  const [earlyClockInUnlocked, setEarlyClockInUnlocked] = useState(false);
+  const earlyTapTimerRef = useRef<number | null>(null);
   const [autoLateSyncError, setAutoLateSyncError] = useState('');
   const processedLateKeysRef = useRef<Set<string>>(new Set());
+
+  const primaryVerificationMode: AttendanceVerificationMode =
+    rosterMode.attendanceVerificationMode === 'board_code'
+      ? 'board_code'
+      : 'photo';
+
+  useEffect(() => {
+    setBoardCodeInput('');
+    setErrorMsg('');
+  }, [primaryVerificationMode]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -242,11 +256,6 @@ export function AttendancePage({
       setOtDriverTarget(staffKey);
     }
   }, [staffKey]);
-
-  useEffect(() => {
-    setJustSubmittedActions(new Set());
-    setOptimisticClockInMs(null);
-  }, [user.userId]);
 
   useEffect(() => {
     setLoadingRoster(true);
@@ -330,7 +339,23 @@ export function AttendancePage({
   }, [user.userId, isMasterAdmin]);
 
   const todayStr = getLocalDateKey(nowMs);
+
+  useEffect(() => {
+    setJustSubmittedActions(new Set());
+    setOptimisticClockInMs(null);
+    setEarlyTapCount(0);
+    setEarlyClockInUnlocked(false);
+    if (earlyTapTimerRef.current) {
+      window.clearTimeout(earlyTapTimerRef.current);
+      earlyTapTimerRef.current = null;
+    }
+  }, [user.userId, todayStr]);
+
   const currentYear = new Date(nowMs).getFullYear();
+  const nowDate = new Date(nowMs);
+  const currentTotalMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
+  const inNightWatchWindow =
+    currentTotalMinutes >= 0 && currentTotalMinutes <= 240;
 
   const normalRoster = useMemo(
     () =>
@@ -338,8 +363,9 @@ export function AttendancePage({
         dateStr: todayStr,
         rosterMode,
         absentStaffKey: null,
+        isEarlyMorningNightWatchWindow: inNightWatchWindow,
       }),
-    [todayStr, rosterMode]
+    [todayStr, rosterMode, inNightWatchWindow]
   );
 
   const effectiveRoster = useMemo(
@@ -348,14 +374,20 @@ export function AttendancePage({
         dateStr: todayStr,
         rosterMode,
         approvedLeaves: allLeaves,
+        isEarlyMorningNightWatchWindow: inNightWatchWindow,
       }),
-    [todayStr, rosterMode, allLeaves]
+    [todayStr, rosterMode, allLeaves, inNightWatchWindow]
   );
 
   const personalDuty = useMemo(() => {
     if (!staffKey) return null;
-    return getPersonalDutyForDate(staffKey, effectiveRoster, normalRoster);
-  }, [staffKey, effectiveRoster, normalRoster]);
+    return getPersonalDutyForDate(
+      staffKey,
+      effectiveRoster,
+      normalRoster,
+      inNightWatchWindow
+    );
+  }, [staffKey, effectiveRoster, normalRoster, inNightWatchWindow]);
 
   const myRecords = useMemo(() => {
     const map = new Map<string, StaffAttendanceRecord>();
@@ -375,15 +407,18 @@ export function AttendancePage({
     }
     return Array.from(map.values()).sort(
       (a, b) =>
-        (b.createdAt === null ? nowMs : getRecordTimestampMs(b.createdAt)) -
-        (a.createdAt === null ? nowMs : getRecordTimestampMs(a.createdAt))
+        (getEffectiveAttendanceTimestampMs(b) ||
+          (b.createdAt === null ? nowMs : 0)) -
+        (getEffectiveAttendanceTimestampMs(a) ||
+          (a.createdAt === null ? nowMs : 0))
     );
   }, [myUserHistory, history, staffKey, user.userId, user.nickname, nowMs]);
 
   const emergencyUsedThisYear = useMemo(() => {
     return myRecords.filter((rec) => {
       if (rec.actionType !== 'emergency_leave') return false;
-      const ms = getRecordTimestampMs(rec.createdAt);
+      if (rec.approvalStatus === 'rejected') return false;
+      const ms = getEffectiveAttendanceTimestampMs(rec);
       if (!ms) return false;
       return new Date(ms).getFullYear() === currentYear;
     }).length;
@@ -393,14 +428,16 @@ export function AttendancePage({
 
   const activeClockInMs = useMemo(() => {
     const todayBoundaries = myRecords
+      .filter((r) => r.approvalStatus !== 'rejected')
       .map((r) => ({
         r,
         ms:
-          r.createdAt === null
+          getEffectiveAttendanceTimestampMs(r) ||
+          (r.createdAt === null
             ? r.actionType === 'clock_in' && optimisticClockInMs !== null
               ? optimisticClockInMs
               : nowMs
-            : getRecordTimestampMs(r.createdAt),
+            : 0),
       }))
       .filter(
         (x) =>
@@ -442,9 +479,11 @@ export function AttendancePage({
   const hasClockedInToday = useMemo(() => {
     if (justSubmittedActions.has('clock_in')) return true;
     return myRecords.some((r) => {
+      if (r.approvalStatus === 'rejected') return false;
       if (r.actionType !== 'clock_in') return false;
       const ms =
-        r.createdAt === null ? nowMs : getRecordTimestampMs(r.createdAt);
+        getEffectiveAttendanceTimestampMs(r) ||
+        (r.createdAt === null ? nowMs : 0);
       if (!ms) return false;
       return getLocalDateKey(ms) === todayStr;
     });
@@ -458,11 +497,13 @@ export function AttendancePage({
       return true;
     }
     return myRecords.some((r) => {
+      if (r.approvalStatus === 'rejected') return false;
       if (r.actionType !== 'clock_out' && r.actionType !== 'emergency_leave') {
         return false;
       }
       const ms =
-        r.createdAt === null ? nowMs : getRecordTimestampMs(r.createdAt);
+        getEffectiveAttendanceTimestampMs(r) ||
+        (r.createdAt === null ? nowMs : 0);
       if (!ms) return false;
       return getLocalDateKey(ms) === todayStr;
     });
@@ -472,15 +513,36 @@ export function AttendancePage({
 
   const lateCheckBucket = Math.floor(nowMs / 15000);
 
+  const mergedAttendanceForLate = useMemo(() => {
+    const map = new Map<string, StaffAttendanceRecord>();
+    for (const rec of history) {
+      map.set(rec.id, rec);
+    }
+    for (const rec of myUserHistory) {
+      if (!map.has(rec.id)) {
+        map.set(rec.id, rec);
+      }
+    }
+    return Array.from(map.values());
+  }, [history, myUserHistory]);
+
   useEffect(() => {
     if (!subscriptionsReady) return;
     const currentNow = Date.now();
+    void reconcileTodayFalsePositiveAutoLate({
+      todayStr,
+      rosterMode,
+      allLeaves,
+      attendanceRecords: mergedAttendanceForLate,
+      callerPin: user.pin,
+    }).catch(() => {});
+
     const lateList = evaluateLateStaffForDate({
       dateStr: todayStr,
       nowMs: currentNow,
       rosterMode,
       allLeaves,
-      attendanceRecords: history,
+      attendanceRecords: mergedAttendanceForLate,
     });
     if (lateList.length === 0) return;
 
@@ -509,7 +571,8 @@ export function AttendancePage({
     lateCheckBucket,
     rosterMode,
     allLeaves,
-    history,
+    mergedAttendanceForLate,
+    user.pin,
   ]);
 
   const ownShiftTiming = useMemo(() => {
@@ -595,22 +658,14 @@ export function AttendancePage({
         activeClockInMs !== null &&
         elapsedSinceClockInMs >= twoHoursMs));
 
-  const remaining2HrForEmergencyMs =
-    activeClockInMs !== null
-      ? Math.max(0, twoHoursMs - elapsedSinceClockInMs)
-      : twoHoursMs;
-
-  const nowDate = new Date(nowMs);
-  const currentTotalMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
-  const inNightWatchWindow =
-    currentTotalMinutes >= 0 && currentTotalMinutes <= 240;
-
   const hasNightWatchTonight = useMemo(() => {
     if (justSubmittedActions.has('night_watch')) return true;
     return myRecords.some((rec) => {
+      if (rec.approvalStatus === 'rejected') return false;
       if (rec.actionType !== 'night_watch') return false;
       const ms =
-        rec.createdAt === null ? nowMs : getRecordTimestampMs(rec.createdAt);
+        getEffectiveAttendanceTimestampMs(rec) ||
+        (rec.createdAt === null ? nowMs : 0);
       if (!ms) return false;
       return getLocalDateKey(ms) === todayStr;
     });
@@ -633,8 +688,27 @@ export function AttendancePage({
 
   const showDrivingOtButton = isKookOrKik || isMasterAdmin;
   const isClockInLockedToday = hasClockedInToday && !adminTestUnlock;
+  const earlyWindowMs = 15 * 60 * 1000;
+  const clockInOpenMs = ownShiftTiming
+    ? ownShiftTiming.startMs - earlyWindowMs
+    : null;
+  const isScheduledOffToday = Boolean(
+    staffKey && personalDuty?.shiftCode === 'OFF'
+  );
+  const isBeforeClockInWindow = Boolean(
+    !adminTestUnlock &&
+      !isClockInLockedToday &&
+      subscriptionsReady &&
+      (isScheduledOffToday ||
+        (clockInOpenMs !== null && nowMs < clockInOpenMs))
+  );
+  const canClockInSubmit =
+    !isClockInLockedToday &&
+    (subscriptionsReady || adminTestUnlock) &&
+    (!isBeforeClockInWindow || earlyClockInUnlocked);
   const isClockInDisabled =
     (!subscriptionsReady && !adminTestUnlock) || isClockInLockedToday;
+
   const isClockOutLockedToday = hasClockedOutToday && !adminTestUnlock;
   const isClockOutLockedBeforeClockIn = !hasClockedInToday && !adminTestUnlock;
   const isClockOutDisabled =
@@ -645,25 +719,27 @@ export function AttendancePage({
 
   useEffect(() => {
     if (!subscriptionsReady || adminTestUnlock) return;
-    if (actionType === 'clock_in' && isClockInLockedToday) {
+    if (actionType === 'driving_ot') {
+      setActionType(!isClockInLockedToday ? 'clock_in' : 'clock_out');
+    } else if (actionType === 'clock_in' && isClockInLockedToday) {
       if (!isClockOutDisabled) {
         setActionType('clock_out');
-      } else if (showDrivingOtButton) {
-        setActionType('driving_ot');
       }
     } else if (actionType === 'clock_out' && isClockOutDisabled) {
       if (!isClockInLockedToday) {
         setActionType('clock_in');
-      } else if (showDrivingOtButton) {
-        setActionType('driving_ot');
       }
     } else if (actionType === 'night_watch' && !canUseNightWatch) {
       if (!isClockInLockedToday) {
         setActionType('clock_in');
       } else if (!isClockOutDisabled) {
         setActionType('clock_out');
-      } else if (showDrivingOtButton) {
-        setActionType('driving_ot');
+      }
+    } else if (actionType === 'emergency_leave' && !canUseEmergencyLeave) {
+      if (!isClockInLockedToday) {
+        setActionType('clock_in');
+      } else {
+        setActionType('clock_out');
       }
     }
   }, [
@@ -673,7 +749,7 @@ export function AttendancePage({
     isClockInLockedToday,
     isClockOutDisabled,
     canUseNightWatch,
-    showDrivingOtButton,
+    canUseEmergencyLeave,
   ]);
 
   const activeOtForTarget = useMemo(() => {
@@ -688,9 +764,41 @@ export function AttendancePage({
       ? driverStatus.kookStatus === 'driving_ot'
       : driverStatus.kikStatus === 'driving_ot');
 
-  useEffect(() => {
-    setOtStepMode(isTargetDrivingOt ? 'stop' : 'start');
-  }, [isTargetDrivingOt, otDriverTarget]);
+  const handleDirectOtAction = async (mode: 'start' | 'stop') => {
+    if (!showDrivingOtButton || otDirectBusy) return;
+    setOtDirectBusy(true);
+    setDriverPanelErr('');
+    setDriverPanelMsg('');
+    try {
+      const targetName = otDriverTarget === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก';
+      if (mode === 'start') {
+        await startDriverSession({
+          driverKey: otDriverTarget,
+          mode: 'driving_ot',
+          note: note.trim() || 'ขับรถนอกเวลา / วันหยุด (OT)',
+          pin: user.pin,
+        });
+        const msg = `เริ่มขับรถ OT ของ ${targetName} แล้ว กำลังนับเวลาเข้ากระปุกดาว`;
+        setDriverPanelMsg(msg);
+        onSuccess(msg);
+      } else {
+        await stopDriverSession({
+          driverKey: otDriverTarget,
+          note: note.trim() || 'จอดรถ / จบภารกิจ OT',
+          pin: user.pin,
+        });
+        const msg = `จบรอบขับรถ OT ของ ${targetName} และสะสมเวลากระปุกดาวแล้ว`;
+        setDriverPanelMsg(msg);
+        onSuccess(msg);
+      }
+    } catch (err) {
+      setDriverPanelErr(
+        err instanceof Error ? err.message : 'ไม่สามารถอัปเดตสถานะขับรถ OT ได้'
+      );
+    } finally {
+      setOtDirectBusy(false);
+    }
+  };
 
   // --- Manager OT Redemption Approval & OT Log Management ---
 
@@ -816,6 +924,53 @@ export function AttendancePage({
     }
   };
 
+  const handleSelectVerificationMode = async (
+    nextMode: AttendanceVerificationMode
+  ) => {
+    if (!canManage || savingVerificationMode) return;
+    setSavingVerificationMode(true);
+    setErrorMsg('');
+    setManageStatusMsg('');
+    try {
+      await saveAttendanceVerificationMode(nextMode, user.pin);
+      const msg =
+        nextMode === 'board_code'
+          ? 'สลับเป็นโหมด B: กรอกรหัสสุ่ม 4 หลักประจำวันจากกระดานหน้างานแล้ว'
+          : 'สลับเป็นโหมด A: ถ่ายรูปประทับลายน้ำวัน-เวลาจริงแล้ว';
+      setManageStatusMsg(msg);
+      onSuccess(msg);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถเปลี่ยนโหมดการยืนยันตัวตนได้'
+      );
+    } finally {
+      setSavingVerificationMode(false);
+    }
+  };
+
+  const handleRotateBoardCode = async () => {
+    if (!canManage || rotatingBoardCode) return;
+    setRotatingBoardCode(true);
+    setErrorMsg('');
+    setManageStatusMsg('');
+    try {
+      const nextCode = await rotateDailyBoardCode(todayStr, user.pin);
+      const msg = `สุ่มรหัส 4 หลักประจำวันใหม่เป็น ${nextCode} แล้ว`;
+      setManageStatusMsg(msg);
+      onSuccess(msg);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถสุ่มรหัสกระดานหน้างานใหม่ได้'
+      );
+    } finally {
+      setRotatingBoardCode(false);
+    }
+  };
+
   const lastStampedKeyRef = useRef<string>('');
   const activeClockInMinute = activeClockInMs
     ? Math.floor(activeClockInMs / 60000)
@@ -889,8 +1044,9 @@ export function AttendancePage({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitAttendanceWithMethod = async (
+    method: AttendanceVerificationMethod
+  ) => {
     if (submittingRef.current) return;
     setErrorMsg('');
 
@@ -902,6 +1058,13 @@ export function AttendancePage({
     if (actionType === 'clock_in' && isClockInLockedToday) {
       setErrorMsg(
         'คุณได้ลงเวลาเข้างานวันนี้แล้ว (เข้า-ออกงานลงได้ 1 ครั้งต่อวันตารางงาน)'
+      );
+      return;
+    }
+
+    if (actionType === 'clock_in' && !canClockInSubmit) {
+      setErrorMsg(
+        'ยังไม่ถึงเวลาเริ่มกะ (ระบบเปิดให้เช็คอินก่อนเริ่มกะ 15 นาที)'
       );
       return;
     }
@@ -937,7 +1100,7 @@ export function AttendancePage({
       }
       if (!isNightWatchDutyWindowPerson && !adminTestUnlock) {
         setErrorMsg(
-          `ไม่ใช่เวรไนท์วอชของคุณในช่วงเช้าวันนี้ (เวรนี้คือ ${formatStaffList(
+          `ไม่ใช่เวรไนท์วอชของคุณในช่วงเช้าวันนี้ (เวรกะเช้าวันนี้คือ ${formatStaffList(
             morningWorkersToday
           )})`
         );
@@ -966,14 +1129,20 @@ export function AttendancePage({
         );
         return;
       }
-      if (!note.trim()) {
+      if (method !== 'forgot_tap' && !note.trim()) {
         setErrorMsg('กรุณาระบุเหตุผลการลาด่วนในช่องหมายเหตุก่อนบันทึก');
         return;
       }
     }
 
-    if (!rawPhotoDataUrl && !photoDataUrl) {
+    if (method === 'photo' && !rawPhotoDataUrl && !photoDataUrl) {
       setErrorMsg('กรุณาถ่ายรูปยืนยันตัวตนก่อนบันทึกเวลา');
+      return;
+    }
+
+    const cleanBoardCode = boardCodeInput.replace(/\D/g, '').slice(0, 4);
+    if (method === 'board_code' && cleanBoardCode.length !== 4) {
+      setErrorMsg('กรุณากรอกรหัสสุ่ม 4 หลักประจำวันจากกระดานหน้างานให้ครบ 4 หลัก');
       return;
     }
 
@@ -981,45 +1150,50 @@ export function AttendancePage({
     setSubmitting(true);
     try {
       const submitNow = new Date();
-      const freshWatermarked = await stampDiagonalWatermark(
-        rawPhotoDataUrl || photoDataUrl,
-        submitNow,
-        {
-          maxDimension: 800,
-          quality: 0.75,
-          customLabel: buildAttendanceWatermarkLabel(
-            submitNow,
-            actionType,
-            activeClockInMs
-          ),
-        }
-      );
+      let finalPhotoUrl = '';
+      if (method === 'photo') {
+        finalPhotoUrl = await stampDiagonalWatermark(
+          rawPhotoDataUrl || photoDataUrl,
+          submitNow,
+          {
+            maxDimension: 800,
+            quality: 0.75,
+            customLabel: buildAttendanceWatermarkLabel(
+              submitNow,
+              actionType,
+              activeClockInMs
+            ),
+          }
+        );
+      }
 
       const finalNote =
-        actionType === 'driving_ot'
-          ? `${
-              otStepMode === 'start'
-                ? 'เริ่มขับรถ OT (สะสมดาว)'
-                : 'จอดรถ / จบรอบ OT'
-            }${note.trim() ? ` · ${note.trim()}` : ''}`
+        method === 'forgot_tap'
+          ? note.trim() || 'ลืมกดลงเวลา'
           : note.trim();
 
       const submitTodayStr = getLocalDateKey(submitNow.getTime());
+      const submitNowDate = submitNow;
+      const submitInNightWatchWindow =
+        submitNowDate.getHours() * 60 + submitNowDate.getMinutes() <= 240;
       const submitNormalRoster = computeRosterForDate({
         dateStr: submitTodayStr,
         rosterMode,
         absentStaffKey: null,
+        isEarlyMorningNightWatchWindow: submitInNightWatchWindow,
       });
       const submitEffectiveRoster = computeRosterForDate({
         dateStr: submitTodayStr,
         rosterMode,
         approvedLeaves: allLeaves,
+        isEarlyMorningNightWatchWindow: submitInNightWatchWindow,
       });
       const submitPersonalDuty = staffKey
         ? getPersonalDutyForDate(
             staffKey,
             submitEffectiveRoster,
-            submitNormalRoster
+            submitNormalRoster,
+            submitInNightWatchWindow
           )
         : null;
 
@@ -1029,28 +1203,13 @@ export function AttendancePage({
         actionType,
         shiftLabel:
           submitPersonalDuty?.shiftLabel || personalDuty?.shiftLabel || '',
-        photoDataUrl: freshWatermarked,
+        photoDataUrl: finalPhotoUrl,
         deviceMode,
         note: finalNote,
+        verificationMethod: method,
+        boardCodeUsed: method === 'board_code' ? cleanBoardCode : undefined,
         allowDuplicateForTest: adminTestUnlock,
       });
-
-      if (actionType === 'driving_ot') {
-        if (otStepMode === 'start') {
-          await startDriverSession({
-            driverKey: otDriverTarget,
-            mode: 'driving_ot',
-            note: note.trim() || 'ขับรถนอกเวลา / วันหยุด (OT)',
-            pin: user.pin,
-          });
-        } else {
-          await stopDriverSession({
-            driverKey: otDriverTarget,
-            note: note.trim() || 'จอดรถ / จบภารกิจ OT',
-            pin: user.pin,
-          });
-        }
-      }
 
       if (!adminTestUnlock) {
         setJustSubmittedActions((prev) => {
@@ -1062,23 +1221,29 @@ export function AttendancePage({
           setOptimisticClockInMs(submitNow.getTime());
         }
       }
+      setEarlyTapCount(0);
+      setEarlyClockInUnlocked(false);
       setRawPhotoDataUrl('');
       setPhotoDataUrl('');
+      setBoardCodeInput('');
       setNote('');
 
       const actionNames: Record<AttendanceAction, string> = {
         clock_in: 'เข้างาน',
         clock_out: 'ออกงาน',
         night_watch: 'ไนท์วอช',
-        driving_ot:
-          otStepMode === 'start'
-            ? 'เริ่มขับรถ OT (กำลังนับเวลาเข้ากระปุกดาว)'
-            : 'จบรอบขับรถ OT (บันทึกเวลากระปุกดาวแล้ว)',
+        driving_ot: 'ขับรถ OT',
         emergency_leave: 'ลาด่วน (ไม่หักวันลา)',
       };
-      onSuccess(
-        `บันทึก "${actionNames[actionType]}" ของ ${user.nickname} สำเร็จ!`
-      );
+      if (method === 'forgot_tap') {
+        onSuccess(
+          `บันทึก [ลืมกดลงเวลา] "${actionNames[actionType]}" ของ ${user.nickname} แล้ว ส่งรายการรอผู้จัดการตรวจสอบ (ยังไม่หักวันลา)`
+        );
+      } else {
+        onSuccess(
+          `บันทึก "${actionNames[actionType]}" ของ ${user.nickname} สำเร็จ!`
+        );
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -1089,6 +1254,11 @@ export function AttendancePage({
       submittingRef.current = false;
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitAttendanceWithMethod(primaryVerificationMode);
   };
 
   const runConfirmedAction = async () => {
@@ -1121,9 +1291,9 @@ export function AttendancePage({
       onConfirm: async () => {
         await deleteStaffLeaveRecord(lv, user.pin);
         setAllLeaves((prev) => prev.filter((item) => item.id !== lv.id));
-        setManageStatusMsg(
-          `เคลียร์บทลงโทษเข้าสายวันที่ ${lv.leaveDate} ของ ${lv.nickname} และคืนวันลา 1 วันแล้ว`
-        );
+        const msg = `เคลียร์บทลงโทษเข้าสายวันที่ ${lv.leaveDate} ของ ${lv.nickname} และคืนวันลา 1 วันแล้ว`;
+        setManageStatusMsg(msg);
+        onSuccess(msg);
       },
     });
   };
@@ -1168,12 +1338,52 @@ export function AttendancePage({
     });
   };
 
+  const handleClockInCardClick = () => {
+    if (isClockInDisabled) return;
+    if (isBeforeClockInWindow && !earlyClockInUnlocked) {
+      if (earlyTapTimerRef.current) {
+        window.clearTimeout(earlyTapTimerRef.current);
+      }
+      const nextCount = earlyTapCount + 1;
+      setActionType('clock_in');
+      if (nextCount >= 5) {
+        setEarlyClockInUnlocked(true);
+        setEarlyTapCount(0);
+        setErrorMsg('');
+      } else {
+        setEarlyTapCount(nextCount);
+        setErrorMsg('');
+        earlyTapTimerRef.current = window.setTimeout(() => {
+          setEarlyTapCount(0);
+        }, 6000);
+      }
+      return;
+    }
+    setActionType('clock_in');
+    setErrorMsg('');
+  };
+
+  const clockInEarlySublabel = isClockInLockedToday
+    ? 'ลงแล้ววันนี้ (1 ครั้ง/วัน)'
+    : !subscriptionsReady && !adminTestUnlock
+    ? 'กำลังเช็คสถานะวันนี้'
+    : isBeforeClockInWindow && !earlyClockInUnlocked
+    ? isScheduledOffToday
+      ? 'วันหยุดปกติ (ยังไม่เปิดเช็คอิน)'
+      : clockInOpenMs
+      ? `เปิดเช็คอินเวลา ${formatHHmm(new Date(clockInOpenMs))} น.`
+      : 'ยังไม่ถึงเวลาเริ่มกะ'
+    : isBeforeClockInWindow && earlyClockInUnlocked
+    ? '🔓 ปลดล็อกเข้าก่อนเวลาแล้ว (1 ครั้ง/วัน)'
+    : 'Check-in เริ่มกะ (1 ครั้ง/วัน)';
+
   const availableActions: {
     id: AttendanceAction;
     label: string;
     sublabel: string;
     Icon: React.ComponentType<{ className?: string }>;
     disabled?: boolean;
+    lockedVisual?: boolean;
   }[] = [
     {
       id: 'clock_in',
@@ -1181,14 +1391,20 @@ export function AttendancePage({
         ? '✅ เข้างานแล้ว'
         : !subscriptionsReady && !adminTestUnlock
         ? '⏳ กำลังตรวจสอบ...'
+        : isBeforeClockInWindow && !earlyClockInUnlocked
+        ? '🔒 เข้างาน'
+        : earlyClockInUnlocked && isBeforeClockInWindow
+        ? '🔓 เข้างาน'
         : '🟢 เข้างาน',
-      sublabel: isClockInLockedToday
-        ? 'ลงแล้ววันนี้ (1 ครั้ง/วัน)'
-        : !subscriptionsReady && !adminTestUnlock
-        ? 'กำลังเช็คสถานะวันนี้'
-        : 'Check-in เริ่มกะ (1 ครั้ง/วัน)',
-      Icon: isClockInDisabled ? Lock : LogIn,
+      sublabel: clockInEarlySublabel,
+      Icon:
+        isClockInDisabled || (isBeforeClockInWindow && !earlyClockInUnlocked)
+          ? Lock
+          : earlyClockInUnlocked && isBeforeClockInWindow
+          ? Unlock
+          : LogIn,
       disabled: isClockInDisabled,
+      lockedVisual: isBeforeClockInWindow && !earlyClockInUnlocked,
     },
     {
       id: 'clock_out',
@@ -1219,30 +1435,23 @@ export function AttendancePage({
         : !subscriptionsReady && !adminTestUnlock
         ? 'กำลังเช็คสถานะวันนี้'
         : !inNightWatchWindow
-        ? 'เปิดเฉพาะ 00:00–04:00 น.'
+        ? `เปิด 00:00–04:00 น. (คืนนี้: ${getStaffDisplayName(
+            effectiveRoster.nightWatch
+          )})`
         : !isNightWatchDutyWindowPerson
-        ? `เวรเช้านี้: ${formatStaffList(morningWorkersToday)}`
-        : 'เปิดอยู่ (00:00–04:00 น.)',
+        ? `เวรไนท์วอชตอนนี้: ${formatStaffList(morningWorkersToday)}`
+        : 'เปิดอยู่ (00:00–04:00 น. · 1 ครั้ง/คืน)',
       Icon: canUseNightWatch ? Moon : Lock,
       disabled: !canUseNightWatch,
     },
-    ...(showDrivingOtButton
-      ? [
-          {
-            id: 'driving_ot' as const,
-            label: '🚗 ขับรถ OT',
-            sublabel: 'นอกเวลา/วันหยุด (เริ่ม-หยุดจอดได้ไม่จำกัด)',
-            Icon: Car,
-          },
-        ]
-      : []),
     ...(canUseEmergencyLeave
       ? [
           {
             id: 'emergency_leave' as const,
-            label: `⚡ ลาด่วน (${emergencyRemaining}/3)`,
+            label: '⚡ ลาด่วน',
             sublabel: 'จบกะฉุกเฉิน ไม่หักวันลา',
             Icon: Zap,
+            disabled: false,
           },
         ]
       : []),
@@ -1365,14 +1574,14 @@ export function AttendancePage({
                   : 'bg-white border-[#C1E8DA] text-[#5C3A21]'
               }`}
             >
-              <span>เด็กไปโรงเรียนเสาร์-อาทิตย์</span>
+              <span>เด็กไปโรงเรียนเสาร์–อาทิตย์ / วันหยุด</span>
               <span className="px-2 py-0.5 rounded-lg bg-white/80 border border-[#B6E4D4] text-[11px]">
                 {rosterMode.weekendSchool ? 'เปิด (กะ B→A)' : 'ปกติ'}
               </span>
             </button>
           </div>
           <p className="text-[11px] text-[#7C5C4C]">
-            * ปิดเทอม/วันหยุด: กะ A ใช้เวลา 07:00-15:00 น. · เด็กไป รร.เสาร์-อาทิตย์: กะ B ใช้เวลา 05:30-13:30 น.
+            * ปิดเทอม/วันหยุด: กะ A เปลี่ยนเป็น กะ B (07:00–15:00 น.) · เด็กไป รร.เสาร์–อาทิตย์/วันหยุด: กะ B เปลี่ยนเป็น กะ A (05:30–13:30 น.)
           </p>
         </section>
 
@@ -1439,10 +1648,13 @@ export function AttendancePage({
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
                     <p className="font-bold">
-                      มาสายเกิน 30 นาทีแล้วยังไม่ได้เช็คอินเข้างาน
-                      {ownShiftTiming
-                        ? ` (เกิน ${ownShiftTiming.deadlineLabel} น.)`
-                        : ''}
+                      {ownShiftTiming?.isMorningGraceExtended
+                        ? `เลยกำหนดเช็คอินกะเช้าแล้วยังไม่ได้เช็คอินเข้างาน (เกิน ${ownShiftTiming.deadlineLabel} น.)`
+                        : `มาสายเกิน 30 นาทีแล้วยังไม่ได้เช็คอินเข้างาน${
+                            ownShiftTiming
+                              ? ` (เกิน ${ownShiftTiming.deadlineLabel} น.)`
+                              : ''
+                          }`}
                     </p>
                     <p className="mt-0.5">
                       ระบบได้บันทึกตัดวันลาทันที 1 วันอัตโนมัติลงฐานข้อมูลเรียบร้อยแล้ว (ผู้จัดการสามารถตรวจดูได้ในหน้าวันลา)
@@ -1456,7 +1668,9 @@ export function AttendancePage({
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
                     <p className="font-bold">
-                      เลยกำหนดเช็คอิน 30 นาทีแล้ว (เกิน {ownShiftTiming.deadlineLabel} น.)
+                      {ownShiftTiming.isMorningGraceExtended
+                        ? `เลยกำหนดเช็คอินกะเช้าแล้ว (เกิน ${ownShiftTiming.deadlineLabel} น.)`
+                        : `เลยกำหนดเช็คอิน 30 นาทีแล้ว (เกิน ${ownShiftTiming.deadlineLabel} น.)`}
                     </p>
                     <p className="mt-0.5">
                       {autoLateSyncError
@@ -1473,7 +1687,9 @@ export function AttendancePage({
                 !hasClockedInAnyToday &&
                 !hasOwnPlannedLeaveToday && (
                   <div className="rounded-xl bg-[#FFF6E5] border border-[#EFC780] px-3 py-2 text-[11px] font-semibold text-[#8A5300]">
-                    ⏱️ สำหรับใครที่มาสายเกิน 30 นาที (หลัง {ownShiftTiming.deadlineLabel} น.) แล้วยังไม่ได้เช็คอินเข้างาน ระบบจะตัดวันลาทันที 1 วันอัตโนมัติ
+                    {ownShiftTiming.isMorningGraceExtended
+                      ? `⏱️ กะเช้า (${personalDuty?.shiftCode}) ยืดเวลาเช็คอินได้ถึง ${ownShiftTiming.deadlineLabel} น. หากเลย ${ownShiftTiming.deadlineLabel} น. แล้วยังไม่ได้เช็คอิน ระบบจะตัดวันลาทันที 1 วันอัตโนมัติ`
+                      : `⏱️ สำหรับใครที่มาสายเกิน 30 นาที (หลัง ${ownShiftTiming.deadlineLabel} น.) แล้วยังไม่ได้เช็คอินเข้างาน ระบบจะตัดวันลาทันที 1 วันอัตโนมัติ`}
                     {nowMs <= ownShiftTiming.deadlineMs && (
                       <span className="ml-1.5 font-bold tabular-nums text-[#B85000]">
                         (เหลือเวลา {formatCountdown(ownShiftTiming.deadlineMs - nowMs)})
@@ -1483,9 +1699,26 @@ export function AttendancePage({
                 )}
 
               {todayAutoLateList.length > 0 && (
-                <div className="rounded-xl bg-[#FFF0E0] border border-[#F6B26B] px-3 py-2 text-[11px] text-[#9A4300]">
-                  <span className="font-bold">รายการตัดวันลาอัตโนมัติวันนี้ (มาสายเกิน 30 นาที): </span>
-                  {todayAutoLateList.map((lv) => lv.nickname).join(', ')}
+                <div className="rounded-xl bg-[#FFF0E0] border border-[#F6B26B] px-3 py-2 text-[11px] text-[#9A4300] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold">รายการตัดวันลาอัตโนมัติวันนี้ (มาสายเกินกำหนด): </span>
+                    {todayAutoLateList.map((lv) => lv.nickname).join(', ')}
+                  </div>
+                  {canManage && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {todayAutoLateList.map((lv) => (
+                        <button
+                          key={lv.id}
+                          type="button"
+                          onClick={() => requestClearAutoLatePenalty(lv)}
+                          className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white border border-[#EFAFB7] text-[#8F2835] text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#FCE8EB] shadow-2xs"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>คืนวันลาให้ {lv.nickname}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1510,13 +1743,23 @@ export function AttendancePage({
                     </div>
                   </div>
                 )}
-                {effectiveRoster.shiftC.length > 0 && (
+                {(effectiveRoster.dayOfWeek === 0 ||
+                  effectiveRoster.dayOfWeek === 6 ||
+                  effectiveRoster.shiftC.length > 0) && (
                   <div className="rounded-xl bg-white/80 px-2.5 py-1.5 border border-[#C1E8DA]">
                     <div className="font-bold text-[#287863]">
                       กะ C ({effectiveRoster.shiftTimes.C})
                     </div>
-                    <div className="font-semibold">
-                      {formatStaffList(effectiveRoster.shiftC)}
+                    <div
+                      className={`font-semibold ${
+                        effectiveRoster.shiftC.length === 0
+                          ? 'text-[#7C5C4C]'
+                          : ''
+                      }`}
+                    >
+                      {effectiveRoster.shiftC.length > 0
+                        ? formatStaffList(effectiveRoster.shiftC)
+                        : 'ว่าง (ไม่มีคนเข้า)'}
                     </div>
                   </div>
                 )}
@@ -1531,11 +1774,30 @@ export function AttendancePage({
                 <div className="rounded-xl bg-white/80 px-2.5 py-1.5 border border-[#C1E8DA]">
                   <div className="font-bold text-[#287863]">วันหยุด</div>
                   <div className="font-semibold">
-                    {formatStaffList(effectiveRoster.off)}
+                    {effectiveRoster.weeklyOffStaff.length > 0
+                      ? formatStaffList(effectiveRoster.weeklyOffStaff)
+                      : '-'}
                   </div>
+                  {effectiveRoster.weeklyRestLabel &&
+                    effectiveRoster.weeklyOffStaff.length > 0 && (
+                      <div className="text-[10px] text-[#7C5C4C]">
+                        ({effectiveRoster.weeklyRestLabel})
+                      </div>
+                    )}
                 </div>
+                {effectiveRoster.absentStaffKeys &&
+                  effectiveRoster.absentStaffKeys.length > 0 && (
+                    <div className="rounded-xl bg-[#FDF2F3] px-2.5 py-1.5 border border-[#EFAFB7]">
+                      <div className="font-bold text-[#A63343]">ลาหยุด</div>
+                      <div className="font-semibold text-[#8F2835]">
+                        {formatStaffList(effectiveRoster.absentStaffKeys)}
+                      </div>
+                    </div>
+                  )}
                 <div className="rounded-xl bg-white/80 px-2.5 py-1.5 border border-[#C1E8DA]">
-                  <div className="font-bold text-[#287863]">ไนท์วอช</div>
+                  <div className="font-bold text-[#287863]">
+                    {inNightWatchWindow ? 'ไนท์วอช (00:00–04:00)' : 'ไนท์วอชคืนนี้'}
+                  </div>
                   <div className="font-semibold">
                     {getStaffDisplayName(effectiveRoster.nightWatch)}
                   </div>
@@ -1543,7 +1805,7 @@ export function AttendancePage({
               </div>
 
               <p className="text-[11px] text-[#7C5C4C]">
-                * กฎการเข้างาน: สำหรับใครที่มาสายเกิน 30 นาที แล้วยังไม่ได้เช็คอินเข้างาน ระบบจะตัดวันลาทันที 1 วันอัตโนมัติ
+                * กฎการเข้างาน: ปุ่มเข้างานเปิดก่อนเริ่มกะ 15 นาที · กะเช้า (กะ A และ กะ B) ยืดเวลาเช็คอินได้ถึง 07:30 น. · กะบ่าย (กะ C และ กะ D) สายได้ไม่เกิน 30 นาที หากเกินกำหนดระบบจะตัดวันลาอัตโนมัติ 1 วัน
               </p>
             </>
           )}
@@ -1572,17 +1834,6 @@ export function AttendancePage({
                 ล็อกออกงาน 8 ชม. (เหลือ {formatCountdown(remaining8HrMs)})
               </span>
             )}
-            {hasNightWatchDutyToday && !adminTestUnlock && emergencyRemaining > 0 && (
-              <span className="font-bold text-[#9A4300]">
-                🌙 วันนี้คุณมีเวรไนท์วอช (ต้องเข้ากะเช้าวันถัดไป) จึงไม่สามารถกดลาด่วนได้
-              </span>
-            )}
-            {!hasNightWatchDutyToday && !canUseEmergencyLeave && emergencyRemaining > 0 && (
-              <span className="text-[#7C5C4C] tabular-nums">
-                ปุ่มลาด่วนจะแสดงหลังเข้างาน 2 ชม. (อีก{' '}
-                {formatCountdown(remaining2HrForEmergencyMs)})
-              </span>
-            )}
           </div>
         )}
 
@@ -1597,7 +1848,7 @@ export function AttendancePage({
             <div className="rounded-2xl bg-[#EEF9F4] border border-[#8FD0B9] px-3.5 py-2.5 text-xs font-semibold text-[#287863]">
               ✅ คุณลงเวลาเข้า-ออกงานครบ 1 ครั้งสำหรับวันตารางงานนี้แล้ว (ไม่สามารถกดซ้ำได้
               {showDrivingOtButton
-                ? ' ยกเว้นการขับรถนอกเวลา OT สามารถเลือก "ขับรถ OT" หรือไปกดอัปเดตและดูดาว OT ได้ที่หน้า เช็คสถานะคนขับรถ'
+                ? ' ยกเว้นการขับรถนอกเวลา OT สามารถกดใช้งานได้ที่กล่อง "โหมดขับรถ OT สะสมเวลากระปุกดาว" ด้านล่าง'
                 : ''}
               )
             </div>
@@ -1607,111 +1858,83 @@ export function AttendancePage({
             <span className="block text-sm font-bold text-[#5C3A21] mb-2">
               เลือกประเภทการลงเวลา
             </span>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {availableActions.map(({ id, label, sublabel, Icon, disabled }) => {
-                const active = actionType === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => {
-                      setActionType(id);
-                      setErrorMsg('');
-                    }}
-                    className={`min-h-[84px] rounded-2xl border-2 p-3 flex flex-col items-center justify-center gap-1 text-center transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${
-                      active
-                        ? id === 'emergency_leave'
-                          ? 'bg-[#FEF6E0] border-[#D99B26] text-[#5C3A21] shadow-xs'
-                          : 'bg-[#D8F2E8] border-[#3B947C] text-[#5C3A21] shadow-xs'
-                        : 'bg-white border-[#C1E8DA] text-[#5C3A21] hover:border-[#3B947C]/60'
-                    }`}
-                  >
-                    <Icon className="w-5 h-5 text-[#287863]" />
-                    <span className="text-xs sm:text-sm font-bold leading-tight">
-                      {label}
-                    </span>
-                    <span className="text-[11px] text-[#7C5C4C] leading-tight">
-                      {sublabel}
-                    </span>
-                  </button>
-                );
-              })}
+            <div
+              className={`grid gap-2.5 ${
+                availableActions.length >= 4
+                  ? 'grid-cols-2 sm:grid-cols-4'
+                  : 'grid-cols-2 sm:grid-cols-3'
+              }`}
+            >
+              {availableActions.map(
+                ({ id, label, sublabel, Icon, disabled, lockedVisual }) => {
+                  const active = actionType === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => {
+                        if (id === 'clock_in') {
+                          handleClockInCardClick();
+                        } else {
+                          setActionType(id);
+                          setErrorMsg('');
+                        }
+                      }}
+                      className={`min-h-[88px] rounded-2xl border-2 p-3 flex flex-col items-center justify-center gap-1 text-center transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${
+                        lockedVisual
+                          ? active
+                            ? 'bg-[#FFF6E5] border-[#E0A94F] text-[#5C3A21] shadow-xs'
+                            : 'bg-[#F5F8F6] border-[#C1E8DA] text-[#5C3A21] hover:border-[#E0A94F]'
+                          : active
+                          ? id === 'emergency_leave'
+                            ? 'bg-[#FEF6E0] border-[#D99B26] text-[#5C3A21] shadow-xs'
+                            : 'bg-[#D8F2E8] border-[#3B947C] text-[#5C3A21] shadow-xs'
+                          : 'bg-white border-[#C1E8DA] text-[#5C3A21] hover:border-[#3B947C]/60'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-5 h-5 ${
+                          lockedVisual ? 'text-[#B87400]' : 'text-[#287863]'
+                        }`}
+                      />
+                      <span className="text-xs sm:text-sm font-bold leading-tight">
+                        {label}
+                      </span>
+                      <span className="text-[11px] text-[#7C5C4C] leading-tight">
+                        {sublabel}
+                      </span>
+                    </button>
+                  );
+                }
+              )}
             </div>
           </div>
 
-          {actionType === 'driving_ot' && showDrivingOtButton && (
-            <div className="rounded-2xl bg-[#EEF9F4] border-2 border-[#B6E4D4] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs sm:text-sm font-bold text-[#5C3A21]">
-                  โหมดขับรถ OT สะสมเวลากระปุกดาว ({otDriverTarget === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก'})
-                </div>
-                {isMasterAdmin && (
-                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white border border-[#B6E4D4]">
-                    <button
-                      type="button"
-                      onClick={() => setOtDriverTarget('kook')}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                        otDriverTarget === 'kook'
-                          ? 'bg-[#3B947C] text-white'
-                          : 'text-[#5C3A21]'
-                      }`}
-                    >
-                      พี่กุ๊ก
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setOtDriverTarget('kik')}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                        otDriverTarget === 'kik'
-                          ? 'bg-[#3B947C] text-white'
-                          : 'text-[#5C3A21]'
-                      }`}
-                    >
-                      พี่กิ๊ก
-                    </button>
-                  </div>
-                )}
-              </div>
+          {actionType === 'clock_in' &&
+            isBeforeClockInWindow &&
+            !earlyClockInUnlocked && (
+              <BearAlertBox variant="warning">
+                <p className="text-xs font-bold">
+                  {isScheduledOffToday
+                    ? '🔒 วันนี้เป็นวันหยุดตามตารางเวร ยังไม่เปิดให้เช็คอิน'
+                    : '🔒 ยังไม่ถึงเวลาเริ่มกะ (เปิดอัตโนมัติก่อนเริ่มกะ 15 นาที)'}
+                </p>
+              </BearAlertBox>
+            )}
 
-              {isTargetDrivingOt && activeOtStartMs > 0 && (
-                <div className="rounded-xl bg-[#EAE0FA] border border-[#B194E5] px-3 py-2 text-xs font-bold text-[#5B3B99] flex items-center justify-between gap-2">
-                  <span>กำลังจับเวลาขับรถ OT รอบปัจจุบัน</span>
-                  <span className="tabular-nums">
-                    {formatCountdown(Math.max(0, nowMs - activeOtStartMs))}
-                  </span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setOtStepMode('start')}
-                  className={`min-h-[44px] rounded-xl border-2 px-3 py-2 text-xs font-bold transition-all ${
-                    otStepMode === 'start'
-                      ? 'bg-[#8462C2] border-[#6E49B3] text-white'
-                      : 'bg-white border-[#C1E8DA] text-[#5C3A21]'
-                  }`}
-                >
-                  เริ่มขับรถ OT (เริ่มนับดาว)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOtStepMode('stop')}
-                  className={`min-h-[44px] rounded-xl border-2 px-3 py-2 text-xs font-bold transition-all ${
-                    otStepMode === 'stop'
-                      ? 'bg-[#3B947C] border-[#287863] text-white'
-                      : 'bg-white border-[#C1E8DA] text-[#5C3A21]'
-                  }`}
-                >
-                  จอดรถ / จบรอบ OT
-                </button>
-              </div>
-              <p className="text-[11px] text-[#7C5C4C]">
-                * กดเริ่มและจบรอบได้ไม่จำกัดครั้งต่อวัน ระบบจะสะสมเวลานาทีจริงเข้ากระปุกดาว OT ให้อัตโนมัติ
-              </p>
-            </div>
-          )}
+          {actionType === 'clock_in' &&
+            isBeforeClockInWindow &&
+            earlyClockInUnlocked && (
+              <BearAlertBox variant="success">
+                <p className="text-xs font-bold">
+                  🔓 ปลดล็อกเข้างานก่อนเวลาเรียบร้อยแล้ว!{' '}
+                  {primaryVerificationMode === 'board_code'
+                    ? 'กรอกรหัส 4 หลักประจำวันจากกระดานหน้างานเพื่อเช็คอินได้เลย (ระบบจะนับครบ 8 ชั่วโมงจากเวลาเช็คอินจริง)'
+                    : 'ถ่ายรูปยืนยันตัวตนเพื่อเช็คอินได้เลย (ระบบจะนับครบ 8 ชั่วโมงจากเวลาเช็คอินจริง)'}
+                </p>
+              </BearAlertBox>
+            )}
 
           {actionType === 'emergency_leave' && (
             <BearAlertBox variant="warning">
@@ -1719,28 +1942,62 @@ export function AttendancePage({
                 <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-[#C85A2B]" />
                 <div>
                   <p className="font-bold">
-                    เงื่อนไขลาด่วนฉุกเฉิน (สิทธิ์คงเหลือ {emergencyRemaining}/3 ครั้งในปี {currentYear})
+                    เงื่อนไขลาด่วนฉุกเฉิน
                   </p>
                   <p className="mt-0.5">
-                    ใช้สำหรับผู้ที่ไม่มีเวรไนท์วอช หลังเข้างานไปแล้วอย่างน้อย 2 ชั่วโมง เพื่อจบกะฉุกเฉินทันทีโดยไม่ต้องมีคนแทนและไม่หักวันลา (กรุณาระบุเหตุผลด้านล่าง)
+                    ใช้สำหรับผู้ที่ไม่มีเวรไนท์วอช หลังเข้างานไปแล้วอย่างน้อย 2 ชั่วโมง เพื่อจบกะฉุกเฉินทันทีโดยไม่ต้องมีคนแทนและไม่หักวันลา
                   </p>
                 </div>
               </div>
             </BearAlertBox>
           )}
 
-          <CameraCapture
-            deviceMode={deviceMode}
-            photoDataUrl={photoDataUrl}
-            onCapture={(url) => void handleCapturePhoto(url)}
-            label={
-              stampingPhoto
-                ? 'กำลังประทับลายน้ำเวลา BARNHEM...'
-                : 'ถ่ายรูปยืนยันตัวตน (ประทับลายน้ำวัน-เวลาจริงอัตโนมัติ)'
-            }
-            maxDimension={800}
-            quality={0.75}
-          />
+          {primaryVerificationMode === 'photo' ? (
+            <CameraCapture
+              deviceMode={deviceMode}
+              photoDataUrl={photoDataUrl}
+              onCapture={(url) => void handleCapturePhoto(url)}
+              label={
+                stampingPhoto
+                  ? 'กำลังประทับลายน้ำเวลา BARNHEM...'
+                  : 'ถ่ายรูปยืนยันตัวตน (ประทับลายน้ำวัน-เวลาจริงอัตโนมัติ)'
+              }
+              maxDimension={800}
+              quality={0.75}
+            />
+          ) : (
+            <div className="rounded-2xl bg-[#FFFDF7] border-2 border-[#EAB865] p-4 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-[#FFF3E8] text-[#9A4300] flex items-center justify-center shrink-0">
+                  <Hash className="w-5 h-5" />
+                </div>
+                <div>
+                  <label
+                    htmlFor="att-board-code"
+                    className="block text-sm font-bold text-[#5C3A21]"
+                  >
+                    กรอกรหัสสุ่ม 4 หลักประจำวันจากกระดานหน้างาน *
+                  </label>
+                  <p className="text-[11px] text-[#7C5C4C]">
+                    ผู้จัดการเปิดใช้โหมดยืนยันด้วยรหัสกระดาน 4 หลักประจำวันแทนการถ่ายรูป
+                  </p>
+                </div>
+              </div>
+              <input
+                id="att-board-code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={4}
+                value={boardCodeInput}
+                onChange={(e) =>
+                  setBoardCodeInput(e.target.value.replace(/\D/g, '').slice(0, 4))
+                }
+                placeholder="เช่น 4829"
+                className="w-full min-h-[54px] rounded-2xl bg-white border-2 border-[#EAB865] px-4 py-2 text-center font-mono text-2xl font-extrabold tracking-[0.35em] text-[#4A2E20] placeholder:tracking-normal placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:text-[#9A8577] focus:outline-none focus:border-[#D98A36] tabular-nums"
+              />
+            </div>
+          )}
 
           <div>
             <label
@@ -1748,8 +2005,8 @@ export function AttendancePage({
               className="block text-sm font-bold text-[#5C3A21] mb-1.5"
             >
               {actionType === 'emergency_leave'
-                ? 'เหตุผลการลาด่วนฉุกเฉิน (บังคับกรอก) *'
-                : 'หมายเหตุ รายละเอียดกะ'}
+                ? 'เหตุผลการลาด่วนฉุกเฉิน (บังคับกรอกเมื่อส่งโหมดปกติ) *'
+                : 'หมายเหตุ รายละเอียดกะ (ถ้ามี)'}
             </label>
             <input
               id="att-note"
@@ -1757,7 +2014,6 @@ export function AttendancePage({
               maxLength={300}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              required={actionType === 'emergency_leave'}
               placeholder={
                 actionType === 'emergency_leave'
                   ? 'ระบุเหตุผลจำเป็นเร่งด่วน...'
@@ -1767,27 +2023,151 @@ export function AttendancePage({
             />
           </div>
 
-          <button
-            type="submit"
-            disabled={
-              (!subscriptionsReady && !adminTestUnlock) ||
-              submitting ||
-              stampingPhoto ||
-              !photoDataUrl ||
-              Boolean(availableActions.find((a) => a.id === actionType)?.disabled)
-            }
-            className="w-full min-h-[54px] rounded-2xl bg-[#3B947C] text-white font-bold text-base px-6 py-3.5 flex items-center justify-center gap-2 shadow-sm hover:bg-[#2F7D68] active:scale-[0.98] transition-all disabled:opacity-50"
-          >
-            <BearPawIcon className="w-5 h-5" />
-            <span>
-              {!subscriptionsReady && !adminTestUnlock
-                ? 'กำลังตรวจสอบข้อมูลวันนี้...'
-                : submitting
-                ? 'กำลังบันทึกเวลา...'
-                : 'ยืนยันและบันทึกเวลา'}
-            </span>
-          </button>
+          {(() => {
+            const actionEligibilityLocked =
+              actionType === 'clock_in'
+                ? !canClockInSubmit
+                : Boolean(
+                    availableActions.find((a) => a.id === actionType)?.disabled
+                  );
+            const missingPrimaryProof =
+              primaryVerificationMode === 'photo'
+                ? stampingPhoto || !photoDataUrl
+                : boardCodeInput.replace(/\D/g, '').length !== 4;
+            const notReady = !subscriptionsReady && !adminTestUnlock;
+
+            return (
+              <div className="space-y-2.5">
+                <button
+                  type="submit"
+                  disabled={
+                    notReady ||
+                    submitting ||
+                    actionEligibilityLocked ||
+                    missingPrimaryProof
+                  }
+                  className="w-full min-h-[54px] rounded-2xl bg-[#3B947C] text-white font-bold text-base px-6 py-3.5 flex items-center justify-center gap-2 shadow-sm hover:bg-[#2F7D68] active:scale-[0.98] transition-all disabled:opacity-50"
+                >
+                  <BearPawIcon className="w-5 h-5" />
+                  <span>
+                    {notReady
+                      ? 'กำลังตรวจสอบข้อมูลวันนี้...'
+                      : submitting
+                      ? 'กำลังบันทึกเวลา...'
+                      : primaryVerificationMode === 'board_code'
+                      ? 'ยืนยันด้วยรหัส 4 หลักและบันทึกเวลา'
+                      : 'ยืนยันและบันทึกเวลา'}
+                  </span>
+                </button>
+
+                <div className="rounded-2xl bg-[#FFF6F2] border-2 border-[#F1B8A5] p-3 space-y-2">
+                  <button
+                    type="button"
+                    disabled={notReady || submitting || actionEligibilityLocked}
+                    onClick={() => void submitAttendanceWithMethod('forgot_tap')}
+                    className="w-full min-h-[48px] rounded-xl bg-[#D96B43] hover:bg-[#C15832] text-white font-bold text-sm sm:text-base px-4 py-2.5 flex items-center justify-center gap-2 shadow-xs active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer"
+                  >
+                    <LifeBuoy className="w-4 h-4 shrink-0" />
+                    <span>🆘 ลืมกดลงเวลา</span>
+                  </button>
+                  <p className="text-[11px] text-[#7C4B38] text-center leading-relaxed">
+                    กรณีลืมโทรศัพท์ / แบตหมด / โทรศัพท์พัง / ลืมกดเข้า-ออกงาน / ลืมกดไนท์วอช — กดยืนยันในขั้นตอนเดียว ไม่ต้องถ่ายรูป ไม่ต้องกรอกรหัสกระดาน ไม่ต้องหาพยาน และไม่ต้องพิมพ์เหตุผลยาว (ส่งผู้จัดการตรวจสอบ ยังไม่หักวันลา)
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
         </form>
+
+        {showDrivingOtButton && (
+          <div className="rounded-2xl bg-[#EEF9F4] border-2 border-[#B6E4D4] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs sm:text-sm font-bold text-[#5C3A21]">
+                โหมดขับรถ OT สะสมเวลากระปุกดาว ({otDriverTarget === 'kook' ? 'พี่กุ๊ก' : 'พี่กิ๊ก'})
+              </div>
+              {isMasterAdmin && (
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white border border-[#B6E4D4]">
+                  <button
+                    type="button"
+                    onClick={() => setOtDriverTarget('kook')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                      otDriverTarget === 'kook'
+                        ? 'bg-[#3B947C] text-white'
+                        : 'text-[#5C3A21]'
+                    }`}
+                  >
+                    พี่กุ๊ก
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOtDriverTarget('kik')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                      otDriverTarget === 'kik'
+                        ? 'bg-[#3B947C] text-white'
+                        : 'text-[#5C3A21]'
+                    }`}
+                  >
+                    พี่กิ๊ก
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {isTargetDrivingOt && activeOtStartMs > 0 && (
+              <div className="rounded-xl bg-[#EAE0FA] border border-[#B194E5] px-3 py-2 text-xs font-bold text-[#5B3B99] flex items-center justify-between gap-2">
+                <span>กำลังจับเวลาขับรถ OT รอบปัจจุบัน</span>
+                <span className="tabular-nums">
+                  {formatCountdown(Math.max(0, nowMs - activeOtStartMs))}
+                </span>
+              </div>
+            )}
+
+            {driverPanelMsg && !canManage && (
+              <BearAlertBox variant="success">
+                <p className="text-xs font-semibold">{driverPanelMsg}</p>
+              </BearAlertBox>
+            )}
+            {driverPanelErr && !canManage && (
+              <BearAlertBox variant="error">
+                <p className="text-xs font-semibold">{driverPanelErr}</p>
+              </BearAlertBox>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={otDirectBusy || isTargetDrivingOt}
+                onClick={() => void handleDirectOtAction('start')}
+                className={`min-h-[44px] rounded-xl border-2 px-3 py-2 text-xs font-bold transition-all disabled:opacity-50 ${
+                  !isTargetDrivingOt
+                    ? 'bg-[#8462C2] border-[#6E49B3] text-white hover:bg-[#7351B3]'
+                    : 'bg-white border-[#C1E8DA] text-[#5C3A21]'
+                }`}
+              >
+                {otDirectBusy && !isTargetDrivingOt
+                  ? 'กำลังบันทึก...'
+                  : 'เริ่มขับรถ OT (เริ่มนับดาว)'}
+              </button>
+              <button
+                type="button"
+                disabled={otDirectBusy || !isTargetDrivingOt}
+                onClick={() => void handleDirectOtAction('stop')}
+                className={`min-h-[44px] rounded-xl border-2 px-3 py-2 text-xs font-bold transition-all disabled:opacity-50 ${
+                  isTargetDrivingOt
+                    ? 'bg-[#3B947C] border-[#287863] text-white hover:bg-[#2F7D68]'
+                    : 'bg-white border-[#C1E8DA] text-[#5C3A21]'
+                }`}
+              >
+                {otDirectBusy && isTargetDrivingOt
+                  ? 'กำลังบันทึก...'
+                  : 'จอดรถ / จบรอบ OT'}
+              </button>
+            </div>
+            <p className="text-[11px] text-[#7C5C4C]">
+              * กดเริ่มและจบรอบได้ไม่จำกัดครั้งต่อวัน ระบบจะสะสมเวลานาทีจริงเข้ากระปุกดาว OT ให้อัตโนมัติ
+            </p>
+          </div>
+        )}
 
         {myRecords.length > 0 && (
           <div className="pt-4 border-t border-[#D5EFE5] space-y-2">
@@ -1800,27 +2180,51 @@ export function AttendancePage({
                   key={rec.id}
                   className="flex items-center gap-2.5 rounded-xl bg-[#EEF9F4] border border-[#C1E8DA] p-2.5 text-xs"
                 >
-                  {rec.photoDataUrl && (
+                  {rec.photoDataUrl && rec.photoDataUrl.startsWith('data:image/') ? (
                     <img
                       src={rec.photoDataUrl}
                       alt={rec.nickname}
                       className="w-10 h-10 rounded-lg object-cover border border-[#B6E4D4] shrink-0"
                     />
+                  ) : (
+                    <div className="w-10 h-10 rounded-lg bg-white border border-[#B6E4D4] flex items-center justify-center text-base shrink-0">
+                      {rec.verificationMethod === 'forgot_tap' ? '🆘' : '🔢'}
+                    </div>
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="font-bold text-[#5C3A21] truncate">
-                      {rec.actionType === 'clock_in'
-                        ? '🟢 เข้างาน'
-                        : rec.actionType === 'clock_out'
-                        ? '🔴 ออกงาน'
-                        : rec.actionType === 'night_watch'
-                        ? '🌙 ไนท์วอช'
-                        : rec.actionType === 'emergency_leave'
-                        ? '⚡ ลาด่วน'
-                        : '🚗 ขับรถ OT'}
+                    <div className="font-bold text-[#5C3A21] truncate flex items-center gap-1.5">
+                      <span>
+                        {rec.actionType === 'clock_in'
+                          ? '🟢 เข้างาน'
+                          : rec.actionType === 'clock_out'
+                          ? '🔴 ออกงาน'
+                          : rec.actionType === 'night_watch'
+                          ? '🌙 ไนท์วอช'
+                          : rec.actionType === 'emergency_leave'
+                          ? '⚡ ลาด่วน'
+                          : '🚗 ขับรถ OT'}
+                      </span>
+                      {rec.verificationMethod === 'forgot_tap' && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-[#FFF3E8] border border-[#EAB865] text-[#9A4300]">
+                          [ลืมกดลงเวลา]
+                        </span>
+                      )}
+                      {rec.verificationMethod === 'board_code' && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-white border border-[#B6E4D4] text-[#287863]">
+                          รหัส {rec.boardCodeUsed || '4 หลัก'}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-[#7C5C4C] truncate">
                       {formatThaiDateTime(rec.createdAt)}
+                      {rec.adjustedTimeStr
+                        ? ` · ปรับเวลา ${rec.adjustedTimeStr} น.`
+                        : ''}
+                      {rec.approvalStatus === 'pending'
+                        ? ' · ⏳ รออนุมัติ'
+                        : rec.approvalStatus === 'rejected'
+                        ? ' · ❌ ไม่อนุมัติ (หักวันลา)'
+                        : ''}
                     </div>
                   </div>
                 </div>
@@ -1831,6 +2235,14 @@ export function AttendancePage({
 
         {canManage && (
           <section className="pt-5 border-t-2 border-[#D5EFE5] space-y-4">
+            <AttendanceVerificationModeCard
+              rosterMode={rosterMode}
+              busyMode={savingVerificationMode}
+              busyRotate={rotatingBoardCode}
+              onSelectMode={(mode) => void handleSelectVerificationMode(mode)}
+              onRotateCode={() => void handleRotateBoardCode()}
+            />
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-[#5C3A21]">
@@ -1900,28 +2312,47 @@ export function AttendancePage({
                     key={rec.id}
                     className="flex items-center gap-2.5 rounded-xl bg-[#EEF9F4] border border-[#C1E8DA] p-2.5 text-xs"
                   >
-                    {rec.photoDataUrl && (
+                    {rec.photoDataUrl && rec.photoDataUrl.startsWith('data:image/') ? (
                       <img
                         src={rec.photoDataUrl}
                         alt={rec.nickname}
                         className="w-10 h-10 rounded-lg object-cover border border-[#B6E4D4] shrink-0"
                       />
+                    ) : (
+                      <div className="w-10 h-10 rounded-lg bg-white border border-[#B6E4D4] flex items-center justify-center text-base shrink-0">
+                        {rec.verificationMethod === 'forgot_tap' ? '🆘' : '🔢'}
+                      </div>
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className="font-bold text-[#5C3A21] truncate">
-                        {rec.nickname} ·{' '}
-                        {rec.actionType === 'clock_in'
-                          ? 'เข้างาน'
-                          : rec.actionType === 'clock_out'
-                          ? 'ออกงาน'
-                          : rec.actionType === 'night_watch'
-                          ? 'ไนท์วอช'
-                          : rec.actionType === 'emergency_leave'
-                          ? 'ลาด่วน'
-                          : 'ขับรถ OT'}
+                      <div className="font-bold text-[#5C3A21] truncate flex items-center gap-1.5">
+                        <span>
+                          {rec.nickname} ·{' '}
+                          {rec.actionType === 'clock_in'
+                            ? 'เข้างาน'
+                            : rec.actionType === 'clock_out'
+                            ? 'ออกงาน'
+                            : rec.actionType === 'night_watch'
+                            ? 'ไนท์วอช'
+                            : rec.actionType === 'emergency_leave'
+                            ? 'ลาด่วน'
+                            : 'ขับรถ OT'}
+                        </span>
+                        {rec.verificationMethod === 'forgot_tap' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-[#FFF3E8] border border-[#EAB865] text-[#9A4300]">
+                            [ลืมกดลงเวลา]
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-[#7C5C4C] truncate">
                         {formatThaiDateTime(rec.createdAt)}
+                        {rec.adjustedTimeStr
+                          ? ` · ปรับ ${rec.adjustedTimeStr} น.`
+                          : ''}
+                        {rec.approvalStatus === 'pending'
+                          ? ' · ⏳ รออนุมัติ'
+                          : rec.approvalStatus === 'rejected'
+                          ? ' · ❌ ไม่อนุมัติ'
+                          : ''}
                         {rec.note ? ` · ${rec.note}` : ''}
                       </div>
                     </div>

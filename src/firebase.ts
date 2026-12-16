@@ -30,6 +30,8 @@ import {
 } from 'firebase/storage';
 import { firebaseConfig } from './firebaseConfig';
 import {
+  AttendanceVerificationMethod,
+  AttendanceVerificationMode,
   BUILT_IN_KIDS,
   BUILT_IN_USERS,
   BarnhemUser,
@@ -97,8 +99,16 @@ import {
 } from './utils/starGameEngine';
 import { generateManualPersistentToken } from './utils/dynamicQrToken';
 import {
+  computeRosterForDate,
+  formatDateStrLocal,
+  generateNewDailyBoardCode,
+  getEffectiveAttendanceTimestampMs,
+  getPersonalDutyForDate,
+  getShiftDeadlineMsForDate,
   isAutoLateDeductionLeave,
+  resolveEffectiveDailyBoardCode,
   resolveLeaveStaffKey,
+  resolveStaffKey,
 } from './utils/rosterSchedule';
 import {
   DEFAULT_ROUTINE_BUTTONS,
@@ -637,6 +647,10 @@ export const DEFAULT_ROSTER_MODE: RosterModeConfig = {
   schoolMode: 'normal',
   weekendSchool: false,
   clearedLateKeys: [],
+  attendanceVerificationMode: 'photo',
+  dailyBoardCode: '',
+  dailyBoardCodeDate: '',
+  dailyBoardCodeUpdatedAtMs: 0,
 };
 
 export async function fetchRosterMode(): Promise<RosterModeConfig> {
@@ -652,6 +666,20 @@ export async function fetchRosterMode(): Promise<RosterModeConfig> {
       clearedLateKeys: Array.isArray(data.clearedLateKeys)
         ? data.clearedLateKeys.filter((k): k is string => typeof k === 'string')
         : [],
+      attendanceVerificationMode:
+        data.attendanceVerificationMode === 'board_code'
+          ? 'board_code'
+          : 'photo',
+      dailyBoardCode:
+        typeof data.dailyBoardCode === 'string' ? data.dailyBoardCode : '',
+      dailyBoardCodeDate:
+        typeof data.dailyBoardCodeDate === 'string'
+          ? data.dailyBoardCodeDate
+          : '',
+      dailyBoardCodeUpdatedAtMs:
+        typeof data.dailyBoardCodeUpdatedAtMs === 'number'
+          ? data.dailyBoardCodeUpdatedAtMs
+          : 0,
       updatedByPin: data.updatedByPin,
       updatedAt: data.updatedAt,
     };
@@ -663,40 +691,131 @@ export async function fetchRosterMode(): Promise<RosterModeConfig> {
 export async function saveRosterMode(
   mode: Pick<
     RosterModeConfig,
-    'schoolMode' | 'weekendSchool' | 'clearedLateKeys'
+    | 'schoolMode'
+    | 'weekendSchool'
+    | 'clearedLateKeys'
+    | 'attendanceVerificationMode'
+    | 'dailyBoardCode'
+    | 'dailyBoardCodeDate'
+    | 'dailyBoardCodeUpdatedAtMs'
   >,
   staffPin: string
 ): Promise<void> {
   const path = 'system_settings/roster_mode';
   try {
-    let existingCleared: string[] = [];
-    if (mode.clearedLateKeys) {
-      existingCleared = mode.clearedLateKeys;
-    } else {
-      try {
-        const snap = await getDoc(doc(db, 'system_settings', 'roster_mode'));
-        if (snap.exists()) {
-          const data = snap.data() as Partial<RosterModeConfig>;
-          if (Array.isArray(data.clearedLateKeys)) {
-            existingCleared = data.clearedLateKeys.filter(
-              (k): k is string => typeof k === 'string'
-            );
-          }
-        }
-      } catch {
-        // Ignore read error
+    let existing: Partial<RosterModeConfig> = {};
+    try {
+      const snap = await getDoc(doc(db, 'system_settings', 'roster_mode'));
+      if (snap.exists()) {
+        existing = snap.data() as Partial<RosterModeConfig>;
       }
+    } catch {
+      // Ignore read error
     }
+    const existingCleared = mode.clearedLateKeys
+      ? mode.clearedLateKeys
+      : Array.isArray(existing.clearedLateKeys)
+      ? existing.clearedLateKeys.filter((k): k is string => typeof k === 'string')
+      : [];
+
+    const verificationMode: AttendanceVerificationMode =
+      mode.attendanceVerificationMode !== undefined
+        ? mode.attendanceVerificationMode
+        : existing.attendanceVerificationMode === 'board_code'
+        ? 'board_code'
+        : 'photo';
+
+    const dailyBoardCode =
+      mode.dailyBoardCode !== undefined
+        ? mode.dailyBoardCode
+        : typeof existing.dailyBoardCode === 'string'
+        ? existing.dailyBoardCode
+        : '';
+
+    const dailyBoardCodeDate =
+      mode.dailyBoardCodeDate !== undefined
+        ? mode.dailyBoardCodeDate
+        : typeof existing.dailyBoardCodeDate === 'string'
+        ? existing.dailyBoardCodeDate
+        : '';
+
+    const dailyBoardCodeUpdatedAtMs =
+      mode.dailyBoardCodeUpdatedAtMs !== undefined
+        ? mode.dailyBoardCodeUpdatedAtMs
+        : typeof existing.dailyBoardCodeUpdatedAtMs === 'number'
+        ? existing.dailyBoardCodeUpdatedAtMs
+        : 0;
+
     await setDoc(doc(db, 'system_settings', 'roster_mode'), {
       schoolMode: mode.schoolMode,
       weekendSchool: Boolean(mode.weekendSchool),
       clearedLateKeys: existingCleared.slice(-80),
+      attendanceVerificationMode: verificationMode,
+      dailyBoardCode,
+      dailyBoardCodeDate,
+      dailyBoardCodeUpdatedAtMs,
       updatedByPin: staffPin,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export async function saveAttendanceVerificationMode(
+  verificationMode: AttendanceVerificationMode,
+  managerPin: string
+): Promise<void> {
+  const current = await fetchRosterMode().catch(() => DEFAULT_ROSTER_MODE);
+  const todayStr = formatLocalDateKey(new Date());
+  const nextDailyCode =
+    verificationMode === 'board_code'
+      ? resolveEffectiveDailyBoardCode(current, todayStr)
+      : current.dailyBoardCode || '';
+  const nextDailyCodeDate =
+    verificationMode === 'board_code'
+      ? todayStr
+      : current.dailyBoardCodeDate || '';
+  await saveRosterMode(
+    {
+      schoolMode: current.schoolMode,
+      weekendSchool: current.weekendSchool,
+      clearedLateKeys: current.clearedLateKeys,
+      attendanceVerificationMode: verificationMode,
+      dailyBoardCode: nextDailyCode,
+      dailyBoardCodeDate: nextDailyCodeDate,
+      dailyBoardCodeUpdatedAtMs:
+        verificationMode === 'board_code' &&
+        current.dailyBoardCodeDate !== todayStr
+          ? Date.now()
+          : current.dailyBoardCodeUpdatedAtMs || 0,
+    },
+    managerPin
+  );
+}
+
+export async function rotateDailyBoardCode(
+  dateStr: string,
+  managerPin: string
+): Promise<string> {
+  const cleanDate = dateStr.slice(0, 10);
+  const current = await fetchRosterMode().catch(() => DEFAULT_ROSTER_MODE);
+  const currentCode = resolveEffectiveDailyBoardCode(current, cleanDate);
+  const nextCode = generateNewDailyBoardCode(currentCode);
+  await saveRosterMode(
+    {
+      schoolMode: current.schoolMode,
+      weekendSchool: current.weekendSchool,
+      clearedLateKeys: current.clearedLateKeys,
+      attendanceVerificationMode:
+        current.attendanceVerificationMode || 'board_code',
+      dailyBoardCode: nextCode,
+      dailyBoardCodeDate: cleanDate,
+      dailyBoardCodeUpdatedAtMs: Date.now(),
+    },
+    managerPin
+  );
+  return nextCode;
 }
 
 export async function markLatePenaltyKeysCleared(
@@ -713,6 +832,10 @@ export async function markLatePenaltyKeysCleared(
       schoolMode: current.schoolMode,
       weekendSchool: current.weekendSchool,
       clearedLateKeys: merged,
+      attendanceVerificationMode: current.attendanceVerificationMode,
+      dailyBoardCode: current.dailyBoardCode,
+      dailyBoardCodeDate: current.dailyBoardCodeDate,
+      dailyBoardCodeUpdatedAtMs: current.dailyBoardCodeUpdatedAtMs,
     },
     managerPin
   );
@@ -1682,26 +1805,59 @@ export async function submitStaffAttendance(params: {
   photoDataUrl: string;
   deviceMode: DeviceMode;
   note: string;
+  verificationMethod?: AttendanceVerificationMethod;
+  boardCodeUsed?: string;
   allowDuplicateForTest?: boolean;
 }): Promise<void> {
   const path = 'staff_attendance';
   const effectiveStaffKey = params.staffKey || params.user.staffKey || '';
-  const payload = {
+  const verificationMethod: AttendanceVerificationMethod =
+    params.verificationMethod || 'photo';
+  const nowMs = Date.now();
+  const todayKey = getLocalDateKeyForAttendance(nowMs);
+  const cleanBoardCode = (params.boardCodeUsed || '').trim().slice(0, 4);
+
+  if (verificationMethod === 'board_code') {
+    const latestMode = await fetchRosterMode().catch(() => DEFAULT_ROSTER_MODE);
+    const expectedCode = resolveEffectiveDailyBoardCode(latestMode, todayKey);
+    if (cleanBoardCode !== expectedCode) {
+      const err = new Error(
+        'รหัส 4 หลักประจำวันนี้ไม่ถูกต้อง กรุณาตรวจสอบรหัสบนกระดานหน้างานอีกครั้ง'
+      );
+      err.name = 'AttendanceRuleError';
+      throw err;
+    }
+  } else if (
+    verificationMethod === 'photo' &&
+    (!params.photoDataUrl || params.photoDataUrl.length < 20)
+  ) {
+    const err = new Error('กรุณาถ่ายรูปยืนยันตัวตนก่อนกดบันทึกเวลา');
+    err.name = 'AttendanceRuleError';
+    throw err;
+  }
+
+  const payload: Record<string, unknown> = {
     userId: params.user.userId,
     nickname: params.user.nickname.slice(0, 60),
     staffKey: effectiveStaffKey,
     actionType: params.actionType,
     shiftLabel: (params.shiftLabel || '').slice(0, 160),
-    photoDataUrl: params.photoDataUrl.slice(0, 450000),
+    photoDataUrl:
+      verificationMethod === 'photo'
+        ? params.photoDataUrl.slice(0, 450000)
+        : '',
     deviceMode: params.deviceMode,
     note: params.note.trim().slice(0, 300),
+    verificationMethod,
+    approvalStatus: verificationMethod === 'forgot_tap' ? 'pending' : 'approved',
     createdAt: serverTimestamp(),
   };
+  if (verificationMethod === 'board_code') {
+    payload.boardCodeUsed = cleanBoardCode;
+  }
 
   const singleActionLabel = SINGLE_DAILY_ATTENDANCE_LABELS[params.actionType];
   if (singleActionLabel && !params.allowDuplicateForTest) {
-    const nowMs = Date.now();
-    const todayKey = getLocalDateKeyForAttendance(nowMs);
     const identityKey = (
       effectiveStaffKey ||
       params.user.userId ||
@@ -1715,7 +1871,10 @@ export async function submitStaffAttendance(params: {
     try {
       const existingLock = await getDoc(doc(db, path, deterministicId));
       if (existingLock.exists()) {
-        throw new Error(duplicateMsg);
+        const existingData = existingLock.data() as Partial<StaffAttendanceRecord>;
+        if (existingData.approvalStatus !== 'rejected') {
+          throw new Error(duplicateMsg);
+        }
       }
 
       // Also guard against legacy addDoc records already saved earlier today
@@ -1728,8 +1887,12 @@ export async function submitStaffAttendance(params: {
       );
       const alreadySubmittedToday = userSnap.docs.some((d) => {
         const data = d.data() as Partial<StaffAttendanceRecord>;
+        if (data.approvalStatus === 'rejected') return false;
         if (data.actionType !== params.actionType) return false;
-        const ms = getRecordCreatedMs(data.createdAt);
+        const ms = getEffectiveAttendanceTimestampMs({
+          adjustedTimestampMs: data.adjustedTimestampMs,
+          createdAt: data.createdAt,
+        });
         if (!ms) return false;
         return getLocalDateKeyForAttendance(ms) === todayKey;
       });
@@ -1737,13 +1900,17 @@ export async function submitStaffAttendance(params: {
         throw new Error(duplicateMsg);
       }
 
-      // Enforce 8-hour shift lock on clock_out based on today's earliest clock_in
+      // Enforce 8-hour shift lock on clock_out based on today's earliest non-rejected clock_in
       if (params.actionType === 'clock_out') {
         const clockInTimesToday: number[] = [];
         for (const d of userSnap.docs) {
           const data = d.data() as Partial<StaffAttendanceRecord>;
+          if (data.approvalStatus === 'rejected') continue;
           if (data.actionType !== 'clock_in') continue;
-          const ms = getRecordCreatedMs(data.createdAt);
+          const ms = getEffectiveAttendanceTimestampMs({
+            adjustedTimestampMs: data.adjustedTimestampMs,
+            createdAt: data.createdAt,
+          });
           if (ms && getLocalDateKeyForAttendance(ms) === todayKey) {
             clockInTimesToday.push(ms);
           }
@@ -1753,11 +1920,16 @@ export async function submitStaffAttendance(params: {
             doc(db, path, `att_${identityKey}_${todayKey}_clock_in`)
           );
           if (clockInLockSnap.exists()) {
-            const ms = getRecordCreatedMs(
-              (clockInLockSnap.data() as Partial<StaffAttendanceRecord>).createdAt
-            );
-            if (ms && getLocalDateKeyForAttendance(ms) === todayKey) {
-              clockInTimesToday.push(ms);
+            const lockData =
+              clockInLockSnap.data() as Partial<StaffAttendanceRecord>;
+            if (lockData.approvalStatus !== 'rejected') {
+              const ms = getEffectiveAttendanceTimestampMs({
+                adjustedTimestampMs: lockData.adjustedTimestampMs,
+                createdAt: lockData.createdAt,
+              });
+              if (ms && getLocalDateKeyForAttendance(ms) === todayKey) {
+                clockInTimesToday.push(ms);
+              }
             }
           }
         }
@@ -1781,7 +1953,32 @@ export async function submitStaffAttendance(params: {
         }
       }
 
-      await setDoc(doc(db, path, deterministicId), payload);
+      if (existingLock.exists()) {
+        // Re-submit over a previously rejected deterministic doc by generating a fresh doc ID
+        await addDoc(collection(db, path), payload);
+      } else {
+        await setDoc(doc(db, path, deterministicId), payload);
+      }
+
+      // If forgot_tap is submitted for clock_in, remove any unreviewed auto-late penalty doc today so no immediate leave deduction applies while waiting for manager approval
+      if (
+        verificationMethod === 'forgot_tap' &&
+        params.actionType === 'clock_in' &&
+        effectiveStaffKey
+      ) {
+        try {
+          const lateId = `late_${effectiveStaffKey}_${todayKey}`;
+          const lateSnap = await getDoc(doc(db, 'staff_leaves', lateId));
+          if (lateSnap.exists()) {
+            const lateData = lateSnap.data() as Partial<StaffLeaveRecord>;
+            if (lateData.status === 'submitted') {
+              await deleteDoc(doc(db, 'staff_leaves', lateId));
+            }
+          }
+        } catch {
+          // Ignore non-fatal late cleanup error
+        }
+      }
       return;
     } catch (error) {
       if (
@@ -1790,8 +1987,6 @@ export async function submitStaffAttendance(params: {
       ) {
         throw error;
       }
-      // If a concurrent tap created the deterministic doc a split second earlier,
-      // firestore.rules (allow update: if false) rejects the second write with permission-denied.
       const code =
         error && typeof error === 'object' && 'code' in error
           ? String((error as { code?: unknown }).code || '')
@@ -1941,6 +2136,65 @@ export async function recordAutoLateLeaveDeduction(params: {
       60
     );
 
+    // Double-check Firestore directly for deterministic attendance docs or PIN records today before writing a late penalty
+    try {
+      const deterministicIds = [
+        `att_${params.staffKey}_${cleanDate}_clock_in`,
+        `att_${params.staffKey}_${cleanDate}_clock_out`,
+        `att_${params.staffKey}_${cleanDate}_emergency_leave`,
+      ];
+      for (const attId of deterministicIds) {
+        const snap = await getDoc(doc(db, 'staff_attendance', attId));
+        if (snap.exists()) {
+          return { created: false };
+        }
+      }
+
+      const pinsToCheck = Array.from(
+        new Set(
+          [staffPin, matchedCore?.defaultPin].filter(
+            (p): p is string => Boolean(p && /^\d{4}$/.test(p))
+          )
+        )
+      );
+      for (const pin of pinsToCheck) {
+        const attSnap = await getDocs(
+          query(collection(db, 'staff_attendance'), where('userId', '==', pin))
+        );
+        const clockedToday = attSnap.docs.some((d) => {
+          const data = d.data() as Partial<StaffAttendanceRecord>;
+          if (
+            data.actionType !== 'clock_in' &&
+            data.actionType !== 'clock_out' &&
+            data.actionType !== 'emergency_leave'
+          ) {
+            return false;
+          }
+          const created = data.createdAt as
+            | Date
+            | { seconds?: number }
+            | undefined;
+          let ms = 0;
+          if (created instanceof Date) {
+            ms = created.getTime();
+          } else if (created && typeof created.seconds === 'number') {
+            ms = created.seconds * 1000;
+          }
+          if (!ms) return false;
+          const dt = new Date(ms);
+          const dateKey = `${dt.getFullYear()}-${String(
+            dt.getMonth() + 1
+          ).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+          return dateKey === cleanDate;
+        });
+        if (clockedToday) {
+          return { created: false };
+        }
+      }
+    } catch {
+      // Proceed only if direct check fails transiently
+    }
+
     // Ensure users/{staffPin} exists so Firestore rules that check users/{pin}.role == 'staff' pass
     try {
       const userSnap = await getDoc(doc(db, 'users', staffPin));
@@ -1958,11 +2212,12 @@ export async function recordAutoLateLeaveDeduction(params: {
       // Ignore if users/{pin} already exists or rules block lazy creation
     }
 
-    const reason =
-      `มาสายเกิน 30 นาที (ยังไม่เช็คอินเข้างาน กะ ${params.shiftCode} เริ่ม ${params.startTimeStr} น. กำหนดไม่เกิน ${params.deadlineTimeStr} น.) · ระบบตัดวันลาอัตโนมัติ 1 วัน`.slice(
-        0,
-        500
-      );
+    const isMorningShift = params.shiftCode === 'A' || params.shiftCode === 'B';
+    const reason = (
+      isMorningShift
+        ? `มาสายเกินกำหนด ${params.deadlineTimeStr} น. (ยังไม่เช็คอินเข้างาน กะ ${params.shiftCode} เริ่ม ${params.startTimeStr} น. ยืดเวลาเช็คอินถึง ${params.deadlineTimeStr} น.) · ระบบตัดวันลาอัตโนมัติ 1 วัน`
+        : `มาสายเกิน 30 นาที (ยังไม่เช็คอินเข้างาน กะ ${params.shiftCode} เริ่ม ${params.startTimeStr} น. กำหนดไม่เกิน ${params.deadlineTimeStr} น.) · ระบบตัดวันลาอัตโนมัติ 1 วัน`
+    ).slice(0, 500);
 
     await setDoc(doc(db, 'staff_leaves', docId), {
       userId: staffPin,
@@ -1989,6 +2244,176 @@ export async function recordAutoLateLeaveDeduction(params: {
     console.warn('Auto late leave deduction failed:', path, error);
     return { created: false, error: errMsg };
   }
+}
+
+const inFlightAutoLateHealIds = new Set<string>();
+
+export async function reconcileTodayFalsePositiveAutoLate(params: {
+  todayStr: string;
+  rosterMode: Pick<RosterModeConfig, 'schoolMode' | 'weekendSchool' | 'clearedLateKeys'>;
+  allLeaves: StaffLeaveRecord[];
+  attendanceRecords: StaffAttendanceRecord[];
+  callerPin: string;
+}): Promise<string[]> {
+  const { todayStr, rosterMode, allLeaves, attendanceRecords, callerPin } = params;
+  if (!callerPin || !/^\d{4}$/.test(callerPin)) return [];
+
+  const candidates = allLeaves.filter(
+    (lv) =>
+      (lv.status === 'submitted' || lv.status === 'approved') &&
+      lv.leaveDate === todayStr &&
+      isAutoLateDeductionLeave(lv) &&
+      !inFlightAutoLateHealIds.has(lv.id)
+  );
+  if (candidates.length === 0) return [];
+
+  const normalRoster = computeRosterForDate({
+    dateStr: todayStr,
+    rosterMode,
+    absentStaffKey: null,
+  });
+  const effectiveRoster = computeRosterForDate({
+    dateStr: todayStr,
+    rosterMode,
+    approvedLeaves: allLeaves,
+  });
+
+  const healedNicknames: string[] = [];
+
+  for (const lv of candidates) {
+    const sk = resolveLeaveStaffKey(lv);
+    if (!sk) continue;
+    inFlightAutoLateHealIds.add(lv.id);
+    try {
+
+    const duty = getPersonalDutyForDate(sk, effectiveRoster, normalRoster);
+    if (duty.shiftCode === 'OFF') {
+      await deleteStaffLeaveRecord(lv, callerPin);
+      healedNicknames.push(lv.nickname);
+      continue;
+    }
+
+    const { deadlineMs } = getShiftDeadlineMsForDate(
+      todayStr,
+      duty.shiftCode,
+      rosterMode
+    );
+
+    const hasOnTimeInMemory = attendanceRecords.some((rec) => {
+      if (rec.approvalStatus === 'rejected') return false;
+      if (
+        rec.actionType !== 'clock_in' &&
+        rec.actionType !== 'clock_out' &&
+        rec.actionType !== 'emergency_leave'
+      ) {
+        return false;
+      }
+      const recKey =
+        rec.staffKey === 'kook' ||
+        rec.staffKey === 'kik' ||
+        rec.staffKey === 'ked' ||
+        rec.staffKey === 'ake'
+          ? rec.staffKey
+          : resolveStaffKey({
+              staffKey: '',
+              nickname: rec.nickname,
+              pin: rec.userId,
+            });
+      if (recKey !== sk) return false;
+      const ms = getEffectiveAttendanceTimestampMs(rec);
+      if (!ms) return false;
+      return formatDateStrLocal(new Date(ms)) === todayStr && ms <= deadlineMs;
+    });
+
+    if (hasOnTimeInMemory) {
+      await deleteStaffLeaveRecord(lv, callerPin);
+      healedNicknames.push(lv.nickname);
+      continue;
+    }
+
+    // Fallback direct Firestore check on deterministic attendance doc IDs
+    let hasOnTimeInDb = false;
+    try {
+      const detIds = [
+        `att_${sk}_${todayStr}_clock_in`,
+        `att_${sk}_${todayStr}_clock_out`,
+        `att_${sk}_${todayStr}_emergency_leave`,
+      ];
+      for (const attId of detIds) {
+        const snap = await getDoc(doc(db, 'staff_attendance', attId));
+        if (!snap.exists()) continue;
+        const snapData = snap.data() as Partial<StaffAttendanceRecord>;
+        if (snapData.approvalStatus === 'rejected') continue;
+        const ms = getEffectiveAttendanceTimestampMs({
+          adjustedTimestampMs: snapData.adjustedTimestampMs,
+          createdAt: snapData.createdAt,
+        });
+        if (ms && formatDateStrLocal(new Date(ms)) === todayStr && ms <= deadlineMs) {
+          hasOnTimeInDb = true;
+          break;
+        }
+      }
+      if (!hasOnTimeInDb) {
+        const matchedCore = CORE_STAFF_MEMBERS.find((m) => m.staffKey === sk);
+        let activePin = matchedCore?.defaultPin || '';
+        try {
+          const pinSnap = await getDoc(doc(db, 'staff_pins', sk));
+          if (pinSnap.exists()) {
+            const p = (pinSnap.data() as { activePin?: string }).activePin;
+            if (p && /^\d{4}$/.test(p)) activePin = p;
+          }
+        } catch {
+          // Ignore
+        }
+        const pins = Array.from(
+          new Set(
+            [activePin, matchedCore?.defaultPin].filter(
+              (p): p is string => Boolean(p && /^\d{4}$/.test(p))
+            )
+          )
+        );
+        for (const pin of pins) {
+          const attSnap = await getDocs(
+            query(collection(db, 'staff_attendance'), where('userId', '==', pin))
+          );
+          const found = attSnap.docs.some((d) => {
+            const data = d.data() as Partial<StaffAttendanceRecord>;
+            if (data.approvalStatus === 'rejected') return false;
+            if (
+              data.actionType !== 'clock_in' &&
+              data.actionType !== 'clock_out' &&
+              data.actionType !== 'emergency_leave'
+            ) {
+              return false;
+            }
+            const ms = getEffectiveAttendanceTimestampMs({
+              adjustedTimestampMs: data.adjustedTimestampMs,
+              createdAt: data.createdAt,
+            });
+            return Boolean(
+              ms && formatDateStrLocal(new Date(ms)) === todayStr && ms <= deadlineMs
+            );
+          });
+          if (found) {
+            hasOnTimeInDb = true;
+            break;
+          }
+        }
+      }
+    } catch {
+      // Ignore transient query errors
+    }
+
+    if (hasOnTimeInDb) {
+      await deleteStaffLeaveRecord(lv, callerPin);
+      healedNicknames.push(lv.nickname);
+    }
+    } finally {
+      inFlightAutoLateHealIds.delete(lv.id);
+    }
+  }
+
+  return healedNicknames;
 }
 
 export async function cancelOwnStaffLeaveDate(params: {
@@ -2261,6 +2686,20 @@ export function subscribeRosterMode(
         clearedLateKeys: Array.isArray(data.clearedLateKeys)
           ? data.clearedLateKeys.filter((k): k is string => typeof k === 'string')
           : [],
+        attendanceVerificationMode:
+          data.attendanceVerificationMode === 'board_code'
+            ? 'board_code'
+            : 'photo',
+        dailyBoardCode:
+          typeof data.dailyBoardCode === 'string' ? data.dailyBoardCode : '',
+        dailyBoardCodeDate:
+          typeof data.dailyBoardCodeDate === 'string'
+            ? data.dailyBoardCodeDate
+            : '',
+        dailyBoardCodeUpdatedAtMs:
+          typeof data.dailyBoardCodeUpdatedAtMs === 'number'
+            ? data.dailyBoardCodeUpdatedAtMs
+            : 0,
         updatedByPin: data.updatedByPin,
         updatedAt: data.updatedAt,
       });
@@ -2498,7 +2937,7 @@ export function subscribeStaffAttendanceHistory(
     collection(db, colName),
     where('userId', '>=', '0000'),
     where('userId', '<=', '9999'),
-    limit(Math.max(maxRows, 300))
+    limit(Math.max(maxRows, 2000))
   );
   return onSnapshot(
     q,
@@ -2809,6 +3248,109 @@ export async function updateStaffAttendanceShift(
   }
 }
 
+export async function reviewForgotAttendanceRecord(params: {
+  record: StaffAttendanceRecord;
+  decision: 'approved' | 'rejected';
+  adjustedTimeStr?: string;
+  managerPin: string;
+}): Promise<void> {
+  const { record, decision, adjustedTimeStr, managerPin } = params;
+  const path = `staff_attendance/${record.id}`;
+  const baseMs = getRecordCreatedMs(record.createdAt) || Date.now();
+  const baseDate = new Date(baseMs);
+  const dateKey = getLocalDateKeyForAttendance(baseMs);
+  const nowReviewMs = Date.now();
+  const sk =
+    record.staffKey ||
+    resolveStaffKey({
+      staffKey: '',
+      nickname: record.nickname,
+      pin: record.userId,
+    });
+
+  try {
+    if (decision === 'approved') {
+      const updatePayload: Record<string, unknown> = {
+        approvalStatus: 'approved',
+        reviewedByPin: managerPin,
+        reviewedAtMs: nowReviewMs,
+      };
+      const cleanTime = (adjustedTimeStr || '').trim();
+      if (/^\d{2}:\d{2}$/.test(cleanTime)) {
+        const [hhStr, mmStr] = cleanTime.split(':');
+        const hh = Number(hhStr);
+        const mm = Number(mmStr);
+        if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+          const adjMs = new Date(
+            baseDate.getFullYear(),
+            baseDate.getMonth(),
+            baseDate.getDate(),
+            hh,
+            mm,
+            0,
+            0
+          ).getTime();
+          updatePayload.adjustedTimeStr = cleanTime;
+          updatePayload.adjustedTimestampMs = adjMs;
+        }
+      }
+      await updateDoc(doc(db, 'staff_attendance', record.id), updatePayload);
+
+      // Remove any pending auto-late doc for that day if the nanny clocked in via forgot_tap
+      if (record.actionType === 'clock_in' && sk) {
+        try {
+          const lateId = `late_${sk}_${dateKey}`;
+          const lateSnap = await getDoc(doc(db, 'staff_leaves', lateId));
+          if (lateSnap.exists()) {
+            const lateRec = {
+              id: lateSnap.id,
+              ...(lateSnap.data() as Omit<StaffLeaveRecord, 'id'>),
+            };
+            await deleteStaffLeaveRecord(lateRec, managerPin);
+          }
+        } catch {
+          // Ignore non-fatal late doc cleanup failure
+        }
+      }
+      return;
+    }
+
+    // decision === 'rejected': create 1-day leave deduction record and mark attendance rejected
+    const linkedLeaveId = `forgot_reject_${record.id}`.slice(0, 128);
+    const actionLabel =
+      SINGLE_DAILY_ATTENDANCE_LABELS[record.actionType] || 'ลงเวลา';
+    const leavePayload = {
+      userId: record.userId,
+      nickname: (record.nickname || '').slice(0, 60),
+      staffKey: sk || '',
+      requestType: 'leave' as const,
+      leaveType: 'personal' as const,
+      leaveDate: dateKey,
+      endDate: dateKey,
+      selectedDates: [dateKey],
+      swapWithStaffKey: '',
+      swapWithName: '',
+      attachmentImage: '',
+      reason: `[ลืมกดลงเวลา] ผู้จัดการไม่อนุมัติ (${actionLabel} วันที่ ${dateKey}) — ตัดวันลา 1 วัน`.slice(
+        0,
+        500
+      ),
+      status: 'approved' as const,
+      reviewedByPin: managerPin,
+      createdAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'staff_leaves', linkedLeaveId), leavePayload);
+    await updateDoc(doc(db, 'staff_attendance', record.id), {
+      approvalStatus: 'rejected',
+      reviewedByPin: managerPin,
+      reviewedAtMs: nowReviewMs,
+      linkedLeaveId,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function deleteStaffAttendance(id: string): Promise<void> {
   const path = `staff_attendance/${id}`;
   try {
@@ -2832,7 +3374,11 @@ export async function deleteStaffLeaveRecord(
       const sk = resolveLeaveStaffKey(leave);
       const cleanDate = (leave.leaveDate || '').slice(0, 10);
       if (sk && cleanDate) {
-        await markLatePenaltyKeysCleared([`${sk}_${cleanDate}`], managerPin);
+        try {
+          await markLatePenaltyKeysCleared([`${sk}_${cleanDate}`], managerPin);
+        } catch {
+          // Proceed with deleting the false-positive leave doc even if roster_mode update fails
+        }
       }
     }
     await deleteDoc(doc(db, 'staff_leaves', leave.id));

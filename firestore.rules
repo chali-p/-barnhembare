@@ -123,20 +123,34 @@ service cloud.firestore {
       allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
       allow create: if attendanceId.size() <= 128
         && request.resource.data.keys().hasAll(['userId', 'nickname', 'actionType', 'photoDataUrl', 'deviceMode', 'note', 'createdAt'])
-        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'staffKey', 'actionType', 'shiftLabel', 'photoDataUrl', 'deviceMode', 'note', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'staffKey', 'actionType', 'shiftLabel', 'photoDataUrl', 'deviceMode', 'note', 'verificationMethod', 'boardCodeUsed', 'approvalStatus', 'createdAt'])
         && isStaff(request.resource.data.userId)
         && request.resource.data.actionType in ['clock_in', 'clock_out', 'night_watch', 'driving_ot', 'emergency_leave']
-        && request.resource.data.photoDataUrl is string && request.resource.data.photoDataUrl.size() >= 20 && request.resource.data.photoDataUrl.size() <= 450000
+        && (!('verificationMethod' in request.resource.data.keys()) || request.resource.data.verificationMethod in ['photo', 'board_code', 'forgot_tap'])
+        && (!('boardCodeUsed' in request.resource.data.keys()) || (request.resource.data.boardCodeUsed is string && request.resource.data.boardCodeUsed.size() <= 4))
+        && (!('approvalStatus' in request.resource.data.keys()) || request.resource.data.approvalStatus in ['approved', 'pending'])
+        && request.resource.data.photoDataUrl is string && request.resource.data.photoDataUrl.size() <= 450000
+        && (request.resource.data.photoDataUrl.size() >= 20
+          || (('verificationMethod' in request.resource.data.keys()) && request.resource.data.verificationMethod in ['board_code', 'forgot_tap']))
         && request.resource.data.deviceMode in ['iphone', 'android']
         && request.resource.data.note is string && request.resource.data.note.size() <= 300
         && request.resource.data.createdAt == request.time;
       allow update: if attendanceId.size() <= 128
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shiftLabel'])
-        && request.resource.data.shiftLabel is string
-        && request.resource.data.shiftLabel.size() <= 160
         && request.resource.data.userId == resource.data.userId
         && request.resource.data.actionType == resource.data.actionType
-        && request.resource.data.createdAt == resource.data.createdAt;
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shiftLabel'])
+            && request.resource.data.shiftLabel is string
+            && request.resource.data.shiftLabel.size() <= 160)
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['approvalStatus', 'adjustedTimeStr', 'adjustedTimestampMs', 'reviewedByPin', 'reviewedAtMs', 'linkedLeaveId'])
+            && request.resource.data.approvalStatus in ['approved', 'rejected']
+            && request.resource.data.reviewedByPin in ['1942', '9015', '4382']
+            && (!('adjustedTimeStr' in request.resource.data.keys()) || (request.resource.data.adjustedTimeStr is string && request.resource.data.adjustedTimeStr.size() <= 5))
+            && (!('adjustedTimestampMs' in request.resource.data.keys()) || request.resource.data.adjustedTimestampMs is number)
+            && (!('reviewedAtMs' in request.resource.data.keys()) || request.resource.data.reviewedAtMs is number)
+            && (!('linkedLeaveId' in request.resource.data.keys()) || (request.resource.data.linkedLeaveId is string && request.resource.data.linkedLeaveId.size() <= 128)))
+        );
       allow delete: if attendanceId.size() <= 128;
     }
 
@@ -153,7 +167,7 @@ service cloud.firestore {
         && request.resource.data.reason is string && request.resource.data.reason.size() >= 1 && request.resource.data.reason.size() <= 500
         && request.resource.data.createdAt == request.time
         && ((request.resource.data.status == 'submitted' && isStaff(request.resource.data.userId))
-          || (request.resource.data.leaveType == 'ot_holiday' && request.resource.data.status == 'approved' && request.resource.data.reviewedByPin in ['1942', '9015', '4382']));
+          || (request.resource.data.status == 'approved' && request.resource.data.reviewedByPin in ['1942', '9015', '4382'] && isStaff(request.resource.data.userId)));
       allow update: if (
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedByPin'])
           && request.resource.data.status in ['submitted', 'acknowledged', 'approved', 'rejected']

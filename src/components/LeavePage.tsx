@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
+  Ban,
   CalendarDays,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   FileImage,
   History,
-  Lock,
   RotateCcw,
   Send,
   Trash2,
@@ -21,7 +21,9 @@ import {
   deleteStaffLeaveRecord,
   fetchAllStaffLeaves,
   fetchRosterMode,
+  reconcileTodayFalsePositiveAutoLate,
   recordAutoLateLeaveDeduction,
+  reviewForgotAttendanceRecord,
   reviewSingleLeaveDate,
   submitStaffLeave,
   subscribeAllStaffLeaves,
@@ -40,7 +42,6 @@ import {
   isManagerUser,
 } from '../types';
 import {
-  compressImageFile,
   formatThaiDateTime,
   getTodayDateInput,
 } from '../utils/imageCompress';
@@ -52,6 +53,7 @@ import {
   evaluateLateStaffForDate,
   formatDateStrLocal,
   formatStaffList,
+  getEffectiveAttendanceTimestampMs,
   getLeaveBreakdownInYear,
   getLeaveDatesList,
   getSmartShiftLockForDate,
@@ -155,10 +157,6 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
   const [leaveType, setLeaveType] = useState<
     'long_leave' | 'personal' | 'sick_cert' | 'sick_nocert'
   >('personal');
-  const [reason, setReason] = useState('');
-  const [attachmentImage, setAttachmentImage] = useState('');
-  const [willSubmitCertAtOffice, setWillSubmitCertAtOffice] = useState(true);
-  const [compressingImg, setCompressingImg] = useState(false);
 
   const [rosterMode, setRosterMode] =
     useState<RosterModeConfig>(DEFAULT_ROSTER_MODE);
@@ -170,6 +168,10 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
   const [loadingList, setLoadingList] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [reviewingId, setReviewingId] = useState('');
+  const [reviewingAttendanceId, setReviewingAttendanceId] = useState('');
+  const [forgotTimeDrafts, setForgotTimeDrafts] = useState<
+    Record<string, string>
+  >({});
   const [cancelingKey, setCancelingKey] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
@@ -241,7 +243,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
       handleSubErr
     );
     const unsubAtt = subscribeStaffAttendanceHistory(
-      120,
+      500,
       (att) => {
         setAttendanceHistory(att);
         markReady('att');
@@ -257,6 +259,14 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
 
   useEffect(() => {
     if (!subsReady) return;
+    void reconcileTodayFalsePositiveAutoLate({
+      todayStr,
+      rosterMode,
+      allLeaves: leaves,
+      attendanceRecords: attendanceHistory,
+      callerPin: user.pin,
+    }).catch(() => {});
+
     const lateList = evaluateLateStaffForDate({
       dateStr: todayStr,
       nowMs: Date.now(),
@@ -283,7 +293,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
         }
       });
     }
-  }, [subsReady, todayStr, lateCheckBucket, rosterMode, leaves, attendanceHistory]);
+  }, [subsReady, todayStr, lateCheckBucket, rosterMode, leaves, attendanceHistory, user.pin]);
 
   const currentYear = calMonth.year;
 
@@ -372,11 +382,49 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     );
     const absentKey: CoreStaffKey | null = absentKeys[0] ?? null;
 
-    const roster = computeRosterForDate({
+    const tomorrowObj = parseDateLocal(targetDate);
+    tomorrowObj.setDate(tomorrowObj.getDate() + 1);
+    const tomorrowStr = formatDateStrLocal(tomorrowObj);
+    const tomorrowAbsentKeys: CoreStaffKey[] = [];
+    for (const lv of activeTeamLeaves) {
+      if (
+        !isAutoLateDeductionLeave(lv) &&
+        lv.requestType !== 'swap' &&
+        lv.leaveType !== 'swap' &&
+        isDateInLeaveRange(tomorrowStr, lv)
+      ) {
+        const k = resolveLeaveStaffKey(lv);
+        if (k && !tomorrowAbsentKeys.includes(k)) {
+          tomorrowAbsentKeys.push(k);
+        }
+      }
+    }
+    if (
+      effectiveRequesterKey &&
+      selectedDates.includes(tomorrowStr) &&
+      !isWeeklyOffDay(effectiveRequesterKey, tomorrowStr) &&
+      !tomorrowAbsentKeys.includes(effectiveRequesterKey)
+    ) {
+      tomorrowAbsentKeys.push(effectiveRequesterKey);
+    }
+
+    const baseRoster = computeRosterForDate({
       dateStr: targetDate,
       rosterMode,
       absentStaffKeys: absentKeys,
+      skipNightWatchLookahead: true,
     });
+    const tomorrowRoster = computeRosterForDate({
+      dateStr: tomorrowStr,
+      rosterMode,
+      absentStaffKeys: tomorrowAbsentKeys,
+      skipNightWatchLookahead: true,
+    });
+    const tomorrowMorningWorker =
+      tomorrowRoster.shiftA[0] || tomorrowRoster.shiftB[0];
+    const roster = tomorrowMorningWorker
+      ? { ...baseRoster, nightWatch: tomorrowMorningWorker }
+      : baseRoster;
 
     return {
       targetDate,
@@ -438,46 +486,8 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     );
   };
 
-  const lockedMorningDatesInMonth = useMemo(() => {
-    if (isManager || !effectiveRequesterKey) return [];
-    const items: {
-      dateStr: string;
-      dayNum: number;
-      weeklyOff: boolean;
-      lockInfo: SmartShiftLockInfo;
-    }[] = [];
-    for (const dateStr of monthCells) {
-      if (!dateStr) continue;
-      const lockInfo = getSmartShiftLockForDate({
-        dateStr,
-        myStaffKey: effectiveRequesterKey,
-        allLeaves: leaves,
-        selectedDates,
-      });
-      if (!lockInfo || lockInfo.lockReasonType === 'night_watch') continue;
-      items.push({
-        dateStr,
-        dayNum: Number(dateStr.split('-')[2]),
-        weeklyOff: isWeeklyOffDay(effectiveRequesterKey, dateStr),
-        lockInfo,
-      });
-    }
-    return items;
-  }, [isManager, effectiveRequesterKey, monthCells, leaves, selectedDates]);
-
   const removeSelectedDateSafe = (dateStr: string) => {
-    setSelectedDates((prev) => {
-      const next = prev.filter((d) => d !== dateStr);
-      return next.filter(
-        (d) =>
-          !getSmartShiftLockForDate({
-            dateStr: d,
-            myStaffKey: effectiveRequesterKey,
-            allLeaves: leaves,
-            selectedDates: next,
-          })
-      );
-    });
+    setSelectedDates((prev) => prev.filter((d) => d !== dateStr));
   };
 
   const handleCellClick = (dateStr: string) => {
@@ -488,37 +498,24 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
 
     if (isManager) return;
 
+    const weeklyOff = isWeeklyOffDay(effectiveRequesterKey, dateStr);
+    if (weeklyOff) {
+      return;
+    }
+
     const smartLock = getSmartShiftLockForDate({
       dateStr,
       myStaffKey: effectiveRequesterKey,
       allLeaves: leaves,
       selectedDates,
     });
-    const weeklyOff = isWeeklyOffDay(effectiveRequesterKey, dateStr);
 
-    if (weeklyOff) {
-      if (smartLock) {
-        const statusLabel =
-          smartLock.leaveStatus === 'approved' ? 'อนุมัติแล้ว' : 'รออนุมัติ';
-        const msg =
-          smartLock.customMessage ||
-          `⚠️ แจ้งเตือนติดแทนกะเช้า: ${smartLock.absentNickname} ได้ระบุขอลาหยุดในวันที่ ${dateStr} (${statusLabel}) โดยตารางแทนกะกำหนดให้คุณเข้าแทน ${smartLock.shiftLabel} ค่ะ (และวันดังกล่าวตรงกับวันหยุดประจำสัปดาห์ของคุณอยู่แล้ว)`;
-        setErrorMsg(msg);
-        setCalendarNotice({ variant: 'warning', message: msg });
-      } else {
-        const msg = `วันที่ ${dateStr} เป็นวันหยุดประจำสัปดาห์ของคุณอยู่แล้ว ไม่ต้องขอลาค่ะ (วันอื่นที่ยังไม่มีผู้ขอลาสามารถเลือกได้ตามปกติ)`;
-        setInfoMsg(msg);
-        setCalendarNotice({ variant: 'info', message: msg });
-      }
-      return;
-    }
-
-    if (smartLock) {
+    if (smartLock && smartLock.lockReasonType !== 'night_watch') {
       const statusLabel =
         smartLock.leaveStatus === 'approved' ? 'อนุมัติแล้ว' : 'รออนุมัติ';
       const msg =
         smartLock.customMessage ||
-        `⚠️ แจ้งเตือน: ${smartLock.absentNickname} ได้ระบุขอลาหยุดในวันที่ ${dateStr} (${statusLabel}) แล้ว คุณต้องเข้าแทน ${smartLock.shiftLabel} จึงไม่สามารถขอลาตรงกันได้ค่ะ (วันที่ยังไม่มีผู้ขอลาสามารถเลือกได้ตามปกติ)`;
+        `⚠️ ${smartLock.absentNickname} ขอลาหยุดวันที่ ${dateStr} (${statusLabel}) แล้ว คุณต้องเข้าแทน ${smartLock.shiftLabel} ค่ะ`;
       setErrorMsg(msg);
       setCalendarNotice({ variant: 'warning', message: msg });
       return;
@@ -541,29 +538,14 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
       removeSelectedDateSafe(dateStr);
     } else {
       setSelectedDates((prev) => [...prev, dateStr].sort());
-    }
-  };
-
-  const handleAttachmentChange = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setCompressingImg(true);
-    setErrorMsg('');
-    try {
-      const compressed = await compressImageFile(file, {
-        maxDimension: 800,
-        quality: 0.75,
-      });
-      setAttachmentImage(compressed);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'ไม่สามารถอัปโหลดรูปเอกสารได้'
-      );
-    } finally {
-      setCompressingImg(false);
-      e.target.value = '';
+      if (smartLock && smartLock.lockReasonType === 'night_watch') {
+        setCalendarNotice({
+          variant: 'info',
+          message:
+            smartLock.customMessage ||
+            `🌙 วันที่ ${dateStr} คุณมีเวรไนท์วอช กรุณาเลือกวันกะเช้าถัดไปร่วมด้วยหากต้องการลาหยุดยาว`,
+        });
+      }
     }
   };
 
@@ -656,19 +638,27 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     setInfoMsg('');
     setCalendarNotice(null);
 
-    if (selectedDates.length === 0) {
+    const effectiveSelectedDates = selectedDates
+      .filter((d) => !isWeeklyOffDay(effectiveRequesterKey, d))
+      .sort();
+
+    if (effectiveSelectedDates.length !== selectedDates.length) {
+      setSelectedDates(effectiveSelectedDates);
+    }
+
+    if (effectiveSelectedDates.length === 0) {
       setErrorMsg('กรุณาจิ้มเลือกวันที่ต้องการลาบนปฏิทินอย่างน้อย 1 วัน');
       return;
     }
 
-    const conflictedEntries = selectedDates
+    const conflictedEntries = effectiveSelectedDates
       .map((d) => ({
         dateStr: d,
         lock: getSmartShiftLockForDate({
           dateStr: d,
           myStaffKey: effectiveRequesterKey,
           allLeaves: leaves,
-          selectedDates,
+          selectedDates: effectiveSelectedDates,
         }),
       }))
       .filter(
@@ -679,39 +669,38 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     if (conflictedEntries.length > 0) {
       const lockedSet = new Set(conflictedEntries.map((c) => c.dateStr));
       setSelectedDates((prev) => prev.filter((d) => !lockedSet.has(d)));
+      const firstCustom = conflictedEntries.find((c) => c.lock.customMessage);
       const detail = conflictedEntries
         .map((c) => `${c.dateStr} (${c.lock.absentNickname} ขอลาแล้ว)`)
         .join(', ');
-      const msg = `⚠️ ไม่สามารถส่งคำขอลาได้ เนื่องจากมีผู้ขอลาตรงกับวันแทนกะเช้าของคุณแล้ว: ${detail} กรุณาเลือกวันอื่นที่ยังไม่มีผู้ขอลาค่ะ`;
+      const msg =
+        conflictedEntries.length === 1 && firstCustom?.lock.customMessage
+          ? firstCustom.lock.customMessage
+          : `⚠️ ไม่สามารถส่งคำขอลาบางวันได้: ${detail} กรุณาเลือกวันอื่นค่ะ`;
       setErrorMsg(msg);
       setCalendarNotice({ variant: 'warning', message: msg });
       return;
     }
 
-    if (selectedDates.length > myQuotaRemaining) {
+    if (effectiveSelectedDates.length > myQuotaRemaining) {
       setErrorMsg(
-        `จำนวนวันที่เลือก (${selectedDates.length} วัน) เกินโควตาคงเหลือ (${myQuotaRemaining} วัน)`
+        `จำนวนวันที่เลือก (${effectiveSelectedDates.length} วัน) เกินโควตาคงเหลือ (${myQuotaRemaining} วัน)`
       );
       return;
     }
 
-    if (
-      leaveType === 'sick_cert' &&
-      !willSubmitCertAtOffice &&
-      !attachmentImage
-    ) {
-      setErrorMsg(
-        'กรุณาติ๊กยืนยันว่าจะนำใบรับรองแพทย์ส่งที่ออฟฟิศภายหลัง หรือแนบรูปใบรับรองแพทย์ค่ะ'
-      );
-      return;
-    }
+    const sortedDates = [...effectiveSelectedDates].sort();
+    const autoReasonByType: Record<
+      'long_leave' | 'personal' | 'sick_cert' | 'sick_nocert',
+      string
+    > = {
+      long_leave: '🌴 ลาหยุดยาว',
+      personal: '📋 ลากิจ',
+      sick_cert:
+        '🏥 ลาป่วย (มีใบรับรองแพทย์) · นำใบรับรองแพทย์ตัวจริงไปส่งที่ออฟฟิศภายหลัง',
+      sick_nocert: '🤒 ลาป่วย (ไม่มีใบรับรองแพทย์)',
+    };
 
-    if (!reason.trim()) {
-      setErrorMsg('กรุณาระบุเหตุผลการลา');
-      return;
-    }
-
-    const sortedDates = [...selectedDates].sort();
     setSubmitting(true);
     try {
       const submitUser: BarnhemUser =
@@ -723,16 +712,6 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
             }
           : user;
 
-      const trimmedReason = reason.trim();
-      const finalReason =
-        leaveType === 'sick_cert' &&
-        !attachmentImage &&
-        willSubmitCertAtOffice &&
-        !trimmedReason.includes('ออฟฟิศ') &&
-        !trimmedReason.includes('ออฟฟิต')
-          ? `${trimmedReason} [นำใบรับรองแพทย์ส่งที่ออฟฟิศภายหลัง]`
-          : trimmedReason;
-
       await submitStaffLeave({
         user: submitUser,
         staffKey: effectiveRequesterKey || '',
@@ -741,15 +720,12 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
         leaveDate: sortedDates[0],
         endDate: sortedDates[sortedDates.length - 1],
         selectedDates: sortedDates,
-        attachmentImage: leaveType === 'sick_cert' ? attachmentImage : '',
-        reason: finalReason,
+        attachmentImage: '',
+        reason: autoReasonByType[leaveType],
       });
 
       await loadLeaveData();
       setSelectedDates([]);
-      setReason('');
-      setAttachmentImage('');
-      setWillSubmitCertAtOffice(true);
 
       const label =
         LEAVE_TYPE_OPTIONS.find((t) => t.id === leaveType)?.shortLabel ||
@@ -840,6 +816,122 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     }
   };
 
+  const forgotTapRecords = useMemo(() => {
+    return attendanceHistory.filter((rec) => {
+      if (rec.verificationMethod !== 'forgot_tap') return false;
+      if (canApproveLeave) return true;
+      if (rec.userId === user.pin) return true;
+      const recKey =
+        rec.staffKey ||
+        resolveStaffKey({
+          staffKey: '',
+          nickname: rec.nickname,
+          pin: rec.userId,
+        });
+      return Boolean(effectiveRequesterKey && recKey === effectiveRequesterKey);
+    });
+  }, [
+    attendanceHistory,
+    canApproveLeave,
+    user.pin,
+    effectiveRequesterKey,
+  ]);
+
+  const pendingForgotTapRecords = useMemo(
+    () =>
+      forgotTapRecords.filter(
+        (rec) => (rec.approvalStatus || 'pending') === 'pending'
+      ),
+    [forgotTapRecords]
+  );
+
+  const getForgotActionLabel = (
+    actionType: StaffAttendanceRecord['actionType']
+  ) => {
+    switch (actionType) {
+      case 'clock_in':
+        return 'เข้างาน';
+      case 'clock_out':
+        return 'ออกงาน';
+      case 'night_watch':
+        return 'ไนท์วอช';
+      case 'emergency_leave':
+        return 'ลาด่วน';
+      default:
+        return 'ขับรถ OT';
+    }
+  };
+
+  const getForgotDefaultTimeStr = (rec: StaffAttendanceRecord) => {
+    if (rec.adjustedTimeStr && /^\d{2}:\d{2}$/.test(rec.adjustedTimeStr)) {
+      return rec.adjustedTimeStr;
+    }
+    const ms = getEffectiveAttendanceTimestampMs(rec) || Date.now();
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(
+      d.getMinutes()
+    ).padStart(2, '0')}`;
+  };
+
+  const handleApproveForgotTap = async (rec: StaffAttendanceRecord) => {
+    if (!canApproveLeave) return;
+    const draftTime = (
+      forgotTimeDrafts[rec.id] ?? getForgotDefaultTimeStr(rec)
+    ).trim();
+    setReviewingAttendanceId(rec.id);
+    setErrorMsg('');
+    setInfoMsg('');
+    try {
+      await reviewForgotAttendanceRecord({
+        record: rec,
+        decision: 'approved',
+        adjustedTimeStr: draftTime,
+        managerPin: user.pin,
+      });
+      setInfoMsg(
+        `อนุมัติรับรองเวลา [ลืมกดลงเวลา] ของ ${rec.nickname} (${getForgotActionLabel(
+          rec.actionType
+        )} เวลา ${draftTime} น.) เรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถอนุมัติรับรองเวลาได้'
+      );
+    } finally {
+      setReviewingAttendanceId('');
+    }
+  };
+
+  const requestRejectForgotTap = (rec: StaffAttendanceRecord) => {
+    if (!canApproveLeave) return;
+    setConfirmAction({
+      title: 'ยืนยันไม่อนุมัติ [ลืมกดลงเวลา] และตัดวันลา 1 วัน',
+      description: `ต้องการไม่อนุมัติรายการ [ลืมกดลงเวลา] (${getForgotActionLabel(
+        rec.actionType
+      )}) ของ ${rec.nickname} และหักโควตาวันลา 1 วันใช่หรือไม่?`,
+      confirmLabel: '❌ ไม่อนุมัติ (ตัดวันลา 1 วัน)',
+      tone: 'danger',
+      onConfirm: async () => {
+        setReviewingAttendanceId(rec.id);
+        setErrorMsg('');
+        setInfoMsg('');
+        try {
+          await reviewForgotAttendanceRecord({
+            record: rec,
+            decision: 'rejected',
+            managerPin: user.pin,
+          });
+          await loadLeaveData();
+          setInfoMsg(
+            `บันทึกไม่อนุมัติ [ลืมกดลงเวลา] ของ ${rec.nickname} และตัดวันลา 1 วันเรียบร้อยแล้ว`
+          );
+        } finally {
+          setReviewingAttendanceId('');
+        }
+      },
+    });
+  };
+
   const getStatusBadge = (status: StaffLeaveRecord['status']) => {
     if (status === 'approved') {
       return {
@@ -859,6 +951,10 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
     };
   };
 
+  const totalPendingTabCount =
+    pendingApprovals.length +
+    (canApproveLeave ? pendingForgotTapRecords.length : 0);
+
   return (
     <main className="max-w-3xl mx-auto px-3.5 sm:px-6 py-5 pb-safe space-y-4">
       <div className="rounded-3xl bg-[#FBFEFD] border-2 border-[#B6E4D4] p-4 sm:p-6 shadow-sm space-y-5">
@@ -877,8 +973,8 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
               </h1>
               <p className="text-xs text-[#7C5C4C]">
                 {isManager
-                  ? 'ตรวจสอบโควตาวันลา ตารางแทนกะอัตโนมัติ และอนุมัติ/ไม่อนุมัติคำขอลาพนักงาน'
-                  : `ล็อกวันหยุดประจำสัปดาห์ + ล็อกกะเช้าแทนกะอัตโนมัติ (โควตา ${ANNUAL_LEAVE_QUOTA} วัน/ปี)`}
+                  ? 'ตรวจสอบโควตาวันลา และอนุมัติ/ไม่อนุมัติคำขอลาพนักงาน'
+                  : `วันหยุดปกติล็อกสีเทาอัตโนมัติ (โควตา ${ANNUAL_LEAVE_QUOTA} วัน/ปี)`}
               </p>
             </div>
           </div>
@@ -917,7 +1013,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
           >
             <History className="w-4 h-4 text-[#287863]" />
             <span>
-              ประวัติ &amp; อนุมัติ ({pendingApprovals.length > 0 ? `รอ ${pendingApprovals.length}` : leaves.length})
+              ประวัติ &amp; อนุมัติ ({totalPendingTabCount > 0 ? `รอ ${totalPendingTabCount}` : leaves.length + forgotTapRecords.length})
             </span>
           </button>
         </div>
@@ -993,13 +1089,12 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                               : 'text-[#287863]'
                           }`}
                         >
-                          เหลือ {rem}/{ANNUAL_LEAVE_QUOTA} วัน
+                          คงเหลือ {rem}/{ANNUAL_LEAVE_QUOTA} วัน
                         </div>
                         <div className="text-[10px] text-[#7C5C4C] tabular-nums">
-                          ใช้ไป {breakdown.totalUsed} วัน
-                          {breakdown.autoLateDays > 0
-                            ? ` (สาย>30น. ${breakdown.autoLateDays})`
-                            : breakdown.pendingDays > 0
+                          ใช้ไป {breakdown.totalUsed} วัน · มาสายเกินกำหนด{' '}
+                          {breakdown.autoLateDays} วัน
+                          {breakdown.pendingDays > 0
                             ? ` (รออนุมัติ ${breakdown.pendingDays})`
                             : ''}
                         </div>
@@ -1033,7 +1128,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                   />
                 </div>
                 <p className="text-[11px] text-[#7C5C4C]">
-                  * วันหยุดประจำสัปดาห์ (🔒 หยุด) และวันหยุดชดเชย OT ไม่หักโควตา {ANNUAL_LEAVE_QUOTA} วัน/ปี
+                  * วันหยุดปกติ (สีเทา) ไม่หักโควตา {ANNUAL_LEAVE_QUOTA} วัน/ปี
                 </p>
               </section>
             )}
@@ -1069,48 +1164,23 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                 </button>
               </div>
 
-              {/* 2-Color Status Legend */}
-              <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold text-[#5C3A21] bg-[#EEF9F4] rounded-xl px-3 py-2 border border-[#D5EFE5]">
-                <span className="inline-flex items-center gap-1">
+              {/* 3-State Status Legend */}
+              <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs font-bold text-[#5C3A21] bg-[#EEF9F4] rounded-xl px-3 py-2 border border-[#D5EFE5]">
+                <span className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-sm bg-[#F6B26B] border border-[#D97706] inline-block" />
-                  🟠 รออนุมัติ
+                  <span>🟠 รออนุมัติ</span>
                 </span>
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-sm bg-[#62B59E] border border-[#287863] inline-block" />
-                  🟢 อนุมัติแล้ว
+                  <span>🟢 อนุมัติแล้ว</span>
                 </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-3 h-3 rounded-sm bg-[#D5DCD9] border border-[#9AA6A1] inline-block" />
-                  🔒 วันหยุด/ติดแทนกะเช้า
+                <span className="inline-flex items-center gap-1.5 text-[#5E6764]">
+                  <span className="w-4 h-4 rounded-sm bg-[#E2E6E4] border border-[#BFC7C4] inline-flex items-center justify-center">
+                    <Ban className="w-2.5 h-2.5 text-[#6E7774]" />
+                  </span>
+                  <span>วันหยุดปกติ (กดไม่ได้)</span>
                 </span>
               </div>
-
-              {!isManager && lockedMorningDatesInMonth.length > 0 && (
-                <div className="rounded-2xl bg-[#FEF6E0] border-2 border-[#F0D395] px-3.5 py-3 text-xs text-[#6B4416] space-y-1">
-                  <div className="flex items-center gap-1.5 font-bold text-[#9A4300]">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>
-                      แจ้งเตือนติดแทนกะเช้า ({THAI_MONTHS[calMonth.month]}{' '}
-                      {calMonth.year + 543})
-                    </span>
-                  </div>
-                  <p className="leading-relaxed">
-                    มีเพื่อนร่วมงานระบุขอลาหยุดแล้วในวันที่{' '}
-                    <span className="font-bold">
-                      {lockedMorningDatesInMonth
-                        .map(
-                          (item) =>
-                            `${item.dayNum} (${item.lockInfo.absentNickname}${
-                              item.weeklyOff ? ' · ตรงวันหยุดคุณ' : ''
-                            })`
-                        )
-                        .join(', ')}
-                    </span>{' '}
-                    คุณต้องเข้าแทนกะเช้าจึงไม่สามารถเลือกวันลาตรงกันได้
-                    (วันอื่นที่ยังไม่มีผู้ขอลาสามารถเลือกวันลาได้ตามปกติค่ะ)
-                  </p>
-                </div>
-              )}
 
               {/* Weekday Headers */}
               <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-[#287863]">
@@ -1132,41 +1202,49 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                     effectiveRequesterKey,
                     dateStr
                   );
-                  const smartLock = getSmartShiftLockForDate({
-                    dateStr,
-                    myStaffKey: effectiveRequesterKey,
-                    allLeaves: leaves,
-                    selectedDates,
-                  });
-                  const dayLeaves = activeTeamLeaves.filter((lv) =>
-                    isDateInLeaveRange(dateStr, lv)
+                  const calendarDayLeaves = activeTeamLeaves.filter(
+                    (lv) =>
+                      !isAutoLateDeductionLeave(lv) &&
+                      isDateInLeaveRange(dateStr, lv)
                   );
-                  const hasPendingOnDay = dayLeaves.some(
+                  const hasPendingOnDay = calendarDayLeaves.some(
                     (lv) => lv.status === 'submitted'
                   );
                   const isSelected = selectedDates.includes(dateStr);
                   const isFocused = focusedDate === dateStr;
                   const isToday = dateStr === todayStr;
+                  const isDisabledCell =
+                    weeklyOff &&
+                    !(canApproveLeave && calendarDayLeaves.length > 0);
 
-                  let cellBg = 'bg-[#FBFEFD] border-[#C1E8DA] hover:border-[#3B947C]';
-                  if (canApproveLeave && hasPendingOnDay) {
+                  let cellBg =
+                    'bg-[#FBFEFD] border-[#C1E8DA] hover:border-[#3B947C]';
+                  if (canApproveLeave && hasPendingOnDay && !weeklyOff) {
                     cellBg =
                       'bg-[#FFFDF9] border-[#F6B26B] hover:border-[#D97706]';
                   }
-                  if (weeklyOff || smartLock) {
-                    cellBg = 'bg-[#ECEFED] border-[#CFD6D3] text-[#6E7774]';
+                  if (weeklyOff) {
+                    cellBg =
+                      'bg-[#E5E8E6] border-[#C8CFCC] text-[#7D8683] cursor-not-allowed';
                   }
-                  if (isSelected) {
-                    cellBg = 'bg-[#D8F2E8] border-[#287863] ring-2 ring-[#3B947C]/40';
+                  if (isSelected && !weeklyOff) {
+                    cellBg =
+                      'bg-[#D8F2E8] border-[#287863] ring-2 ring-[#3B947C]/40';
                   }
 
                   return (
                     <button
                       key={dateStr}
                       type="button"
+                      disabled={isDisabledCell}
                       onClick={() => handleCellClick(dateStr)}
+                      aria-label={
+                        weeklyOff
+                          ? `วันที่ ${dayNum} วันหยุดปกติ กดไม่ได้`
+                          : `วันที่ ${dayNum}`
+                      }
                       className={`min-h-[72px] sm:min-h-[82px] rounded-xl border p-1 sm:p-1.5 flex flex-col items-stretch justify-start text-left transition-all ${cellBg} ${
-                        isFocused
+                        isFocused && !weeklyOff
                           ? canApproveLeave && hasPendingOnDay
                             ? 'ring-2 ring-[#F6B26B] outline-2 outline-[#B85000]/70'
                             : 'outline-2 outline-[#5C3A21]/60'
@@ -1178,60 +1256,41 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                           className={`text-xs font-bold tabular-nums ${
                             isToday
                               ? 'px-1.5 py-0.5 rounded-md bg-[#3B947C] text-white'
+                              : weeklyOff
+                              ? 'text-[#7D8683]'
                               : 'text-[#5C3A21]'
                           }`}
                         >
                           {dayNum}
                         </span>
-                        {(weeklyOff || smartLock) && (
-                          <Lock className="w-3 h-3 text-[#6E7774] shrink-0" />
+                        {weeklyOff && (
+                          <Ban className="w-3.5 h-3.5 text-[#7D8683] shrink-0" />
                         )}
                       </div>
 
-                      <div className="mt-1 space-y-0.5 overflow-hidden">
-                        {weeklyOff && (
-                          <div className="rounded px-1 py-0.5 bg-[#DCE2DF] text-[#535C58] text-[9px] sm:text-[10px] font-bold leading-tight truncate">
-                            🔒 หยุด
-                          </div>
-                        )}
-                        {weeklyOff && smartLock && (
-                          <div className="rounded px-1 py-0.5 bg-[#FEF6E0] border border-[#F0D395] text-[#8A4600] text-[9px] font-bold leading-tight">
-                            ⚠️ แทนกะเช้า ({smartLock.absentNickname})
-                          </div>
-                        )}
-                        {!weeklyOff && smartLock && (
-                          <div className="rounded px-1 py-0.5 bg-[#FEF6E0] border border-[#F0D395] text-[#8A4600] text-[9px] font-bold leading-tight">
-                            {smartLock.lockReasonType === 'night_watch'
-                              ? '🌙 มีเวรไนท์วอช'
-                              : smartLock.lockReasonType === 'thursday_d'
-                              ? '🔒 กะ D (คนเดียว)'
-                              : `🔒 ติดแทนกะเช้า (${smartLock.absentNickname})`}
-                          </div>
-                        )}
-                        {dayLeaves.map((lv) => {
-                          const isGreen = lv.status === 'approved';
-                          const isAutoLate = isAutoLateDeductionLeave(lv);
-                          return (
-                            <div
-                              key={lv.id}
-                              className={`rounded border px-1 py-0.5 text-[9px] sm:text-[10px] font-bold leading-tight truncate ${
-                                isGreen
-                                  ? 'bg-[#D8F2E8] border-[#62B59E] text-[#1E6B53]'
-                                  : isAutoLate
-                                  ? 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
-                                  : 'bg-[#FFF0E0] border-[#F6B26B] text-[#B85000]'
-                              }`}
-                            >
-                              {isAutoLate ? '⏱️' : isGreen ? '🟢' : '🟠'} {lv.nickname}
-                              {isAutoLate
-                                ? ' (สาย>30น.)'
-                                : lv.leaveType === 'ot_holiday'
-                                ? ' (OT)'
-                                : ''}
-                            </div>
-                          );
-                        })}
-                      </div>
+                      {weeklyOff && calendarDayLeaves.length === 0 ? (
+                        <div className="flex-1 flex items-center justify-center">
+                          <Ban className="w-4 h-4 text-[#A4ACA9]" />
+                        </div>
+                      ) : (
+                        <div className="mt-1 space-y-0.5 overflow-hidden">
+                          {calendarDayLeaves.map((lv) => {
+                            const isGreen = lv.status === 'approved';
+                            return (
+                              <div
+                                key={lv.id}
+                                className={`rounded border px-1 py-0.5 text-[9px] sm:text-[10px] font-bold leading-tight truncate ${
+                                  isGreen
+                                    ? 'bg-[#D8F2E8] border-[#62B59E] text-[#1E6B53]'
+                                    : 'bg-[#FFF0E0] border-[#F6B26B] text-[#B85000]'
+                                }`}
+                              >
+                                {isGreen ? '🟢' : '🟠'} {lv.nickname}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </button>
                   );
                 })}
@@ -1284,7 +1343,11 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                               </span>
                             )}
                           </div>
-                          <p className="text-[#5C3A21]">{row.reason}</p>
+                          {row.reason &&
+                            row.reason !==
+                              getLeaveTypeDisplayLabel(row.leaveType) && (
+                              <p className="text-[#5C3A21]">{row.reason}</p>
+                            )}
                           {row.attachmentImage && (
                             <button
                               type="button"
@@ -1486,8 +1549,10 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                       <div className="text-[#5C3A21]">
                         <span className="font-bold">
                           {getLeaveTypeDisplayLabel(lv.leaveType)}
-                        </span>{' '}
-                        · {lv.reason}
+                        </span>
+                        {lv.reason &&
+                          lv.reason !== getLeaveTypeDisplayLabel(lv.leaveType) &&
+                          ` · ${lv.reason}`}
                       </div>
                       <button
                         type="button"
@@ -1559,13 +1624,23 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                     </div>
                   </div>
                 )}
-                {focusedRosterSummary.roster.shiftC.length > 0 && (
+                {(focusedRosterSummary.roster.dayOfWeek === 0 ||
+                  focusedRosterSummary.roster.dayOfWeek === 6 ||
+                  focusedRosterSummary.roster.shiftC.length > 0) && (
                   <div className="rounded-xl bg-white px-2.5 py-1.5 border border-[#C1E8DA]">
                     <div className="font-bold text-[#287863]">
                       กะ C ({focusedRosterSummary.roster.shiftTimes.C})
                     </div>
-                    <div className="font-semibold">
-                      {formatStaffList(focusedRosterSummary.roster.shiftC)}
+                    <div
+                      className={`font-semibold ${
+                        focusedRosterSummary.roster.shiftC.length === 0
+                          ? 'text-[#7C5C4C]'
+                          : ''
+                      }`}
+                    >
+                      {focusedRosterSummary.roster.shiftC.length > 0
+                        ? formatStaffList(focusedRosterSummary.roster.shiftC)
+                        : 'กะ C ว่าง (ไม่มีคนเข้า)'}
                     </div>
                   </div>
                 )}
@@ -1580,9 +1655,24 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                 <div className="rounded-xl bg-white px-2.5 py-1.5 border border-[#C1E8DA]">
                   <div className="font-bold text-[#287863]">วันหยุด</div>
                   <div className="font-semibold">
-                    {formatStaffList(focusedRosterSummary.roster.off)}
+                    {focusedRosterSummary.roster.weeklyOffStaff.length > 0
+                      ? formatStaffList(
+                          focusedRosterSummary.roster.weeklyOffStaff
+                        )
+                      : '-'}
                   </div>
                 </div>
+                {focusedRosterSummary.roster.absentStaffKeys &&
+                  focusedRosterSummary.roster.absentStaffKeys.length > 0 && (
+                    <div className="rounded-xl bg-[#FDF2F3] px-2.5 py-1.5 border border-[#EFAFB7]">
+                      <div className="font-bold text-[#A63343]">ลาหยุด</div>
+                      <div className="font-semibold text-[#8F2835]">
+                        {formatStaffList(
+                          focusedRosterSummary.roster.absentStaffKeys
+                        )}
+                      </div>
+                    </div>
+                  )}
                 <div className="rounded-xl bg-white px-2.5 py-1.5 border border-[#C1E8DA]">
                   <div className="font-bold text-[#287863]">ไนท์วอช</div>
                   <div className="font-semibold">
@@ -1615,11 +1705,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                 )}
               </div>
 
-              {selectedDates.length === 0 ? (
-                <div className="rounded-xl bg-white border border-dashed border-[#8FD0B9] px-3 py-2.5 text-xs text-[#7C5C4C]">
-                  ยังไม่ได้เลือกวัน — กรุณาจิ้มเลือกวันบนปฏิทินด้านบน (เลือกได้ทุกวันยกเว้นวันหยุดประจำสัปดาห์ หรือวันที่มีเพื่อนขอลาแล้วและคุณติดแทนกะเช้า)
-                </div>
-              ) : (
+              {selectedDates.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {selectedDates.map((d) => {
                     const dt = parseDateLocal(d);
@@ -1666,90 +1752,14 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
               </div>
 
               {leaveType === 'sick_cert' && (
-                <div className="space-y-2.5">
-                  <span className="block text-sm font-bold text-[#5C3A21]">
-                    หลักฐานใบรับรองแพทย์ (ติ๊กยืนยันเพื่อส่งภายหลังได้เลย)
-                  </span>
-
-                  <label className="flex items-start gap-2.5 rounded-2xl bg-white border-2 border-[#8FD0B9] px-3.5 py-3 cursor-pointer hover:bg-[#EEF9F4] transition-colors">
-                    <input
-                      type="checkbox"
-                      checked={willSubmitCertAtOffice}
-                      onChange={(e) => setWillSubmitCertAtOffice(e.target.checked)}
-                      className="mt-0.5 w-4 h-4 rounded accent-[#3B947C] shrink-0"
-                    />
-                    <span className="text-xs sm:text-sm font-bold text-[#287863] leading-snug">
-                      จะนำใบรับรองแพทย์ตัวจริงไปส่งที่ออฟฟิศภายหลัง (ไม่ต้องแนบรูปตอนนี้)
-                    </span>
-                  </label>
-
-                  {attachmentImage ? (
-                    <div className="flex items-center gap-3 rounded-2xl bg-white border border-[#B6E4D4] p-3">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewPhoto(attachmentImage)}
-                        className="w-16 h-16 rounded-xl overflow-hidden border border-[#B6E4D4] shrink-0"
-                      >
-                        <img
-                          src={attachmentImage}
-                          alt="ใบรับรองแพทย์"
-                          className="w-full h-full object-cover"
-                        />
-                      </button>
-                      <div className="min-w-0 flex-1 text-xs text-[#5C3A21]">
-                        <div className="font-bold">แนบรูปใบรับรองแพทย์แล้ว</div>
-                        <div className="text-[#7C5C4C]">กดที่รูปเพื่อดูภาพขยาย</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setAttachmentImage('')}
-                        className="min-h-[38px] px-3 rounded-xl bg-white border border-[#EFAFB7] text-xs font-bold text-[#8F2835] flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>ลบ</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <label className="min-h-[44px] rounded-2xl bg-white border border-dashed border-[#B6E4D4] px-4 py-2 flex items-center justify-center gap-2 text-xs font-bold text-[#7C5C4C] cursor-pointer hover:bg-[#D8F2E8] hover:text-[#287863] transition-colors">
-                      <FileImage className="w-4 h-4" />
-                      <span>
-                        {compressingImg
-                          ? 'กำลังย่อขนาดรูปภาพ...'
-                          : 'แนบรูปใบรับรองแพทย์เพิ่มเติม (ไม่บังคับ)'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleAttachmentChange}
-                        className="hidden"
-                      />
-                    </label>
-                  )}
+                <div className="rounded-2xl bg-white border border-[#8FD0B9] px-3.5 py-2.5 text-xs font-semibold text-[#287863]">
+                  🏥 ไม่ต้องแนบรูปในระบบ (นำใบรับรองแพทย์ตัวจริงไปส่งที่ออฟฟิศภายหลัง)
                 </div>
               )}
 
-              <div>
-                <label
-                  htmlFor="leave-reason"
-                  className="block text-sm font-bold text-[#5C3A21] mb-1.5"
-                >
-                  เหตุผลการลา *
-                </label>
-                <textarea
-                  id="leave-reason"
-                  rows={2}
-                  maxLength={500}
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder="ระบุเหตุผลการลาให้หัวหน้าและทีมรับทราบ..."
-                  className="w-full rounded-2xl bg-white border-2 border-[#C1E8DA] px-4 py-2.5 text-sm text-[#5C3A21] placeholder:text-[#8DA79D] focus:outline-none focus:border-[#3B947C]"
-                  required
-                />
-              </div>
-
               <button
                 type="submit"
-                disabled={submitting || compressingImg || selectedDates.length === 0}
+                disabled={submitting || selectedDates.length === 0}
                 className="w-full min-h-[52px] rounded-2xl bg-[#3B947C] text-white font-bold text-base px-6 py-3 flex items-center justify-center gap-2 shadow-sm hover:bg-[#2F7D68] active:scale-[0.98] transition-all disabled:opacity-50"
               >
                 <BearPawIcon className="w-5 h-5" />
@@ -1786,7 +1796,10 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                           {getLeaveDatesList(row).join(', ')}
                         </span>
                       </div>
-                      <p className="text-[#5C3A21]">{row.reason}</p>
+                      {row.reason &&
+                        row.reason !== getLeaveTypeDisplayLabel(row.leaveType) && (
+                          <p className="text-[#5C3A21]">{row.reason}</p>
+                        )}
                       {row.attachmentImage && (
                         <button
                           type="button"
@@ -1856,11 +1869,168 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                 ขณะนี้ไม่มีคำขอแจ้งลางานพนักงานที่รออนุมัติ
               </div>
             )}
+            {canApproveLeave && pendingForgotTapRecords.length > 0 && (
+              <div className="rounded-2xl bg-[#FFF3E8] border-2 border-[#EAB865] p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-[#9A4300]">
+                  🆘 มีรายการ [ลืมกดลงเวลา] จากหน้าเข้า-ออกงาน รอผู้จัดการตรวจสอบ {pendingForgotTapRecords.length} รายการ
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('history')}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#D98A36] hover:bg-[#B87124] text-white font-bold cursor-pointer"
+                >
+                  ไปตรวจรับรองเวลา ({pendingForgotTapRecords.length})
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         {activeTab === 'history' && (
-          <div className="space-y-3">
+          <div className="space-y-4">
+            {/* Forgot-Tap Attendance Approval Queue */}
+            {(canApproveLeave || forgotTapRecords.length > 0) && (
+              <section className="rounded-2xl bg-[#FFFDF8] border-2 border-[#EAB865] p-3.5 sm:p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#5C3A21]">
+                      🆘 รายการ [ลืมกดลงเวลา] จากหน้าเข้า-ออกงาน
+                    </h2>
+                    <p className="text-[11px] text-[#7C5C4C]">
+                      {canApproveLeave
+                        ? 'ผู้จัดการสามารถปรับเวลาจริง (ถ้าต้องการ) แล้วกด ✅ อนุมัติรับรองเวลา หรือ ❌ ไม่อนุมัติ (ตัดวันลา 1 วัน)'
+                        : 'สถานะคำขอยืนยันเวลาแบบ [ลืมกดลงเวลา] ของคุณ'}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold ${
+                      pendingForgotTapRecords.length > 0
+                        ? 'bg-[#FFF0E0] border-[#F6B26B] text-[#B85000]'
+                        : 'bg-[#EEF9F4] border-[#B6E4D4] text-[#287863]'
+                    }`}
+                  >
+                    {pendingForgotTapRecords.length > 0
+                      ? `รออนุมัติ ${pendingForgotTapRecords.length} รายการ`
+                      : `ทั้งหมด ${forgotTapRecords.length} รายการ`}
+                  </span>
+                </div>
+
+                {forgotTapRecords.length === 0 ? (
+                  <p className="text-xs text-[#7C5C4C] py-2 text-center">
+                    ยังไม่มีรายการ [ลืมกดลงเวลา]
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {forgotTapRecords.map((rec) => {
+                      const st = rec.approvalStatus || 'pending';
+                      const isPending = st === 'pending';
+                      const isBusy = reviewingAttendanceId === rec.id;
+                      const timeValue =
+                        forgotTimeDrafts[rec.id] ??
+                        getForgotDefaultTimeStr(rec);
+
+                      return (
+                        <div
+                          key={rec.id}
+                          className={`rounded-2xl border p-3.5 space-y-2.5 text-xs ${
+                            isPending
+                              ? 'bg-white border-[#F6B26B] shadow-xs'
+                              : st === 'approved'
+                              ? 'bg-[#F8FEFB] border-[#B6E4D4]'
+                              : 'bg-[#FFF8F9] border-[#EFAFB7]'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-[#5C3A21]">
+                              <span className="text-sm">{rec.nickname}</span>
+                              <span className="px-2 py-0.5 rounded-lg bg-[#E3F3EE] border border-[#B6E4D4] text-[#1F5A4F]">
+                                {getForgotActionLabel(rec.actionType)}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-lg bg-[#FFF0E0] border border-[#F6B26B] text-[#B85000]">
+                                [ลืมกดลงเวลา]
+                              </span>
+                            </div>
+                            <span
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                                st === 'approved'
+                                  ? 'bg-[#D8F2E8] border-[#62B59E] text-[#1E6B53]'
+                                  : st === 'rejected'
+                                  ? 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
+                                  : 'bg-[#FFF0E0] border-[#F6B26B] text-[#B85000]'
+                              }`}
+                            >
+                              {st === 'approved'
+                                ? '✅ อนุมัติรับรองเวลาแล้ว'
+                                : st === 'rejected'
+                                ? '❌ ไม่อนุมัติ (ตัดวันลา 1 วัน)'
+                                : '⏳ รออนุมัติ'}
+                            </span>
+                          </div>
+
+                          <div className="text-[#7C5C4C] space-y-0.5 tabular-nums">
+                            <div>
+                              เวลาที่กดจริง (เซิร์ฟเวอร์):{' '}
+                              <span className="font-semibold text-[#5C3A21]">
+                                {formatThaiDateTime(rec.createdAt)}
+                              </span>
+                            </div>
+                            {rec.shiftLabel && (
+                              <div>กะงาน: {rec.shiftLabel}</div>
+                            )}
+                            {rec.adjustedTimeStr && (
+                              <div className="font-bold text-[#1E6B53]">
+                                🕒 เวลาที่ผู้จัดการปรับรับรอง: {rec.adjustedTimeStr} น.
+                              </div>
+                            )}
+                          </div>
+
+                          {canApproveLeave && isPending && (
+                            <div className="pt-2 border-t border-[#F2E4D8] flex flex-wrap items-center gap-2">
+                              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5C3A21] bg-[#FFF9F2] border border-[#EAD5C3] rounded-xl px-2.5 py-1.5">
+                                <Clock className="w-3.5 h-3.5 text-[#D98A36]" />
+                                <span>ปรับเวลาจริง:</span>
+                                <input
+                                  type="time"
+                                  value={timeValue}
+                                  onChange={(e) =>
+                                    setForgotTimeDrafts((prev) => ({
+                                      ...prev,
+                                      [rec.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="rounded-lg border border-[#D8BFA9] bg-white px-2 py-0.5 text-xs font-bold text-[#4A2E20] tabular-nums"
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleApproveForgotTap(rec)}
+                                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#3B947C] text-white font-bold inline-flex items-center gap-1 hover:bg-[#2F7D68] disabled:opacity-50 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {isBusy ? 'กำลังบันทึก...' : '✅ อนุมัติรับรองเวลา'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => requestRejectForgotTap(rec)}
+                                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC] disabled:opacity-50 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>❌ ไม่อนุมัติ (ตัดวันลา)</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
             {canApproveLeave && leaves.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#FFF9F2] border border-[#EAD5C3] p-3">
                 <span className="text-xs font-bold text-[#5C3A21]">
@@ -1927,9 +2097,12 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                       {formatThaiDateTime(row.createdAt)}
                     </div>
 
-                    <p className="text-xs sm:text-sm text-[#5C3A21] bg-[#EEF9F4] rounded-xl px-3 py-2 border border-[#D5EFE5]">
-                      {row.reason}
-                    </p>
+                    {row.reason &&
+                      row.reason !== getLeaveTypeDisplayLabel(row.leaveType) && (
+                        <p className="text-xs sm:text-sm text-[#5C3A21] bg-[#EEF9F4] rounded-xl px-3 py-2 border border-[#D5EFE5]">
+                          {row.reason}
+                        </p>
+                      )}
 
                     {row.attachmentImage && (
                       <button

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_DRIVER_STATUS,
+  DEFAULT_ROSTER_MODE,
   clearAllHealthLogs,
   clearAllMorningCheckins,
   clearAllStaffAttendance,
@@ -39,7 +40,10 @@ import {
   fetchDriverStatus,
   fetchDriverWeatherAssets,
   fetchRecentDriverAttendance,
+  reviewForgotAttendanceRecord,
+  rotateDailyBoardCode,
   rotatePersistentQrSessionAsCreator,
+  saveAttendanceVerificationMode,
   saveDriverStatus,
   saveDriverWeatherAsset,
   saveHealthMonthlySummary,
@@ -55,6 +59,7 @@ import {
   subscribeHealthMonthlySummaries,
   subscribeMorningCheckins,
   subscribePersistentQrSession,
+  subscribeRosterMode,
   subscribeRoutineLogs,
   subscribeRoutineWeeklySummaries,
   subscribeStaffAttendanceHistory,
@@ -64,6 +69,7 @@ import {
   updateSupplyRequestStatus,
 } from '../firebase';
 import {
+  AttendanceVerificationMode,
   BUILT_IN_USERS,
   BarnhemUser,
   DEFAULT_DRIVER_WEATHER_IMAGES,
@@ -79,6 +85,7 @@ import {
   MorningCheckinRecord,
   PIN_VERIFIED_WAKEUP_TOKEN,
   PersistentQrSessionRecord,
+  RosterModeConfig,
   RoutineLogRecord,
   RoutineWeeklySummaryRecord,
   StaffAttendanceRecord,
@@ -107,8 +114,13 @@ import {
   formatWeekCyclePeriodLabel,
   getWeekCycleKey,
 } from '../utils/routineEngine';
-import { isAutoLateDeductionLeave } from '../utils/rosterSchedule';
+import {
+  formatDateStrLocal,
+  getEffectiveAttendanceTimestampMs,
+  isAutoLateDeductionLeave,
+} from '../utils/rosterSchedule';
 import { buildPersistentKidCheckinUrl } from '../utils/dynamicQrToken';
+import { AttendanceVerificationModeCard } from './AttendanceVerificationModeCard';
 import { BearAlertBox, BearAvatar, BearPawIcon } from './BearIcons';
 import { ChangePinButton } from './ChangePinModal';
 import { ConfirmActionModal, ConfirmActionState } from './ConfirmActionModal';
@@ -242,6 +254,14 @@ export function SettingsPage({
   const [editingAttendanceId, setEditingAttendanceId] = useState('');
   const [editingAttendanceShift, setEditingAttendanceShift] = useState('');
   const [savingAttendanceShift, setSavingAttendanceShift] = useState(false);
+  const [rosterMode, setRosterMode] =
+    useState<RosterModeConfig>(DEFAULT_ROSTER_MODE);
+  const [savingVerificationMode, setSavingVerificationMode] = useState(false);
+  const [rotatingBoardCode, setRotatingBoardCode] = useState(false);
+  const [reviewingAttendanceId, setReviewingAttendanceId] = useState('');
+  const [forgotTimeDrafts, setForgotTimeDrafts] = useState<
+    Record<string, string>
+  >({});
 
   // Creator-only (1942) live Member PIN Directory state
   const [memberPins, setMemberPins] = useState<MemberPinDirectoryEntry[]>(() =>
@@ -421,6 +441,17 @@ export function SettingsPage({
       setReportCategory(initialReportCategory);
     }
   }, [initialReportCategory]);
+
+  useEffect(() => {
+    const unsub = subscribeRosterMode(
+      (mode) => setRosterMode(mode),
+      (err) =>
+        setErrorMessage(
+          err.message || 'ไม่สามารถเชื่อมต่อการตั้งค่าการยืนยันตัวตนได้'
+        )
+    );
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     if (isManager || activeTab !== 'controls') return;
@@ -1120,6 +1151,112 @@ export function SettingsPage({
     }
   };
 
+  const handleSelectAttendanceVerificationMode = async (
+    nextMode: AttendanceVerificationMode
+  ) => {
+    setSavingVerificationMode(true);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      await saveAttendanceVerificationMode(nextMode, user.pin);
+      setStatusMessage(
+        nextMode === 'board_code'
+          ? 'สลับเป็นโหมด B (กรอกรหัสสุ่ม 4 หลักประจำวันจากกระดานหน้างาน) เรียบร้อยแล้ว'
+          : 'สลับเป็นโหมด A (ถ่ายรูปประทับลายน้ำวัน-เวลาจริง) เรียบร้อยแล้ว'
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถเปลี่ยนรูปแบบการยืนยันตัวตนได้'
+      );
+    } finally {
+      setSavingVerificationMode(false);
+    }
+  };
+
+  const handleRotateDailyBoardCode = async () => {
+    setRotatingBoardCode(true);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      const todayKey = formatDateStrLocal(new Date());
+      const nextCode = await rotateDailyBoardCode(todayKey, user.pin);
+      setStatusMessage(
+        `สุ่มรหัสกระดานหน้างานประจำวันนี้ชุดใหม่เป็น "${nextCode}" เรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถสุ่มรหัสใหม่ได้'
+      );
+    } finally {
+      setRotatingBoardCode(false);
+    }
+  };
+
+  const getForgotDefaultTimeStr = (row: StaffAttendanceRecord) => {
+    if (row.adjustedTimeStr && /^\d{2}:\d{2}$/.test(row.adjustedTimeStr)) {
+      return row.adjustedTimeStr;
+    }
+    const ms = getEffectiveAttendanceTimestampMs(row) || Date.now();
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(
+      d.getMinutes()
+    ).padStart(2, '0')}`;
+  };
+
+  const handleApproveForgotAttendance = async (row: StaffAttendanceRecord) => {
+    const draftTime = (
+      forgotTimeDrafts[row.id] ?? getForgotDefaultTimeStr(row)
+    ).trim();
+    setReviewingAttendanceId(row.id);
+    setStatusMessage('');
+    setErrorMessage('');
+    try {
+      await reviewForgotAttendanceRecord({
+        record: row,
+        decision: 'approved',
+        adjustedTimeStr: draftTime,
+        managerPin: user.pin,
+      });
+      setStatusMessage(
+        `อนุมัติรับรองเวลา [ลืมกดลงเวลา] ของ ${row.nickname} (เวลา ${draftTime} น.) เรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถอนุมัติรับรองเวลาได้'
+      );
+    } finally {
+      setReviewingAttendanceId('');
+    }
+  };
+
+  const requestRejectForgotAttendance = (row: StaffAttendanceRecord) => {
+    setConfirmAction({
+      title: 'ยืนยันไม่อนุมัติ [ลืมกดลงเวลา] และตัดวันลา 1 วัน',
+      description: `ต้องการไม่อนุมัติรายการ [ลืมกดลงเวลา] (${getAttendanceActionLabel(
+        row.actionType
+      )}) ของ ${row.nickname} และหักวันลา 1 วันใช่หรือไม่?`,
+      confirmLabel: '❌ ไม่อนุมัติ (ตัดวันลา 1 วัน)',
+      tone: 'danger',
+      onConfirm: async () => {
+        setReviewingAttendanceId(row.id);
+        try {
+          await reviewForgotAttendanceRecord({
+            record: row,
+            decision: 'rejected',
+            managerPin: user.pin,
+          });
+          setStatusMessage(
+            `บันทึกไม่อนุมัติ [ลืมกดลงเวลา] ของ ${row.nickname} และตัดวันลา 1 วันเรียบร้อยแล้ว`
+          );
+        } finally {
+          setReviewingAttendanceId('');
+        }
+      },
+    });
+  };
+
   const getAttendanceActionLabel = (
     actionType: StaffAttendanceRecord['actionType']
   ) => {
@@ -1272,11 +1409,22 @@ export function SettingsPage({
     } else if (reportCategory === 'attendance') {
       downloadCsv(
         `barnhem-attendance-${todayTag}.csv`,
-        ['พี่เลี้ยง', 'PIN', 'ประเภท', 'กะงาน', 'โหมดอุปกรณ์', 'หมายเหตุ', 'เวลาบันทึก'],
+        ['พี่เลี้ยง', 'PIN', 'ประเภท', 'วิธีลงเวลา', 'สถานะอนุมัติ', 'เวลาที่ปรับรับรอง', 'กะงาน', 'โหมดอุปกรณ์', 'หมายเหตุ', 'เวลาบันทึก'],
         attendances.map((r) => [
           r.nickname,
           r.userId,
           getAttendanceActionLabel(r.actionType),
+          r.verificationMethod === 'forgot_tap'
+            ? '[ลืมกดลงเวลา]'
+            : r.verificationMethod === 'board_code'
+            ? `รหัสกระดาน (${r.boardCodeUsed || '-'})`
+            : 'ถ่ายรูปประทับลายน้ำ',
+          r.approvalStatus === 'pending'
+            ? 'รออนุมัติ'
+            : r.approvalStatus === 'rejected'
+            ? 'ไม่อนุมัติ (ตัดวันลา)'
+            : 'อนุมัติแล้ว',
+          r.adjustedTimeStr ? `${r.adjustedTimeStr} น.` : '-',
           r.shiftLabel || '-',
           r.deviceMode,
           r.note || '-',
@@ -1451,6 +1599,19 @@ export function SettingsPage({
         <BearAlertBox variant="error">
           <p className="font-semibold">{errorMessage}</p>
         </BearAlertBox>
+      )}
+
+      {/* Primary Attendance Verification Mode Switch for Managers & Master Admin */}
+      {((!isManager && activeTab === 'controls') || activeTab === 'reports') && (
+        <AttendanceVerificationModeCard
+          rosterMode={rosterMode}
+          busyMode={savingVerificationMode}
+          busyRotate={rotatingBoardCode}
+          onSelectMode={(nextMode) =>
+            void handleSelectAttendanceVerificationMode(nextMode)
+          }
+          onRotateCode={() => void handleRotateDailyBoardCode()}
+        />
       )}
 
       {/* TAB 1: Controls, Driver Status & Seasonal Theme Uploader */}
@@ -1812,19 +1973,20 @@ export function SettingsPage({
                           key={log.id}
                           className="flex items-center gap-2.5 rounded-xl bg-[#FFF9F2] border border-[#EAD5C3] p-2 text-xs"
                         >
-                          {log.photoDataUrl && (
-                            <button
-                              type="button"
-                              onClick={() => setPreviewPhoto(log.photoDataUrl)}
-                              className="w-10 h-10 rounded-lg overflow-hidden border border-[#EAD5C3] shrink-0"
-                            >
-                              <img
-                                src={log.photoDataUrl}
-                                alt={log.nickname}
-                                className="w-full h-full object-cover"
-                              />
-                            </button>
-                          )}
+                          {log.photoDataUrl &&
+                            log.photoDataUrl.startsWith('data:image/') && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewPhoto(log.photoDataUrl)}
+                                className="w-10 h-10 rounded-lg overflow-hidden border border-[#EAD5C3] shrink-0"
+                              >
+                                <img
+                                  src={log.photoDataUrl}
+                                  alt={log.nickname}
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            )}
                           <div className="min-w-0 flex-1">
                             <div className="font-bold text-[#4A2E20] truncate">
                               {log.nickname} ·{' '}
@@ -2579,6 +2741,11 @@ export function SettingsPage({
                   const pendingLeavesCount = leaves.filter(
                     (l) => l.status === 'submitted'
                   ).length;
+                  const pendingForgotCount = attendances.filter(
+                    (a) =>
+                      a.verificationMethod === 'forgot_tap' &&
+                      (a.approvalStatus || 'pending') === 'pending'
+                  ).length;
                   return (
                     [
                       { id: 'wakeup', label: `เช็กอินตื่นเช้า (${wakeups.length})` },
@@ -2588,7 +2755,11 @@ export function SettingsPage({
                         id: 'health_summary',
                         label: `สรุปสุขภาพวันที่ 2 (${healthMonthlySummaries.length})`,
                       },
-                      { id: 'attendance', label: `เข้า-ออกงาน (${attendances.length})` },
+                      {
+                        id: 'attendance',
+                        label: `เข้า-ออกงาน (${attendances.length})`,
+                        pendingCount: pendingForgotCount,
+                      },
                       {
                         id: 'leave',
                         label: `แจ้งลางาน (${leaves.length})`,
@@ -3209,10 +3380,24 @@ export function SettingsPage({
                         </td>
                       </tr>
                     ) : (
-                      attendances.map((row) => (
+                      attendances.map((row) => {
+                        const isForgotTap =
+                          row.verificationMethod === 'forgot_tap';
+                        const isBoardCode =
+                          row.verificationMethod === 'board_code';
+                        const forgotStatus = row.approvalStatus || 'approved';
+                        const isForgotPending =
+                          isForgotTap && forgotStatus === 'pending';
+                        const isForgotBusy = reviewingAttendanceId === row.id;
+                        const timeDraft =
+                          forgotTimeDrafts[row.id] ??
+                          getForgotDefaultTimeStr(row);
+
+                        return (
                         <tr key={row.id} className="hover:bg-[#FFFDF9]">
                           <td className="p-3">
-                            {row.photoDataUrl ? (
+                            {row.photoDataUrl &&
+                            row.photoDataUrl.startsWith('data:image/') ? (
                               <button
                                 type="button"
                                 onClick={() => setPreviewPhoto(row.photoDataUrl)}
@@ -3224,12 +3409,27 @@ export function SettingsPage({
                                   className="w-full h-full object-cover"
                                 />
                               </button>
+                            ) : isBoardCode ? (
+                              <span className="inline-flex items-center gap-1 rounded-xl bg-[#FFF3E8] border border-[#EAB865] px-2 py-1 text-[11px] font-bold text-[#9A4300] whitespace-nowrap">
+                                🔢 {row.boardCodeUsed || 'กระดาน'}
+                              </span>
+                            ) : isForgotTap ? (
+                              <span className="inline-flex items-center gap-1 rounded-xl bg-[#FFF0E0] border border-[#F6B26B] px-2 py-1 text-[11px] font-bold text-[#B85000] whitespace-nowrap">
+                                🆘 ลืมกด
+                              </span>
                             ) : (
                               '-'
                             )}
                           </td>
                           <td className="p-3 font-bold text-[#4A2E20]">
-                            {row.nickname}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{row.nickname}</span>
+                              {isForgotTap && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#FFF0E0] border border-[#F6B26B] text-[#B85000] text-[10px] font-bold">
+                                  [ลืมกดลงเวลา]
+                                </span>
+                              )}
+                            </div>
                             {editingAttendanceId === row.id ? (
                               <div className="mt-1.5 space-y-1.5 font-normal">
                                 <div className="flex flex-wrap gap-1">
@@ -3300,16 +3500,76 @@ export function SettingsPage({
                             )}
                           </td>
                           <td className="p-3 font-semibold text-[#388575]">
-                            {getAttendanceActionLabel(row.actionType)}
+                            <div>{getAttendanceActionLabel(row.actionType)}</div>
+                            {isForgotTap && (
+                              <div className="mt-1">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                                    forgotStatus === 'approved'
+                                      ? 'bg-[#D8F2E8] border-[#62B59E] text-[#1E6B53]'
+                                      : forgotStatus === 'rejected'
+                                      ? 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]'
+                                      : 'bg-[#FFF0E0] border-[#F6B26B] text-[#B85000]'
+                                  }`}
+                                >
+                                  {forgotStatus === 'approved'
+                                    ? '✅ อนุมัติรับรองเวลาแล้ว'
+                                    : forgotStatus === 'rejected'
+                                    ? '❌ ไม่อนุมัติ (ตัดวันลา)'
+                                    : '⏳ รออนุมัติ'}
+                                </span>
+                              </div>
+                            )}
                           </td>
                           <td className="p-3 text-[#7C5C4C]">
-                            {row.note || '-'}
+                            <div>{row.note || '-'}</div>
+                            {row.adjustedTimeStr && (
+                              <div className="text-[11px] font-bold text-[#1E6B53] mt-0.5">
+                                ปรับเวลาเป็น {row.adjustedTimeStr} น.
+                              </div>
+                            )}
                           </td>
                           <td className="p-3 tabular-nums text-[#7C5C4C]">
                             {formatThaiDateTime(row.createdAt)}
                           </td>
                           <td className="p-3 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {isForgotPending && (
+                                <>
+                                  <input
+                                    type="time"
+                                    value={timeDraft}
+                                    onChange={(e) =>
+                                      setForgotTimeDrafts((prev) => ({
+                                        ...prev,
+                                        [row.id]: e.target.value,
+                                      }))
+                                    }
+                                    aria-label="ปรับเวลาจริง"
+                                    className="rounded-lg border border-[#D8BFA9] bg-white px-2 py-1 text-xs font-bold text-[#4A2E20] tabular-nums"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={isForgotBusy}
+                                    onClick={() =>
+                                      void handleApproveForgotAttendance(row)
+                                    }
+                                    className="px-2.5 py-1.5 rounded-xl bg-[#388575] text-white text-xs font-bold hover:bg-[#2E7062] disabled:opacity-50"
+                                  >
+                                    ✅ อนุมัติรับรองเวลา
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isForgotBusy}
+                                    onClick={() =>
+                                      requestRejectForgotAttendance(row)
+                                    }
+                                    className="px-2.5 py-1.5 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold hover:bg-[#FAD6DC] disabled:opacity-50"
+                                  >
+                                    ❌ ไม่อนุมัติ (ตัดวันลา)
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3334,7 +3594,8 @@ export function SettingsPage({
                             </div>
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
