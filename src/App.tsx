@@ -266,6 +266,8 @@ export default function App() {
   const [now, setNow] = useState<Date>(() => new Date());
   const [activeRoutineButton, setActiveRoutineButton] =
     useState<RoutineButtonConfig | null>(null);
+  const [activeRoutineStaffName, setActiveRoutineStaffName] =
+    useState<string>('');
   const [routineHubTab, setRoutineHubTab] = useState<
     'today' | 'history' | 'settings' | null
   >(null);
@@ -896,7 +898,14 @@ export default function App() {
             logs={routineLogs}
             unlocks={routineUnlocks}
             morningCheckins={morningCheckins}
-            onClose={() => setActiveRoutineButton(null)}
+            excusedByName={
+              activeRoutineStaffName ||
+              (verifiedUser?.role === 'staff' ? verifiedUser.nickname : undefined)
+            }
+            onClose={() => {
+              setActiveRoutineButton(null);
+              setActiveRoutineStaffName('');
+            }}
             onCompleted={(msg, allDone, opts) => {
               if (!opts?.silent) {
                 setCelebrationMsg(msg);
@@ -904,9 +913,13 @@ export default function App() {
               }
               if (allDone) {
                 if (opts?.silent) {
-                  setTimeout(() => setActiveRoutineButton(null), 550);
+                  setTimeout(() => {
+                    setActiveRoutineButton(null);
+                    setActiveRoutineStaffName('');
+                  }, 550);
                 } else {
                   setActiveRoutineButton(null);
+                  setActiveRoutineStaffName('');
                 }
               }
             }}
@@ -922,8 +935,9 @@ export default function App() {
             summaries={routineSummaries}
             morningCheckins={morningCheckins}
             onClose={() => setRoutineHubTab(null)}
-            onSelectButton={(btn) => {
+            onSelectButton={(btn, staffName) => {
               setRoutineHubTab(null);
+              setActiveRoutineStaffName(staffName || '');
               setActiveRoutineButton(btn);
             }}
             onTestKidCheckin={(cardType) => {

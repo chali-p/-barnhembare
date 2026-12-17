@@ -446,6 +446,23 @@ export function isMorningSchoolRoutineButton(
   );
 }
 
+export function isMorningRoutineActivity(
+  button: Pick<
+    RoutineButtonConfig,
+    'id' | 'mode' | 'period' | 'isSueaOnly' | 'ruleStart'
+  >
+): boolean {
+  if (isMorningSchoolRoutineButton(button)) return true;
+  if ((button.period || '').includes('เช้า')) return true;
+  return parseHHMMToMinutes(button.ruleStart) < 12 * 60;
+}
+
+export function isExcusedRoutineLeaveLog(
+  log: Pick<RoutineLogRecord, 'isExcusedLeave' | 'penaltyLabel'>
+): boolean {
+  return Boolean(log.isExcusedLeave) || (log.penaltyLabel || '').startsWith('ลา');
+}
+
 export function getShowWindowMarginMinutes(
   button: Pick<RoutineButtonConfig, 'id' | 'mode' | 'period' | 'isSueaOnly'>
 ): number {
@@ -571,6 +588,24 @@ export function getCompletedPinsForButtonToday(
       if (row.checkedInDate === dateKey && row.userId) {
         set.add(row.userId);
       }
+    }
+  }
+  return set;
+}
+
+export function getExcusedLeavePinsForButtonToday(
+  buttonId: string,
+  dateKey: string,
+  logs: RoutineLogRecord[]
+): Set<string> {
+  const set = new Set<string>();
+  for (const log of logs) {
+    if (
+      log.buttonId === buttonId &&
+      log.dateKey === dateKey &&
+      isExcusedRoutineLeaveLog(log)
+    ) {
+      set.add(log.userId);
     }
   }
   return set;
@@ -729,9 +764,12 @@ export function buildWeeklySummaryItems(
     let freeDayDeductions = 0;
     let kitchenCleanings = 0;
     const lateNotes: string[] = [];
+    const leaveNotes: string[] = [];
 
     for (const log of kidLogs) {
-      if (!log.isLate) {
+      if (isExcusedRoutineLeaveLog(log)) {
+        leaveNotes.push(`${log.dateKey.slice(5)} ${log.buttonTitle} (ลา · ไม่มีโทษ)`);
+      } else if (!log.isLate) {
         onTimeCount += 1;
       } else {
         lateCount += 1;
@@ -745,6 +783,10 @@ export function buildWeeklySummaryItems(
       }
     }
 
+    const detailParts: string[] = [];
+    if (lateNotes.length > 0) detailParts.push(lateNotes.join(' · '));
+    if (leaveNotes.length > 0) detailParts.push(`แจ้งลา: ${leaveNotes.join(' · ')}`);
+
     return {
       userId: kid.pin,
       nickname: kid.nickname,
@@ -754,7 +796,10 @@ export function buildWeeklySummaryItems(
       totalFineBaht,
       freeDayDeductions,
       kitchenCleanings,
-      details: lateNotes.length > 0 ? lateNotes.join(' · ') : 'ไม่มีรายการสาย/บทลงโทษ',
+      details:
+        detailParts.length > 0
+          ? detailParts.join(' | ')
+          : 'ไม่มีรายการสาย/บทลงโทษ',
     };
   });
 }

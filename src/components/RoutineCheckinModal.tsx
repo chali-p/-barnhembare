@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Delete,
+  FileText,
   KeyRound,
   LockOpen,
   RotateCcw,
@@ -27,10 +28,12 @@ import {
 import {
   formatDateKeyLocal,
   getCompletedPinsForButtonToday,
+  getExcusedLeavePinsForButtonToday,
   getKidEmoji,
   getMorningCheckinPinsForDate,
   getWeekCycleKey,
   evaluateRoutineLateness,
+  isMorningRoutineActivity,
   isWakeupRoutineButton,
   ROUTINE_VERIFICATION_SHORT_LABELS,
 } from '../utils/routineEngine';
@@ -44,6 +47,7 @@ interface RoutineCheckinModalProps {
   logs: RoutineLogRecord[];
   unlocks: RoutineUnlockRecord[];
   morningCheckins?: MorningCheckinRecord[];
+  excusedByName?: string;
   onClose: () => void;
   onCompleted: (
     message: string,
@@ -60,6 +64,7 @@ export function RoutineCheckinModal({
   logs,
   unlocks,
   morningCheckins = [],
+  excusedByName,
   onClose,
   onCompleted,
 }: RoutineCheckinModalProps) {
@@ -70,6 +75,9 @@ export function RoutineCheckinModal({
   const [optimisticDonePins, setOptimisticDonePins] = useState<Set<string>>(
     () => new Set()
   );
+  const [optimisticLeavePins, setOptimisticLeavePins] = useState<Set<string>>(
+    () => new Set()
+  );
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 15000);
@@ -77,6 +85,10 @@ export function RoutineCheckinModal({
   }, []);
 
   const isWakeupBtn = useMemo(() => isWakeupRoutineButton(button), [button]);
+  const isMorningActivity = useMemo(
+    () => isMorningRoutineActivity(button),
+    [button]
+  );
 
   const morningCheckedPinsToday = useMemo(() => {
     if (!isWakeupBtn) return new Set<string>();
@@ -91,6 +103,12 @@ export function RoutineCheckinModal({
     for (const p of optimisticDonePins) base.add(p);
     return base;
   }, [button.id, dateKey, logs, optimisticDonePins, isWakeupBtn, morningCheckins]);
+
+  const excusedLeavePins = useMemo(() => {
+    const base = getExcusedLeavePinsForButtonToday(button.id, dateKey, logs);
+    for (const p of optimisticLeavePins) base.add(p);
+    return base;
+  }, [button.id, dateKey, logs, optimisticLeavePins]);
 
   const isUnlockedByNanny = useMemo(
     () =>
@@ -130,6 +148,14 @@ export function RoutineCheckinModal({
   const [rawPhoto, setRawPhoto] = useState('');
   const [previewPhoto, setPreviewPhoto] = useState('');
   const [anonCodeInput, setAnonCodeInput] = useState('');
+  const [leaveMode, setLeaveMode] = useState(false);
+  const [leaveSelectedPins, setLeaveSelectedPins] = useState<string[]>([]);
+
+  useEffect(() => {
+    setLeaveSelectedPins((prev) =>
+      prev.filter((pin) => !completedPins.has(pin))
+    );
+  }, [completedPins]);
 
   const lateness = useMemo(
     () => evaluateRoutineLateness(button, now),
@@ -233,6 +259,104 @@ export function RoutineCheckinModal({
       if (!isDirectTapMode) {
         setBusy(false);
       }
+    }
+  };
+
+  // --- Morning Excused Leave Handler (0 penalties) ---
+  const commitExcusedLeave = async () => {
+    const targets = buttonMembers.filter(
+      (m) =>
+        leaveSelectedPins.includes(m.pin) &&
+        !completedPins.has(m.pin) &&
+        !morningCheckedPinsToday.has(m.pin)
+    );
+    if (targets.length === 0) {
+      setErrorMsg('กรุณาแตะเลือกรายชื่อเด็กที่ต้องการกดลาอย่างน้อย 1 คน');
+      return;
+    }
+
+    setBusy(true);
+    setErrorMsg('');
+    const targetPins = targets.map((t) => t.pin);
+
+    setOptimisticDonePins((prev) => {
+      const next = new Set(prev);
+      for (const p of targetPins) next.add(p);
+      return next;
+    });
+    setOptimisticLeavePins((prev) => {
+      const next = new Set(prev);
+      for (const p of targetPins) next.add(p);
+      return next;
+    });
+
+    try {
+      const latestNow = new Date();
+      const latestDateKey = formatDateKeyLocal(latestNow);
+      const latestWeekCycleKey = getWeekCycleKey(latestNow);
+      const staffNameClean = (excusedByName || '').trim();
+      const leaveNote = staffNameClean
+        ? `พี่เลี้ยง (${staffNameClean}) กดปุ่มลาช่วงเช้า (ไม่ไปโรงเรียน · ไม่มีบทลงโทษ)`
+        : 'พี่เลี้ยงกดปุ่มลาช่วงเช้า (ไม่ไปโรงเรียน · ไม่มีบทลงโทษ)';
+
+      await Promise.all(
+        targets.map((member) =>
+          submitRoutineLog({
+            weekCycleKey: latestWeekCycleKey,
+            dateKey: latestDateKey,
+            buttonId: button.id,
+            buttonTitle: button.title,
+            mode: button.mode,
+            userId: member.pin,
+            nickname: member.nickname,
+            verifiedByMethod: button.verificationMethod,
+            pressedAtMs: latestNow.getTime(),
+            isLate: false,
+            lateMinutes: 0,
+            penaltyType: button.penaltyType,
+            penaltyLabel: 'ลา (ไม่ไปโรงเรียน · ไม่มีบทลงโทษ)',
+            fineBaht: 0,
+            note: leaveNote,
+            isExcusedLeave: true,
+            excusedByName: staffNameClean || 'พี่เลี้ยง',
+          })
+        )
+      );
+
+      const nextCompleted = new Set(completedPins);
+      for (const p of targetPins) nextCompleted.add(p);
+      const willAllDone =
+        buttonMembers.length > 0 &&
+        buttonMembers.every((m) => nextCompleted.has(m.pin));
+
+      setLeaveSelectedPins([]);
+      setLeaveMode(false);
+      setPinInput('');
+      setRawPhoto('');
+      setPreviewPhoto('');
+      setAnonCodeInput('');
+
+      const namesSummary = targets.map((t) => t.nickname).join(', ');
+      onCompleted(
+        `${namesSummary} · ลา (${button.title} · ไม่มีบทลงโทษใดๆ)`,
+        willAllDone
+      );
+    } catch (err) {
+      setOptimisticDonePins((prev) => {
+        const next = new Set(prev);
+        for (const p of targetPins) next.delete(p);
+        return next;
+      });
+      setOptimisticLeavePins((prev) => {
+        const next = new Set(prev);
+        for (const p of targetPins) next.delete(p);
+        return next;
+      });
+      setErrorMsg(
+        err instanceof Error ? err.message : 'บันทึกการลาไม่สำเร็จ กรุณาลองใหม่'
+      );
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -414,6 +538,9 @@ export function RoutineCheckinModal({
 
   const needsNannyUnlock =
     button.verificationMethod === 'nanny_unlock_persistent' && !isUnlockedByNanny;
+  const instantTap =
+    button.verificationMethod === 'instant_tap' ||
+    button.verificationMethod === 'nanny_unlock_persistent';
 
   return (
     <div
@@ -480,7 +607,7 @@ export function RoutineCheckinModal({
           </div>
         ) : (
           <div className="space-y-4">
-            {button.verificationMethod === 'nanny_unlock_persistent' && (
+            {button.verificationMethod === 'nanny_unlock_persistent' && !leaveMode && (
               <div className="rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] px-3 py-2 text-[11px] font-bold text-[#1F5A4F] flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                 <span>ปลดล็อกรอบนี้แล้ว · แตะชื่อตัวเองเพื่อยืนยันได้ต่อเนื่อง</span>
@@ -493,15 +620,75 @@ export function RoutineCheckinModal({
               </div>
             )}
 
-            {/* Member Grid (Roomy touch area + fitting kid emoji + crisp checkmark) */}
+            {/* Morning Check-in Excused Leave Slot (ช่องลา สำหรับพี่เลี้ยงกรณีเด็กไม่ไปโรงเรียน) */}
+            {isMorningActivity && pendingMembers.length > 0 && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#FFF6EE] border border-[#EAD5C3]">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setLeaveMode(false);
+                      setLeaveSelectedPins([]);
+                      setErrorMsg('');
+                    }}
+                    className={`min-h-[40px] rounded-xl px-3 py-1.5 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      !leaveMode
+                        ? 'bg-[#388575] text-white shadow-xs'
+                        : 'text-[#5C3A21] hover:bg-white/80'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>เช็กอินปกติ</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setLeaveMode(true);
+                      setErrorMsg('');
+                      setPinInput('');
+                      if (
+                        !instantTap &&
+                        selectedPin &&
+                        !completedPins.has(selectedPin)
+                      ) {
+                        setLeaveSelectedPins((prev) =>
+                          prev.includes(selectedPin) ? prev : [selectedPin]
+                        );
+                      }
+                    }}
+                    className={`min-h-[40px] rounded-xl px-3 py-1.5 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      leaveMode
+                        ? 'bg-[#D98A36] text-white shadow-xs'
+                        : 'text-[#8F560F] hover:bg-[#FFFDF9]'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>ช่องลา (ไม่ไปโรงเรียน)</span>
+                  </button>
+                </div>
+
+                {leaveMode && (
+                  <div className="rounded-xl bg-[#FFF8E8] border border-[#EAB865] px-3 py-2 text-[11px] font-semibold text-[#7A4D09] leading-relaxed">
+                    พี่เลี้ยงกดเลือกรายชื่อเด็กที่ไม่ได้ไปโรงเรียนด้านล่าง แล้วกด{' '}
+                    <span className="font-bold underline">ปุ่มลา</span>{' '}
+                    เด็กคนนั้นจะถือว่า <span className="font-bold">ไม่ได้รับโทษใดๆ</span> ค่ะ
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Member Grid (Roomy touch area + fitting kid emoji + crisp checkmark / leave badge) */}
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
               {buttonMembers.map((m) => {
                 const done = completedPins.has(m.pin);
                 const doneViaMorning = morningCheckedPinsToday.has(m.pin);
-                const instantTap =
-                  button.verificationMethod === 'instant_tap' ||
-                  button.verificationMethod === 'nanny_unlock_persistent';
-                const active = !instantTap && selectedPin === m.pin && !done;
+                const isOnExcusedLeave = done && excusedLeavePins.has(m.pin);
+                const isLeaveSelected =
+                  leaveMode && !done && leaveSelectedPins.includes(m.pin);
+                const active =
+                  !leaveMode && !instantTap && selectedPin === m.pin && !done;
                 const kidEmoji = getKidEmoji(m.pin);
 
                 return (
@@ -512,6 +699,14 @@ export function RoutineCheckinModal({
                     onClick={() => {
                       setErrorMsg('');
                       setPinInput('');
+                      if (leaveMode) {
+                        setLeaveSelectedPins((prev) =>
+                          prev.includes(m.pin)
+                            ? prev.filter((p) => p !== m.pin)
+                            : [...prev, m.pin]
+                        );
+                        return;
+                      }
                       if (instantTap) {
                         void commitCheckin(m);
                       } else {
@@ -519,8 +714,12 @@ export function RoutineCheckinModal({
                       }
                     }}
                     className={`min-h-[62px] sm:min-h-[68px] rounded-2xl border-2 px-3.5 py-2.5 text-sm sm:text-base font-bold transition-all flex items-center justify-between gap-2 cursor-pointer ${
-                      done
+                      isOnExcusedLeave
+                        ? 'bg-[#FFF8E8] border-[#EAB865] text-[#7A4D09] cursor-default'
+                        : done
                         ? 'bg-[#E3F3EE] border-[#388575] text-[#1F5A4F] cursor-default'
+                        : isLeaveSelected
+                        ? 'bg-[#D98A36] border-[#B66E21] text-white shadow-sm'
                         : active
                         ? 'bg-[#D65A69] border-[#B64150] text-white shadow-sm'
                         : 'bg-[#FFFDF9] border-[#EAD5C3] text-[#4A2E20] hover:border-[#D65A69]/70 hover:bg-[#FFF5F6] active:scale-[0.97]'
@@ -532,92 +731,141 @@ export function RoutineCheckinModal({
                       </span>
                       <span className="min-w-0 text-left">
                         <span className="block truncate">{m.nickname}</span>
-                        {doneViaMorning && (
+                        {isOnExcusedLeave ? (
+                          <span className="block text-[10px] font-semibold text-[#9B610D] truncate">
+                            ลา · ไม่มีบทลงโทษ
+                          </span>
+                        ) : doneViaMorning ? (
                           <span className="block text-[10px] font-semibold text-[#287863] truncate">
                             ตื่นแล้ว (เช็กอินตื่นเช้า)
                           </span>
-                        )}
+                        ) : isLeaveSelected ? (
+                          <span className="block text-[10px] font-semibold text-[#FFF4DE] truncate">
+                            เลือกแจ้งลาแล้ว
+                          </span>
+                        ) : null}
                       </span>
                     </span>
-                    {done && (
+                    {isOnExcusedLeave ? (
+                      <span className="px-2 py-0.5 rounded-full bg-[#D98A36] text-white text-[11px] font-bold shrink-0 shadow-xs">
+                        ลา
+                      </span>
+                    ) : done ? (
                       <span className="w-7 h-7 rounded-full bg-[#388575] text-white flex items-center justify-center shrink-0 shadow-xs">
                         <Check className="w-4 h-4 stroke-[3]" />
                       </span>
-                    )}
+                    ) : isLeaveSelected ? (
+                      <span className="w-7 h-7 rounded-full bg-white text-[#B66E21] flex items-center justify-center shrink-0 shadow-xs">
+                        <Check className="w-4 h-4 stroke-[3]" />
+                      </span>
+                    ) : null}
                   </button>
                 );
               })}
             </div>
 
-            {/* Method 3: Name + Personal PIN */}
-            {button.verificationMethod === 'name_then_pin' && selectedMember && (
-              renderKeypad(
-                'kid',
-                `ใส่รหัส PIN 4 หลักของ "${selectedMember.nickname}"`
-              )
-            )}
-
-            {/* Method 4: Photo Only */}
-            {button.verificationMethod === 'photo_only' && selectedMember && (
-              <div className="space-y-3">
-                <CameraCapture
-                  deviceMode={deviceMode}
-                  photoDataUrl={previewPhoto}
-                  onCapture={(url) => void handleCapturedPhoto(url)}
-                  label={`ถ่ายรูปยืนยัน (${selectedMember.nickname})`}
-                  maxDimension={800}
-                  quality={0.75}
-                />
+            {/* Leave Mode Confirm Action ("ปุ่มลา") */}
+            {isMorningActivity && leaveMode && pendingMembers.length > 0 && (
+              <div className="space-y-2 pt-1">
                 <button
                   type="button"
-                  disabled={busy || !rawPhoto}
-                  onClick={() => void commitCheckin(selectedMember, rawPhoto)}
-                  className="w-full min-h-[48px] rounded-2xl bg-[#D65A69] text-white font-bold text-sm px-4 py-2.5 flex items-center justify-center gap-2 disabled:opacity-50"
+                  disabled={busy || leaveSelectedPins.length === 0}
+                  onClick={() => void commitExcusedLeave()}
+                  className="w-full min-h-[50px] rounded-2xl bg-[#D98A36] hover:bg-[#BE7528] text-white font-bold text-sm px-4 py-3 flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer"
                 >
-                  <Camera className="w-4 h-4" />
+                  <FileText className="w-4 h-4 shrink-0" />
                   <span>
-                    {busy ? 'กำลังบันทึก...' : `ยืนยันส่งรูป (${selectedMember.nickname})`}
+                    {busy
+                      ? 'กำลังบันทึกการลา...'
+                      : leaveSelectedPins.length === 0
+                      ? 'ปุ่มลา — แตะเลือกรายชื่อเด็กด้านบนก่อน'
+                      : `ปุ่มลา (${leaveSelectedPins
+                          .map(
+                            (p) =>
+                              buttonMembers.find((m) => m.pin === p)?.nickname ||
+                              p
+                          )
+                          .join(', ')}) · ไม่มีบทลงโทษ`}
                   </span>
                 </button>
               </div>
             )}
 
-            {/* Method 5: Creator Anonymous Random Code */}
-            {button.verificationMethod === 'creator_random_code' &&
-              selectedMember && (
-                <form
-                  onSubmit={handleAnonymousCodeSubmit}
-                  className="space-y-3 rounded-2xl bg-[#FFF6EE] border border-[#F4CEB7] p-3.5"
-                >
-                  <label
-                    htmlFor="routine-anon-code"
-                    className="block text-xs font-bold text-[#5C3A21]"
-                  >
-                    ใส่รหัสสุ่มจากผู้สร้าง ({selectedMember.nickname})
-                  </label>
-                  <input
-                    id="routine-anon-code"
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={12}
-                    value={anonCodeInput}
-                    onChange={(e) => setAnonCodeInput(e.target.value)}
-                    placeholder="กรอกรหัสสุ่มที่ไม่ระบุตัวตน"
-                    className="w-full min-h-[44px] rounded-xl bg-white border border-[#EAD5C3] px-3 text-center text-base font-bold tracking-widest text-[#4A2E20] focus:outline-none focus:border-[#D65A69]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy || !anonCodeInput.trim()}
-                    className="w-full min-h-[46px] rounded-xl bg-[#D65A69] text-white font-bold text-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
-                  >
-                    <KeyRound className="w-4 h-4" />
-                    <span>{busy ? 'กำลังยืนยัน...' : 'ยืนยันรหัสสุ่ม'}</span>
-                  </button>
-                </form>
-              )}
+            {/* Normal Check-in Verification Inputs (Hidden while leaveMode is active) */}
+            {!leaveMode && (
+              <>
+                {/* Method 3: Name + Personal PIN */}
+                {button.verificationMethod === 'name_then_pin' && selectedMember && (
+                  renderKeypad(
+                    'kid',
+                    `ใส่รหัส PIN 4 หลักของ "${selectedMember.nickname}"`
+                  )
+                )}
+
+                {/* Method 4: Photo Only */}
+                {button.verificationMethod === 'photo_only' && selectedMember && (
+                  <div className="space-y-3">
+                    <CameraCapture
+                      deviceMode={deviceMode}
+                      photoDataUrl={previewPhoto}
+                      onCapture={(url) => void handleCapturedPhoto(url)}
+                      label={`ถ่ายรูปยืนยัน (${selectedMember.nickname})`}
+                      maxDimension={800}
+                      quality={0.75}
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || !rawPhoto}
+                      onClick={() => void commitCheckin(selectedMember, rawPhoto)}
+                      className="w-full min-h-[48px] rounded-2xl bg-[#D65A69] text-white font-bold text-sm px-4 py-2.5 flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>
+                        {busy ? 'กำลังบันทึก...' : `ยืนยันส่งรูป (${selectedMember.nickname})`}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Method 5: Creator Anonymous Random Code */}
+                {button.verificationMethod === 'creator_random_code' &&
+                  selectedMember && (
+                    <form
+                      onSubmit={handleAnonymousCodeSubmit}
+                      className="space-y-3 rounded-2xl bg-[#FFF6EE] border border-[#F4CEB7] p-3.5"
+                    >
+                      <label
+                        htmlFor="routine-anon-code"
+                        className="block text-xs font-bold text-[#5C3A21]"
+                      >
+                        ใส่รหัสสุ่มจากผู้สร้าง ({selectedMember.nickname})
+                      </label>
+                      <input
+                        id="routine-anon-code"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={12}
+                        value={anonCodeInput}
+                        onChange={(e) => setAnonCodeInput(e.target.value)}
+                        placeholder="กรอกรหัสสุ่มที่ไม่ระบุตัวตน"
+                        className="w-full min-h-[44px] rounded-xl bg-white border border-[#EAD5C3] px-3 text-center text-base font-bold tracking-widest text-[#4A2E20] focus:outline-none focus:border-[#D65A69]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy || !anonCodeInput.trim()}
+                        className="w-full min-h-[46px] rounded-xl bg-[#D65A69] text-white font-bold text-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>{busy ? 'กำลังยืนยัน...' : 'ยืนยันรหัสสุ่ม'}</span>
+                      </button>
+                    </form>
+                  )}
+              </>
+            )}
           </div>
         )}
       </div>
     </div>
   );
 }
+

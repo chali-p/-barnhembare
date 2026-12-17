@@ -307,7 +307,7 @@ service cloud.firestore {
       allow list: if resource.data.userId >= '0000' && resource.data.userId <= '9999';
       allow create: if logId.size() <= 128
         && request.resource.data.keys().hasAll(['weekCycleKey', 'dateKey', 'buttonId', 'buttonTitle', 'mode', 'userId', 'nickname', 'verifiedByMethod', 'pressedAtMs', 'isLate', 'lateMinutes', 'penaltyType', 'penaltyLabel', 'fineBaht', 'note', 'createdAt'])
-        && request.resource.data.keys().hasOnly(['weekCycleKey', 'dateKey', 'buttonId', 'buttonTitle', 'mode', 'userId', 'nickname', 'verifiedByMethod', 'photoDataUrl', 'pressedAtMs', 'isLate', 'lateMinutes', 'penaltyType', 'penaltyLabel', 'fineBaht', 'note', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['weekCycleKey', 'dateKey', 'buttonId', 'buttonTitle', 'mode', 'userId', 'nickname', 'verifiedByMethod', 'photoDataUrl', 'pressedAtMs', 'isLate', 'lateMinutes', 'penaltyType', 'penaltyLabel', 'fineBaht', 'note', 'isExcusedLeave', 'excusedByName', 'createdAt'])
         && request.resource.data.weekCycleKey is string && request.resource.data.weekCycleKey.size() == 10
         && request.resource.data.dateKey is string && request.resource.data.dateKey.size() == 10
         && request.resource.data.buttonId is string && request.resource.data.buttonId.size() >= 1 && request.resource.data.buttonId.size() <= 80
@@ -324,6 +324,9 @@ service cloud.firestore {
         && request.resource.data.penaltyLabel is string && request.resource.data.penaltyLabel.size() <= 120
         && request.resource.data.fineBaht is number && request.resource.data.fineBaht >= 0 && request.resource.data.fineBaht <= 10000
         && request.resource.data.note is string && request.resource.data.note.size() <= 300
+        && (!('isExcusedLeave' in request.resource.data.keys()) || request.resource.data.isExcusedLeave is bool)
+        && (!('excusedByName' in request.resource.data.keys()) || (request.resource.data.excusedByName is string && request.resource.data.excusedByName.size() <= 60))
+        && (!('isExcusedLeave' in request.resource.data.keys()) || request.resource.data.isExcusedLeave != true || (request.resource.data.isLate == false && request.resource.data.lateMinutes == 0 && request.resource.data.fineBaht == 0))
         && request.resource.data.createdAt == request.time;
       allow update: if false;
       allow delete: if logId.size() <= 128;

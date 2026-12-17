@@ -103,6 +103,7 @@ import {
   formatDateStrLocal,
   generateNewDailyBoardCode,
   getEffectiveAttendanceTimestampMs,
+  getForgotTapClockOutUnlockMs,
   getPersonalDutyForDate,
   getShiftDeadlineMsForDate,
   isAutoLateDeductionLeave,
@@ -1900,9 +1901,13 @@ export async function submitStaffAttendance(params: {
         throw new Error(duplicateMsg);
       }
 
-      // Enforce 8-hour shift lock on clock_out based on today's earliest non-rejected clock_in
+      // Enforce clock-out lock: +15 min past normal shift end for forgot_tap clock-ins, or 8 hrs for Mode A/B
       if (params.actionType === 'clock_out') {
-        const clockInTimesToday: number[] = [];
+        const clockInRecordsToday: {
+          ms: number;
+          verificationMethod?: AttendanceVerificationMethod;
+          shiftLabel?: string;
+        }[] = [];
         for (const d of userSnap.docs) {
           const data = d.data() as Partial<StaffAttendanceRecord>;
           if (data.approvalStatus === 'rejected') continue;
@@ -1912,10 +1917,14 @@ export async function submitStaffAttendance(params: {
             createdAt: data.createdAt,
           });
           if (ms && getLocalDateKeyForAttendance(ms) === todayKey) {
-            clockInTimesToday.push(ms);
+            clockInRecordsToday.push({
+              ms,
+              verificationMethod: data.verificationMethod,
+              shiftLabel: data.shiftLabel,
+            });
           }
         }
-        if (clockInTimesToday.length === 0) {
+        if (clockInRecordsToday.length === 0) {
           const clockInLockSnap = await getDoc(
             doc(db, path, `att_${identityKey}_${todayKey}_clock_in`)
           );
@@ -1928,28 +1937,52 @@ export async function submitStaffAttendance(params: {
                 createdAt: lockData.createdAt,
               });
               if (ms && getLocalDateKeyForAttendance(ms) === todayKey) {
-                clockInTimesToday.push(ms);
+                clockInRecordsToday.push({
+                  ms,
+                  verificationMethod: lockData.verificationMethod,
+                  shiftLabel: lockData.shiftLabel,
+                });
               }
             }
           }
         }
-        if (clockInTimesToday.length === 0) {
+        if (clockInRecordsToday.length === 0) {
           const err = new Error(
             'กรุณากดลงเวลา "เข้างาน" ก่อนจึงจะสามารถกดออกงานได้'
           );
           err.name = 'AttendanceRuleError';
           throw err;
         }
-        const earliestClockInMs = Math.min(...clockInTimesToday);
-        const unlockMs = earliestClockInMs + EIGHT_HOURS_MS;
-        if (nowMs < unlockMs) {
-          const err = new Error(
-            `ยังไม่ครบกำหนด 8 ชั่วโมงหลังเข้างาน (เข้างาน ${formatHHmmAttendance(
-              earliestClockInMs
-            )} น. กดออกงานได้ตั้งแต่ ${formatHHmmAttendance(unlockMs)} น. เป็นต้นไป)`
+        clockInRecordsToday.sort((a, b) => a.ms - b.ms);
+        const earliestClockIn = clockInRecordsToday[0];
+        if (earliestClockIn.verificationMethod === 'forgot_tap') {
+          const latestMode = await fetchRosterMode().catch(
+            () => DEFAULT_ROSTER_MODE
           );
-          err.name = 'AttendanceRuleError';
-          throw err;
+          const { unlockMs, unlockLabel } = getForgotTapClockOutUnlockMs({
+            dateStr: todayKey,
+            shiftLabel: earliestClockIn.shiftLabel || params.shiftLabel,
+            rosterMode: latestMode,
+            clockInMs: earliestClockIn.ms,
+          });
+          if (nowMs < unlockMs) {
+            const err = new Error(
+              `ใช้สิทธิ์ลืมกดลงเวลา: ระบบจะปลดล็อกปุ่มออกงานเวลา ${unlockLabel} น. (บวกชดเชยเวลาเลิกกะปกติ +15 นาที)`
+            );
+            err.name = 'AttendanceRuleError';
+            throw err;
+          }
+        } else {
+          const unlockMs = earliestClockIn.ms + EIGHT_HOURS_MS;
+          if (nowMs < unlockMs) {
+            const err = new Error(
+              `ยังไม่ครบกำหนด 8 ชั่วโมงหลังเข้างาน (เข้างาน ${formatHHmmAttendance(
+                earliestClockIn.ms
+              )} น. กดออกงานได้ตั้งแต่ ${formatHHmmAttendance(unlockMs)} น. เป็นต้นไป)`
+            );
+            err.name = 'AttendanceRuleError';
+            throw err;
+          }
         }
       }
 
@@ -3687,9 +3720,12 @@ export async function submitRoutineLog(params: {
   penaltyLabel: string;
   fineBaht: number;
   note?: string;
+  isExcusedLeave?: boolean;
+  excusedByName?: string;
 }): Promise<string> {
   const colName = 'routine_logs';
   try {
+    const isLeave = Boolean(params.isExcusedLeave);
     const payload: Record<string, unknown> = {
       weekCycleKey: params.weekCycleKey,
       dateKey: params.dateKey,
@@ -3700,16 +3736,26 @@ export async function submitRoutineLog(params: {
       nickname: params.nickname.slice(0, 60),
       verifiedByMethod: params.verifiedByMethod,
       pressedAtMs: params.pressedAtMs,
-      isLate: Boolean(params.isLate),
-      lateMinutes: Math.max(0, Math.min(1440, Math.round(params.lateMinutes))),
+      isLate: isLeave ? false : Boolean(params.isLate),
+      lateMinutes: isLeave
+        ? 0
+        : Math.max(0, Math.min(1440, Math.round(params.lateMinutes))),
       penaltyType: params.penaltyType,
       penaltyLabel: params.penaltyLabel.slice(0, 120),
-      fineBaht: Math.max(0, Math.min(10000, Math.round(params.fineBaht))),
+      fineBaht: isLeave
+        ? 0
+        : Math.max(0, Math.min(10000, Math.round(params.fineBaht))),
       note: (params.note || '').slice(0, 300),
       createdAt: serverTimestamp(),
     };
     if (params.photoDataUrl) {
       payload.photoDataUrl = params.photoDataUrl;
+    }
+    if (isLeave) {
+      payload.isExcusedLeave = true;
+    }
+    if (params.excusedByName && params.excusedByName.trim()) {
+      payload.excusedByName = params.excusedByName.trim().slice(0, 60);
     }
     const ref = await addDoc(collection(db, colName), payload);
     return ref.id;

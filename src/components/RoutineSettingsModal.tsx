@@ -72,6 +72,7 @@ import {
   isButtonAllCompleted,
   isButtonScheduledDay,
   isButtonVisibleNow,
+  isExcusedRoutineLeaveLog,
   isWakeupRoutineButton,
   shiftHHMM,
 } from '../utils/routineEngine';
@@ -106,7 +107,7 @@ interface RoutineSettingsModalProps {
   summaries: RoutineWeeklySummaryRecord[];
   morningCheckins?: MorningCheckinRecord[];
   onClose: () => void;
-  onSelectButton: (btn: RoutineButtonConfig) => void;
+  onSelectButton: (btn: RoutineButtonConfig, staffName?: string) => void;
   onTestKidCheckin?: (cardType: 'primary' | 'backup') => void;
   onOpenDynamicQr?: () => void;
 }
@@ -890,7 +891,7 @@ export function RoutineSettingsModal({
           <button
             type="button"
             disabled={!canClick}
-            onClick={() => onSelectButton(btn)}
+            onClick={() => onSelectButton(btn, staffUser?.nickname)}
             className={`shrink-0 min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
               canClick
                 ? 'bg-[#D65A69] text-white hover:bg-[#B64150] active:scale-95'
@@ -1740,7 +1741,9 @@ export function RoutineSettingsModal({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F2E4D8]">
-                        {filteredLogs.map((row) => (
+                        {filteredLogs.map((row) => {
+                          const isLeaveRow = isExcusedRoutineLeaveLog(row);
+                          return (
                           <tr key={row.id} className="hover:bg-[#FFFDF9]">
                             <td className="p-3 font-bold text-[#4A2E20] whitespace-nowrap">
                               {row.nickname}
@@ -1748,7 +1751,9 @@ export function RoutineSettingsModal({
                             <td className="p-3 text-[#4A2E20]">
                               <div>{row.buttonTitle}</div>
                               <div className="text-[10px] text-[#9A7A68]">
-                                {ROUTINE_VERIFICATION_SHORT_LABELS[row.verifiedByMethod]}
+                                {isLeaveRow
+                                  ? `พี่เลี้ยงกดลา (${row.excusedByName || 'พี่เลี้ยง'})`
+                                  : ROUTINE_VERIFICATION_SHORT_LABELS[row.verifiedByMethod]}
                                 {row.photoDataUrl && (
                                   <>
                                     {' · '}
@@ -1767,10 +1772,20 @@ export function RoutineSettingsModal({
                             </td>
                             <td
                               className={`p-3 font-semibold ${
-                                row.isLate ? 'text-[#C84252]' : 'text-[#287863]'
+                                isLeaveRow
+                                  ? 'text-[#9B610D]'
+                                  : row.isLate
+                                  ? 'text-[#C84252]'
+                                  : 'text-[#287863]'
                               }`}
                             >
-                              {row.penaltyLabel}
+                              {isLeaveRow ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#FFF4D9] border border-[#EAB865] text-[#7A4D09] text-[11px] font-bold">
+                                  {row.penaltyLabel || 'ลา (ไม่ไปโรงเรียน · ไม่มีบทลงโทษ)'}
+                                </span>
+                              ) : (
+                                row.penaltyLabel
+                              )}
                             </td>
                             <td className="p-3 tabular-nums text-[#7C5C4C] whitespace-nowrap">
                               {row.dateKey} ·{' '}
@@ -1793,7 +1808,8 @@ export function RoutineSettingsModal({
                               </td>
                             )}
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

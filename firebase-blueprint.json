@@ -588,6 +588,8 @@
         "penaltyLabel": { "type": "string", "maxLength": 120 },
         "fineBaht": { "type": "number" },
         "note": { "type": "string", "maxLength": 300 },
+        "isExcusedLeave": { "type": "boolean" },
+        "excusedByName": { "type": "string", "maxLength": 60 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["weekCycleKey", "dateKey", "buttonId", "buttonTitle", "mode", "userId", "nickname", "verifiedByMethod", "pressedAtMs", "isLate", "lateMinutes", "penaltyType", "penaltyLabel", "fineBaht", "note", "createdAt"]

@@ -71,6 +71,7 @@ import {
   evaluateLateStaffForDate,
   formatStaffList,
   getEffectiveAttendanceTimestampMs,
+  getForgotTapClockOutUnlockMs,
   getPersonalDutyForDate,
   getShiftDeadlineMsForDate,
   getStaffDisplayName,
@@ -205,6 +206,8 @@ export function AttendancePage({
   const [optimisticClockInMs, setOptimisticClockInMs] = useState<number | null>(
     null
   );
+  const [optimisticClockInForgotTap, setOptimisticClockInForgotTap] =
+    useState(false);
   const submittingRef = useRef(false);
   const [driverStatus, setDriverStatus] = useState<DriverStatusConfig>(
     DEFAULT_DRIVER_STATUS
@@ -343,6 +346,7 @@ export function AttendancePage({
   useEffect(() => {
     setJustSubmittedActions(new Set());
     setOptimisticClockInMs(null);
+    setOptimisticClockInForgotTap(false);
     setEarlyTapCount(0);
     setEarlyClockInUnlocked(false);
     if (earlyTapTimerRef.current) {
@@ -426,7 +430,10 @@ export function AttendancePage({
 
   const emergencyRemaining = Math.max(0, 3 - emergencyUsedThisYear);
 
-  const activeClockInMs = useMemo(() => {
+  const activeClockInInfo = useMemo<{
+    ms: number;
+    record: StaffAttendanceRecord | null;
+  } | null>(() => {
     const todayBoundaries = myRecords
       .filter((r) => r.approvalStatus !== 'rejected')
       .map((r) => ({
@@ -450,7 +457,9 @@ export function AttendancePage({
       .sort((a, b) => a.ms - b.ms);
 
     if (todayBoundaries.length === 0) {
-      return optimisticClockInMs;
+      return optimisticClockInMs !== null
+        ? { ms: optimisticClockInMs, record: null }
+        : null;
     }
 
     let lastExitIdx = -1;
@@ -468,13 +477,22 @@ export function AttendancePage({
       .find((x) => x.r.actionType === 'clock_in');
 
     if (firstClockIn) {
-      return firstClockIn.ms;
+      return { ms: firstClockIn.ms, record: firstClockIn.r };
     }
     if (lastExitIdx === -1 && optimisticClockInMs !== null) {
-      return optimisticClockInMs;
+      return { ms: optimisticClockInMs, record: null };
     }
     return null;
   }, [myRecords, todayStr, nowMs, optimisticClockInMs]);
+
+  const activeClockInMs = activeClockInInfo?.ms ?? null;
+  const usedForgotTapClockInToday = Boolean(
+    activeClockInInfo
+      ? activeClockInInfo.record
+        ? activeClockInInfo.record.verificationMethod === 'forgot_tap'
+        : optimisticClockInForgotTap
+      : false
+  );
 
   const hasClockedInToday = useMemo(() => {
     if (justSubmittedActions.has('clock_in')) return true;
@@ -635,17 +653,41 @@ export function AttendancePage({
     : 0;
   const eightHoursMs = 8 * 3600 * 1000;
   const twoHoursMs = 2 * 3600 * 1000;
+  const forgotTapUnlockInfo = useMemo(() => {
+    if (!usedForgotTapClockInToday || activeClockInMs === null) return null;
+    return getForgotTapClockOutUnlockMs({
+      dateStr: todayStr,
+      shiftCode: personalDuty?.shiftCode,
+      shiftLabel:
+        activeClockInInfo?.record?.shiftLabel || personalDuty?.shiftLabel || '',
+      rosterMode,
+      clockInMs: activeClockInMs,
+    });
+  }, [
+    usedForgotTapClockInToday,
+    activeClockInMs,
+    todayStr,
+    personalDuty?.shiftCode,
+    personalDuty?.shiftLabel,
+    activeClockInInfo?.record?.shiftLabel,
+    rosterMode,
+  ]);
+
   const clockOutUnlockMs =
-    activeClockInMs !== null ? activeClockInMs + eightHoursMs : null;
+    activeClockInMs !== null
+      ? forgotTapUnlockInfo
+        ? forgotTapUnlockInfo.unlockMs
+        : activeClockInMs + eightHoursMs
+      : null;
 
   const isClockOutLockedBy8Hrs =
     !adminTestUnlock &&
     activeClockInMs !== null &&
-    elapsedSinceClockInMs < eightHoursMs;
+    clockOutUnlockMs !== null &&
+    nowMs < clockOutUnlockMs;
 
-  const remaining8HrMs = activeClockInMs
-    ? Math.max(0, eightHoursMs - elapsedSinceClockInMs)
-    : 0;
+  const remaining8HrMs =
+    clockOutUnlockMs !== null ? Math.max(0, clockOutUnlockMs - nowMs) : 0;
 
   const hasNightWatchDutyToday = Boolean(
     staffKey && effectiveRoster.nightWatch === staffKey
@@ -1082,14 +1124,24 @@ export function AttendancePage({
     }
 
     if (actionType === 'clock_out' && isClockOutLockedBy8Hrs) {
-      const unlockStr = clockOutUnlockMs
-        ? ` (กดออกงานได้ตั้งแต่ ${formatHHmm(new Date(clockOutUnlockMs))} น.)`
-        : '';
-      setErrorMsg(
-        `ยังไม่ครบกำหนดกะงาน 8 ชั่วโมง${unlockStr} · เหลืออีก ${formatCountdown(
-          remaining8HrMs
-        )}`
-      );
+      if (usedForgotTapClockInToday && clockOutUnlockMs) {
+        setErrorMsg(
+          `ใช้สิทธิ์ลืมกดลงเวลา: ระบบจะปลดล็อกปุ่มออกงานเวลา ${formatHHmm(
+            new Date(clockOutUnlockMs)
+          )} น. (ชดเชยเวลาเลิกกะปกติ +15 นาที) · เหลืออีก ${formatCountdown(
+            remaining8HrMs
+          )}`
+        );
+      } else {
+        const unlockStr = clockOutUnlockMs
+          ? ` (กดออกงานได้ตั้งแต่ ${formatHHmm(new Date(clockOutUnlockMs))} น.)`
+          : '';
+        setErrorMsg(
+          `ยังไม่ครบกำหนดกะงาน 8 ชั่วโมง${unlockStr} · เหลืออีก ${formatCountdown(
+            remaining8HrMs
+          )}`
+        );
+      }
       return;
     }
 
@@ -1219,6 +1271,7 @@ export function AttendancePage({
         });
         if (actionType === 'clock_in' && optimisticClockInMs === null) {
           setOptimisticClockInMs(submitNow.getTime());
+          setOptimisticClockInForgotTap(method === 'forgot_tap');
         }
       }
       setEarlyTapCount(0);
@@ -1236,8 +1289,23 @@ export function AttendancePage({
         emergency_leave: 'ลาด่วน (ไม่หักวันลา)',
       };
       if (method === 'forgot_tap') {
+        const clockInCompensationHint =
+          actionType === 'clock_in'
+            ? ` (ระบบจะปลดล็อกปุ่มออกงานเวลา ${
+                getForgotTapClockOutUnlockMs({
+                  dateStr: submitTodayStr,
+                  shiftCode: submitPersonalDuty?.shiftCode,
+                  shiftLabel:
+                    submitPersonalDuty?.shiftLabel ||
+                    personalDuty?.shiftLabel ||
+                    '',
+                  rosterMode,
+                  clockInMs: submitNow.getTime(),
+                }).unlockLabel
+              } น.)`
+            : '';
         onSuccess(
-          `บันทึก [ลืมกดลงเวลา] "${actionNames[actionType]}" ของ ${user.nickname} แล้ว ส่งรายการรอผู้จัดการตรวจสอบ (ยังไม่หักวันลา)`
+          `บันทึก [ลืมกดลงเวลา (ชดเชย +15 นาที)] "${actionNames[actionType]}" ของ ${user.nickname} แล้ว${clockInCompensationHint} ส่งรายการรอผู้จัดการตรวจสอบ (ยังไม่หักวันลา)`
         );
       } else {
         onSuccess(
@@ -1316,6 +1384,7 @@ export function AttendancePage({
         });
         if (rec.actionType === 'clock_in') {
           setOptimisticClockInMs(null);
+          setOptimisticClockInForgotTap(false);
         }
         setManageStatusMsg(`ลบรายการลงเวลาของ ${rec.nickname} เรียบร้อยแล้ว`);
       },
@@ -1333,6 +1402,7 @@ export function AttendancePage({
         setMyUserHistory([]);
         setJustSubmittedActions(new Set());
         setOptimisticClockInMs(null);
+        setOptimisticClockInForgotTap(false);
         setManageStatusMsg(`ล้างประวัติเข้า-ออกงานแล้ว ${count} รายการ`);
       },
     });
@@ -1422,7 +1492,11 @@ export function AttendancePage({
         : isClockOutLockedBeforeClockIn
         ? 'ต้องกดเข้างานก่อน'
         : isClockOutLockedBy8Hrs && clockOutUnlockMs
-        ? `กดได้หลัง ${formatHHmm(new Date(clockOutUnlockMs))} น. (ครบ 8 ชม.)`
+        ? usedForgotTapClockInToday
+          ? `กดได้หลัง ${formatHHmm(new Date(clockOutUnlockMs))} น. (เลิกกะ +15 นาที)`
+          : `กดได้หลัง ${formatHHmm(new Date(clockOutUnlockMs))} น. (ครบ 8 ชม.)`
+        : usedForgotTapClockInToday
+        ? 'ปลดล็อกแล้ว (เลิกกะ +15 นาที) กดออกกะได้'
         : 'ครบ 8 ชม. แล้ว กดออกกะได้ (1 ครั้ง/วัน)',
       Icon: isClockOutDisabled ? Lock : LogOut,
       disabled: isClockOutDisabled,
@@ -1812,28 +1886,54 @@ export function AttendancePage({
         </section>
 
         {activeClockInMs !== null && (
-          <div className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C3A21]">
-            <div className="flex items-center gap-2 font-bold">
-              <Clock className="w-4 h-4 text-[#287863]" />
-              <span>
-                เข้างานวันนี้แล้วเวลา{' '}
-                {new Date(activeClockInMs).toLocaleTimeString('th-TH', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}{' '}
-                น.
-                {clockOutUnlockMs && !hasClockedOutToday && (
-                  <span className="ml-1.5 text-[#287863]">
-                    (ออกงานได้ตั้งแต่ {formatHHmm(new Date(clockOutUnlockMs))} น.)
-                  </span>
-                )}
-              </span>
+          <div className="space-y-2">
+            <div className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C3A21]">
+              <div className="flex items-center gap-2 font-bold">
+                <Clock className="w-4 h-4 text-[#287863]" />
+                <span>
+                  เข้างานวันนี้แล้วเวลา{' '}
+                  {new Date(activeClockInMs).toLocaleTimeString('th-TH', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}{' '}
+                  น.
+                  {clockOutUnlockMs && !hasClockedOutToday && (
+                    <span className="ml-1.5 text-[#287863]">
+                      (ออกงานได้ตั้งแต่ {formatHHmm(new Date(clockOutUnlockMs))} น.)
+                    </span>
+                  )}
+                </span>
+              </div>
+              {isClockOutLockedBy8Hrs && (
+                <span className="font-bold text-[#C85A2B] tabular-nums">
+                  {usedForgotTapClockInToday
+                    ? `ชดเชยเลิกกะ +15 นาที (เหลือ ${formatCountdown(remaining8HrMs)})`
+                    : `ล็อกออกงาน 8 ชม. (เหลือ ${formatCountdown(remaining8HrMs)})`}
+                </span>
+              )}
             </div>
-            {isClockOutLockedBy8Hrs && (
-              <span className="font-bold text-[#C85A2B] tabular-nums">
-                ล็อกออกงาน 8 ชม. (เหลือ {formatCountdown(remaining8HrMs)})
-              </span>
-            )}
+
+            {usedForgotTapClockInToday &&
+              !hasClockedOutToday &&
+              clockOutUnlockMs !== null && (
+                <BearAlertBox variant="warning">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <p className="font-bold">
+                      ⏰ ใช้สิทธิ์ลืมกดลงเวลา: ระบบจะปลดล็อกปุ่มออกงานเวลา{' '}
+                      {formatHHmm(new Date(clockOutUnlockMs))} น.
+                    </p>
+                    {isClockOutLockedBy8Hrs ? (
+                      <span className="font-bold text-[#9A4300] tabular-nums">
+                        เหลืออีก {formatCountdown(remaining8HrMs)}
+                      </span>
+                    ) : (
+                      <span className="font-bold text-[#1E6B53]">
+                        ✅ ปลดล็อกปุ่มออกงานแล้ว
+                      </span>
+                    )}
+                  </div>
+                </BearAlertBox>
+              )}
           </div>
         )}
 
@@ -2071,7 +2171,7 @@ export function AttendancePage({
                     <span>🆘 ลืมกดลงเวลา</span>
                   </button>
                   <p className="text-[11px] text-[#7C4B38] text-center leading-relaxed">
-                    กรณีลืมโทรศัพท์ / แบตหมด / โทรศัพท์พัง / ลืมกดเข้า-ออกงาน / ลืมกดไนท์วอช — กดยืนยันในขั้นตอนเดียว ไม่ต้องถ่ายรูป ไม่ต้องกรอกรหัสกระดาน ไม่ต้องหาพยาน และไม่ต้องพิมพ์เหตุผลยาว (ส่งผู้จัดการตรวจสอบ ยังไม่หักวันลา)
+                    กรณีลืมโทรศัพท์ / แบตหมด / โทรศัพท์พัง / ลืมกดเข้า-ออกงาน / ลืมกดไนท์วอช — กดยืนยันในขั้นตอนเดียว ไม่ต้องถ่ายรูป ไม่ต้องกรอกรหัสกระดาน ไม่ต้องหาพยาน และไม่ต้องพิมพ์เหตุผลยาว (หากใช้ตอนเข้างาน ระบบจะบวกชดเชยเวลาเลิกกะปกติ +15 นาที ก่อนปลดล็อกปุ่มออกงาน)
                   </p>
                 </div>
               </div>
@@ -2206,7 +2306,7 @@ export function AttendancePage({
                       </span>
                       {rec.verificationMethod === 'forgot_tap' && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-[#FFF3E8] border border-[#EAB865] text-[#9A4300]">
-                          [ลืมกดลงเวลา]
+                          [ลืมกดลงเวลา (ชดเชย +15 นาที)]
                         </span>
                       )}
                       {rec.verificationMethod === 'board_code' && (
@@ -2339,7 +2439,7 @@ export function AttendancePage({
                         </span>
                         {rec.verificationMethod === 'forgot_tap' && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-[#FFF3E8] border border-[#EAB865] text-[#9A4300]">
-                            [ลืมกดลงเวลา]
+                            [ลืมกดลงเวลา (ชดเชย +15 นาที)]
                           </span>
                         )}
                       </div>

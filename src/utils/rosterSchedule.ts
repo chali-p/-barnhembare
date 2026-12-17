@@ -1289,6 +1289,88 @@ export function getShiftDeadlineMsForDate(
   };
 }
 
+export const FORGOT_TAP_CLOCK_OUT_COMPENSATION_MINUTES = 15;
+
+export function getForgotTapClockOutUnlockMs(params: {
+  dateStr: string;
+  shiftCode?: PersonalDutySummary['shiftCode'];
+  shiftLabel?: string;
+  rosterMode: Pick<RosterModeConfig, 'schoolMode' | 'weekendSchool'>;
+  clockInMs: number;
+}): {
+  unlockMs: number;
+  unlockLabel: string;
+  normalEndLabel: string;
+} {
+  const { dateStr, shiftCode, shiftLabel, rosterMode, clockInMs } = params;
+  const eightHoursMs = 8 * 3600 * 1000;
+  const compensationMs = FORGOT_TAP_CLOCK_OUT_COMPENSATION_MINUTES * 60 * 1000;
+
+  let resolvedShiftCode: 'A' | 'B' | 'C' | 'D' | null =
+    shiftCode === 'A' || shiftCode === 'B' || shiftCode === 'C' || shiftCode === 'D'
+      ? shiftCode
+      : null;
+
+  if (!resolvedShiftCode && shiftLabel) {
+    const codeMatch = shiftLabel.match(/กะ\s*([ABCD])/);
+    if (codeMatch) {
+      resolvedShiftCode = codeMatch[1] as 'A' | 'B' | 'C' | 'D';
+    }
+  }
+
+  let normalEndMs: number | null = null;
+  if (resolvedShiftCode) {
+    const { startMs } = getShiftDeadlineMsForDate(
+      dateStr,
+      resolvedShiftCode,
+      rosterMode
+    );
+    normalEndMs = startMs + eightHoursMs;
+  } else if (shiftLabel) {
+    const timeRangeMatch = shiftLabel.match(
+      /(\d{2}):(\d{2})\s*-\s*(\d{2}):(\d{2})/
+    );
+    if (timeRangeMatch) {
+      const startH = Number(timeRangeMatch[1]);
+      const startM = Number(timeRangeMatch[2]);
+      const endH = Number(timeRangeMatch[3]);
+      const endM = Number(timeRangeMatch[4]);
+      const d = parseDateLocal(dateStr);
+      const endDate = new Date(
+        d.getFullYear(),
+        d.getMonth(),
+        d.getDate(),
+        endH,
+        endM,
+        0,
+        0
+      );
+      if (endH * 60 + endM <= startH * 60 + startM) {
+        endDate.setDate(endDate.getDate() + 1);
+      }
+      normalEndMs = endDate.getTime();
+    }
+  }
+
+  if (normalEndMs === null) {
+    normalEndMs = clockInMs + eightHoursMs;
+  }
+
+  const unlockMs = normalEndMs + compensationMs;
+  const formatTime = (ms: number) => {
+    const dt = new Date(ms);
+    return `${String(dt.getHours()).padStart(2, '0')}:${String(
+      dt.getMinutes()
+    ).padStart(2, '0')}`;
+  };
+
+  return {
+    unlockMs,
+    unlockLabel: formatTime(unlockMs),
+    normalEndLabel: formatTime(normalEndMs),
+  };
+}
+
 export function getEffectiveAttendanceTimestampMs(
   rec: Pick<StaffAttendanceRecord, 'adjustedTimestampMs' | 'createdAt'>,
   fallbackDateStr?: string

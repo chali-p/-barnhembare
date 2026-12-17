@@ -728,6 +728,8 @@ export interface RoutineLogRecord {
   penaltyLabel: string;
   fineBaht: number;
   note: string;
+  isExcusedLeave?: boolean;
+  excusedByName?: string;
   createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
 }
 

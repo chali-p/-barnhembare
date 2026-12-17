@@ -889,7 +889,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
         managerPin: user.pin,
       });
       setInfoMsg(
-        `อนุมัติรับรองเวลา [ลืมกดลงเวลา] ของ ${rec.nickname} (${getForgotActionLabel(
+        `อนุมัติรับรองเวลา [ลืมกดลงเวลา (ชดเชย +15 นาที)] ของ ${rec.nickname} (${getForgotActionLabel(
           rec.actionType
         )} เวลา ${draftTime} น.) เรียบร้อยแล้ว`
       );
@@ -905,8 +905,8 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
   const requestRejectForgotTap = (rec: StaffAttendanceRecord) => {
     if (!canApproveLeave) return;
     setConfirmAction({
-      title: 'ยืนยันไม่อนุมัติ [ลืมกดลงเวลา] และตัดวันลา 1 วัน',
-      description: `ต้องการไม่อนุมัติรายการ [ลืมกดลงเวลา] (${getForgotActionLabel(
+      title: 'ยืนยันไม่อนุมัติ [ลืมกดลงเวลา (ชดเชย +15 นาที)] และตัดวันลา 1 วัน',
+      description: `ต้องการไม่อนุมัติรายการ [ลืมกดลงเวลา (ชดเชย +15 นาที)] (${getForgotActionLabel(
         rec.actionType
       )}) ของ ${rec.nickname} และหักโควตาวันลา 1 วันใช่หรือไม่?`,
       confirmLabel: '❌ ไม่อนุมัติ (ตัดวันลา 1 วัน)',
@@ -923,7 +923,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
           });
           await loadLeaveData();
           setInfoMsg(
-            `บันทึกไม่อนุมัติ [ลืมกดลงเวลา] ของ ${rec.nickname} และตัดวันลา 1 วันเรียบร้อยแล้ว`
+            `บันทึกไม่อนุมัติ [ลืมกดลงเวลา (ชดเชย +15 นาที)] ของ ${rec.nickname} และตัดวันลา 1 วันเรียบร้อยแล้ว`
           );
         } finally {
           setReviewingAttendanceId('');
@@ -1872,7 +1872,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
             {canApproveLeave && pendingForgotTapRecords.length > 0 && (
               <div className="rounded-2xl bg-[#FFF3E8] border-2 border-[#EAB865] p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-bold text-[#9A4300]">
-                  🆘 มีรายการ [ลืมกดลงเวลา] จากหน้าเข้า-ออกงาน รอผู้จัดการตรวจสอบ {pendingForgotTapRecords.length} รายการ
+                  🆘 มีรายการ [ลืมกดลงเวลา (ชดเชย +15 นาที)] จากหน้าเข้า-ออกงาน รอผู้จัดการตรวจสอบ {pendingForgotTapRecords.length} รายการ
                 </span>
                 <button
                   type="button"
@@ -1894,12 +1894,12 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-bold text-[#5C3A21]">
-                      🆘 รายการ [ลืมกดลงเวลา] จากหน้าเข้า-ออกงาน
+                      🆘 รายการ [ลืมกดลงเวลา (ชดเชย +15 นาที)] จากหน้าเข้า-ออกงาน
                     </h2>
                     <p className="text-[11px] text-[#7C5C4C]">
                       {canApproveLeave
                         ? 'ผู้จัดการสามารถปรับเวลาจริง (ถ้าต้องการ) แล้วกด ✅ อนุมัติรับรองเวลา หรือ ❌ ไม่อนุมัติ (ตัดวันลา 1 วัน)'
-                        : 'สถานะคำขอยืนยันเวลาแบบ [ลืมกดลงเวลา] ของคุณ'}
+                        : 'สถานะคำขอยืนยันเวลาแบบ [ลืมกดลงเวลา (ชดเชย +15 นาที)] ของคุณ'}
                     </p>
                   </div>
                   <span
@@ -1917,7 +1917,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
 
                 {forgotTapRecords.length === 0 ? (
                   <p className="text-xs text-[#7C5C4C] py-2 text-center">
-                    ยังไม่มีรายการ [ลืมกดลงเวลา]
+                    ยังไม่มีรายการ [ลืมกดลงเวลา (ชดเชย +15 นาที)]
                   </p>
                 ) : (
                   <div className="space-y-2.5">
@@ -1947,7 +1947,7 @@ export function LeavePage({ user, onSuccess, onUserUpdated }: LeavePageProps) {
                                 {getForgotActionLabel(rec.actionType)}
                               </span>
                               <span className="px-2 py-0.5 rounded-lg bg-[#FFF0E0] border border-[#F6B26B] text-[#B85000]">
-                                [ลืมกดลงเวลา]
+                                [ลืมกดลงเวลา (ชดเชย +15 นาที)]
                               </span>
                             </div>
                             <span

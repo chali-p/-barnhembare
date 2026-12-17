@@ -1415,7 +1415,7 @@ export function SettingsPage({
           r.userId,
           getAttendanceActionLabel(r.actionType),
           r.verificationMethod === 'forgot_tap'
-            ? '[ลืมกดลงเวลา]'
+            ? '[ลืมกดลงเวลา (ชดเชย +15 นาที)]'
             : r.verificationMethod === 'board_code'
             ? `รหัสกระดาน (${r.boardCodeUsed || '-'})`
             : 'ถ่ายรูปประทับลายน้ำ',
@@ -3426,7 +3426,7 @@ export function SettingsPage({
                               <span>{row.nickname}</span>
                               {isForgotTap && (
                                 <span className="px-1.5 py-0.5 rounded-md bg-[#FFF0E0] border border-[#F6B26B] text-[#B85000] text-[10px] font-bold">
-                                  [ลืมกดลงเวลา]
+                                  [ลืมกดลงเวลา (ชดเชย +15 นาที)]
                                 </span>
                               )}
                             </div>
