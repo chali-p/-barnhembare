@@ -39,6 +39,7 @@ import {
   CoreStaffKey,
   DeviceMode,
   DriverLogRecord,
+  DriverRideRequestRecord,
   DriverStatusConfig,
   DriverUnavailabilityRecord,
   DriverWeatherAssetsMap,
@@ -1142,6 +1143,97 @@ export async function toggleDriverUnavailability(params: {
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Kid Driver Ride Requests ---
+export async function fetchDriverRideRequests(
+  maxRows = 120
+): Promise<DriverRideRequestRecord[]> {
+  const colName = 'driver_ride_requests';
+  try {
+    const q = query(
+      collection(db, colName),
+      where('requestDate', '>=', '2020-01-01'),
+      limit(Math.max(maxRows, 200))
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs.map(
+      (d) =>
+        ({
+          id: d.id,
+          ...(d.data() as Omit<DriverRideRequestRecord, 'id'>),
+        })
+    );
+    items.sort(
+      (a, b) =>
+        getCreatedAtSortScore(b.createdAt, 0) -
+        getCreatedAtSortScore(a.createdAt, 0)
+    );
+    return items.slice(0, maxRows);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+export async function submitDriverRideRequest(params: {
+  userId: string;
+  nickname: string;
+  requestDate: string;
+  destination: string;
+  departTime: string;
+  returnTime: string;
+}): Promise<string> {
+  const safeDate = params.requestDate.trim().slice(0, 10);
+  const safePin = params.userId.trim().slice(0, 4);
+  const docId = `${safeDate}_${safePin}_${Date.now()}`;
+  const path = `driver_ride_requests/${docId}`;
+  try {
+    await setDoc(doc(db, 'driver_ride_requests', docId), {
+      userId: safePin,
+      nickname: params.nickname.trim().slice(0, 60),
+      requestDate: safeDate,
+      destination: params.destination.trim().slice(0, 200),
+      departTime: params.departTime.trim().slice(0, 5),
+      returnTime: params.returnTime.trim().slice(0, 5),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+    });
+    return docId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function reviewDriverRideRequest(params: {
+  requestId: string;
+  status: 'approved' | 'rejected';
+  replyNote?: string;
+  reviewedByPin: string;
+  reviewedByName: string;
+}): Promise<void> {
+  const path = `driver_ride_requests/${params.requestId}`;
+  try {
+    await updateDoc(doc(db, 'driver_ride_requests', params.requestId), {
+      status: params.status,
+      replyNote: (params.replyNote || '').trim().slice(0, 200),
+      reviewedByPin: params.reviewedByPin.trim().slice(0, 4),
+      reviewedByName: params.reviewedByName.trim().slice(0, 60),
+      reviewedAtMs: Date.now(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDriverRideRequest(
+  requestId: string
+): Promise<void> {
+  const path = `driver_ride_requests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'driver_ride_requests', requestId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -2871,6 +2963,40 @@ export function subscribeDriverUnavailability(
   );
 }
 
+export function subscribeDriverRideRequests(
+  maxRows: number,
+  onData: (records: DriverRideRequestRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colName = 'driver_ride_requests';
+  const q = query(
+    collection(db, colName),
+    where('requestDate', '>=', '2020-01-01'),
+    limit(Math.max(maxRows, 200))
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map(
+        (d) =>
+          ({
+            id: d.id,
+            ...(d.data() as Omit<DriverRideRequestRecord, 'id'>),
+          })
+      );
+      items.sort(
+        (a, b) =>
+          getCreatedAtSortScore(b.createdAt, 0) -
+          getCreatedAtSortScore(a.createdAt, 0)
+      );
+      onData(items.slice(0, maxRows));
+    },
+    (error) => {
+      onError?.(formatFirestoreError(error, OperationType.LIST, colName));
+    }
+  );
+}
+
 export function subscribeOtLogs(
   maxRows: number,
   onData: (logs: OtLogRecord[]) => void,
@@ -3472,6 +3598,10 @@ export async function clearAllOtLogs(): Promise<number> {
 
 export async function clearAllDriverUnavailability(): Promise<number> {
   return deleteAllDocsInCollection('driver_unavailability');
+}
+
+export async function clearAllDriverRideRequests(): Promise<number> {
+  return deleteAllDocsInCollection('driver_ride_requests');
 }
 
 export async function resetDriverStatusToDefault(pin: string): Promise<void> {

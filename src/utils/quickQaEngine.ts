@@ -1,17 +1,39 @@
 import {
   BUILT_IN_KIDS,
   BUILT_IN_USERS,
+  CORE_STAFF_MEMBERS,
+  CoreStaffKey,
   DriverStatusConfig,
   DriverUnavailabilityRecord,
   HealthLogRecord,
   MorningCheckinRecord,
   OtLogRecord,
+  RosterModeConfig,
   RoutineLogRecord,
   RoutineSystemConfig,
   StaffAttendanceRecord,
   StaffLeaveRecord,
   SupplyRequestRecord,
 } from '../types';
+import { getActiveHealthCycleState } from './healthSchedule';
+import {
+  ANNUAL_LEAVE_QUOTA,
+  FORGOT_TAP_CLOCK_OUT_COMPENSATION_MINUTES,
+  LATE_GRACE_MINUTES,
+  MORNING_FIXED_DEADLINE_HOUR,
+  MORNING_FIXED_DEADLINE_MINUTE,
+  computeRosterForDate,
+  formatDateStrLocal,
+  formatStaffList,
+  getEffectiveAttendanceTimestampMs,
+  getForgotTapClockOutUnlockMs,
+  getLeaveBreakdownInYear,
+  getPersonalDutyForDate,
+  getStaffDisplayName,
+  isAutoLateDeductionLeave,
+  isDateInLeaveRange,
+  resolveLeaveStaffKey,
+} from './rosterSchedule';
 import {
   ROUTINE_MODE_LABELS,
   buildWeeklySummaryItems,
@@ -21,6 +43,7 @@ import {
   getKidNameByPin,
   getWeekCycleKey,
   isButtonScheduledDay,
+  isExcusedRoutineLeaveLog,
   isWakeupRoutineButton,
 } from './routineEngine';
 
@@ -35,6 +58,7 @@ export interface QuickQaDataset {
   driverStatus: DriverStatusConfig;
   otLogs: OtLogRecord[];
   driverUnavailability: DriverUnavailabilityRecord[];
+  rosterMode?: RosterModeConfig;
   loadedAtMs: number;
 }
 
@@ -49,13 +73,30 @@ export interface QuickQaAnswer {
 
 export const QUICK_QA_CHIPS: string[] = [
   'สรุปยอดวันนี้',
+  'ตารางเวรวันนี้',
   'ใครยังไม่ส่ง/ยังไม่มา',
-  'รายการล่าสุด',
+  'วันลา & โควตา',
+  'อัปเดตกติกาปัจจุบัน',
   'เช็กสถานะทั้งหมด',
   'สถานะคนขับรถ',
   'รายการเบิกของ',
   'สรุปค่าปรับสัปดาห์นี้',
+  'รายการล่าสุด',
 ];
+
+const FALLBACK_ROSTER_MODE: RosterModeConfig = {
+  schoolMode: 'normal',
+  weekendSchool: false,
+  clearedLateKeys: [],
+  attendanceVerificationMode: 'photo',
+  dailyBoardCode: '',
+  dailyBoardCodeDate: '',
+  dailyBoardCodeUpdatedAtMs: 0,
+};
+
+function getRosterMode(dataset: QuickQaDataset): RosterModeConfig {
+  return dataset.rosterMode ?? FALLBACK_ROSTER_MODE;
+}
 
 function cleanName(name: string): string {
   return (name || '').replace(/\s*📱/g, '').trim();
@@ -70,10 +111,20 @@ function getRecordDateMs(createdAt: unknown, fallbackMs = 0): number {
   return fallbackMs;
 }
 
+function getAttendanceRecordMs(rec: StaffAttendanceRecord): number {
+  return getEffectiveAttendanceTimestampMs(rec) || getRecordDateMs(rec.createdAt);
+}
+
 function getRecordDateKey(createdAt: unknown, fallbackDateKey = ''): string {
   const ms = getRecordDateMs(createdAt, 0);
   if (ms > 0) return formatDateKeyLocal(new Date(ms));
   return fallbackDateKey;
+}
+
+function getAttendanceDateKey(rec: StaffAttendanceRecord): string {
+  const ms = getAttendanceRecordMs(rec);
+  if (ms > 0) return formatDateKeyLocal(new Date(ms));
+  return '';
 }
 
 function formatDisplayDate(dateStr: string): string {
@@ -115,6 +166,62 @@ function formatDateTimeShort(ms: number): string {
   }
 }
 
+function isEarlyMorningNightWatchWindow(now: Date): boolean {
+  const totalMin = now.getHours() * 60 + now.getMinutes();
+  return totalMin >= 0 && totalMin <= 240;
+}
+
+function getWeeklyOffDayLabel(staffKey: CoreStaffKey): string {
+  switch (staffKey) {
+    case 'kik':
+      return 'ทุกวันศุกร์';
+    case 'ked':
+      return 'ทุกวันพฤหัสบดี';
+    case 'kook':
+      return 'ทุกวันเสาร์';
+    case 'ake':
+      return 'ทุกวันอาทิตย์';
+  }
+}
+
+function getVerificationModeLabel(rosterMode: RosterModeConfig): string {
+  return rosterMode.attendanceVerificationMode === 'board_code'
+    ? 'โหมด B: 🔢 กรอกรหัสสุ่ม 4 หลักประจำวันจากกระดานหน้างาน'
+    : 'โหมด A: 📸 ถ่ายรูปประทับลายน้ำวัน-เวลาจริง';
+}
+
+function getSchoolModeLabel(rosterMode: RosterModeConfig): string {
+  const base =
+    rosterMode.schoolMode === 'school_holiday'
+      ? 'โหมดปิดเทอม (กะ A ปรับเริ่ม 07:00–15:00 น.)'
+      : 'โหมดเปิดโรงเรียนปกติ (กะ A 05:30–13:30 น.)';
+  return rosterMode.weekendSchool
+    ? `${base} · เสาร์-อาทิตย์ไปโรงเรียน (กะ B เป็น 05:30–13:30 น.)`
+    : base;
+}
+
+function translateVerificationBadge(rec: StaffAttendanceRecord): string {
+  if (rec.verificationMethod === 'forgot_tap') {
+    const statusLabel =
+      rec.approvalStatus === 'approved'
+        ? 'อนุมัติแล้ว'
+        : rec.approvalStatus === 'rejected'
+        ? 'ไม่อนุมัติ'
+        : 'รออนุมัติ';
+    const adj = rec.adjustedTimeStr
+      ? ` · ปรับเวลา ${rec.adjustedTimeStr} น.`
+      : '';
+    return ` [🆘 ลืมกดลงเวลา · ชดเชย +${FORGOT_TAP_CLOCK_OUT_COMPENSATION_MINUTES} นาที · ${statusLabel}${adj}]`;
+  }
+  if (rec.verificationMethod === 'board_code') {
+    return ' [🔢 รหัส 4 หลัก]';
+  }
+  if (rec.verificationMethod === 'photo') {
+    return ' [📸 ถ่ายรูป]';
+  }
+  return '';
+}
+
 function translateDriverStatus(status: string): string {
   switch (status) {
     case 'driving_kids':
@@ -143,7 +250,7 @@ function translateAttendanceAction(action: StaffAttendanceRecord['actionType']):
     case 'driving_ot':
       return 'ขับรถ OT';
     case 'emergency_leave':
-      return 'ลาฉุกเฉิน';
+      return 'ลาด่วน';
     default:
       return action;
   }
@@ -163,7 +270,7 @@ function translateSupplyStatus(status: SupplyRequestRecord['status']): string {
 function translateLeaveStatus(status: StaffLeaveRecord['status']): string {
   switch (status) {
     case 'approved':
-      return 'อนุมัติ';
+      return 'อนุมัติแล้ว';
     case 'rejected':
       return 'ไม่อนุมัติ';
     case 'acknowledged':
@@ -176,8 +283,9 @@ function translateLeaveStatus(status: StaffLeaveRecord['status']): string {
 function translateLeaveType(leaveType: StaffLeaveRecord['leaveType']): string {
   switch (leaveType) {
     case 'sick_cert':
-      return 'ลาป่วย (มีใบรับรอง)';
+      return 'ลาป่วย (มีใบรับรองแพทย์)';
     case 'sick_nocert':
+      return 'ลาป่วย (ไม่มีใบรับรองแพทย์)';
     case 'sick':
       return 'ลาป่วย';
     case 'personal':
@@ -185,7 +293,7 @@ function translateLeaveType(leaveType: StaffLeaveRecord['leaveType']): string {
     case 'vacation':
       return 'ลาพักร้อน';
     case 'long_leave':
-      return 'ลาระยะยาว';
+      return 'ลาหยุดยาว';
     case 'swap':
       return 'สลับกะ';
     case 'ot_holiday':
@@ -193,6 +301,16 @@ function translateLeaveType(leaveType: StaffLeaveRecord['leaveType']): string {
     default:
       return leaveType;
   }
+}
+
+function formatRoutineLogStatusTag(r: RoutineLogRecord): string {
+  if (isExcusedRoutineLeaveLog(r)) {
+    return ' (ลาช่วงเช้า · ไม่มีบทลงโทษ)';
+  }
+  if (r.isLate) {
+    return ` (${r.penaltyLabel})`;
+  }
+  return ' (ตรงเวลา)';
 }
 
 function findMatchedPeople(queryText: string, dataset: QuickQaDataset): {
@@ -218,7 +336,6 @@ function findMatchedPeople(queryText: string, dataset: QuickQaDataset): {
     });
   }
 
-  // Also include any dynamically registered nicknames found in logs
   const extraRecords: { userId?: string; nickname?: string; role?: string }[] = [
     ...dataset.wakeups,
     ...dataset.supplies,
@@ -258,11 +375,9 @@ function findMatchedPeople(queryText: string, dataset: QuickQaDataset): {
     if (person.staffKey === 'ake') aliases.push('ake', 'เอก');
     if (person.pin && q.includes(person.pin)) aliases.push(person.pin);
 
-    // Prevent short English/Thai accidental match inside generic words unless exact or >= 2 chars
     const hit = aliases.some((alias) => {
       if (!alias) return false;
       if (alias.length <= 2) {
-        // Match standalone token or exact name
         return (
           q === alias ||
           q.includes(` ${alias}`) ||
@@ -281,34 +396,78 @@ function findMatchedPeople(queryText: string, dataset: QuickQaDataset): {
   return matched;
 }
 
+function formatRosterShiftSummaryLine(
+  roster: ReturnType<typeof computeRosterForDate>
+): string {
+  const parts: string[] = [];
+  if (roster.shiftA.length > 0) {
+    parts.push(`กะ A: ${formatStaffList(roster.shiftA)}`);
+  }
+  if (roster.shiftB.length > 0) {
+    parts.push(`กะ B: ${formatStaffList(roster.shiftB)}`);
+  }
+  if (roster.shiftC.length > 0) {
+    parts.push(`กะ C: ${formatStaffList(roster.shiftC)}`);
+  }
+  if (roster.shiftD.length > 0) {
+    parts.push(`กะ D: ${formatStaffList(roster.shiftD)}`);
+  }
+  parts.push(`ไนท์วอช: ${getStaffDisplayName(roster.nightWatch)}`);
+  if (roster.off.length > 0) {
+    parts.push(`หยุด/ลา: ${formatStaffList(roster.off)}`);
+  }
+  return parts.join(' · ');
+}
+
 function buildTodaySummaryAnswer(
   dataset: QuickQaDataset,
   now: Date
 ): QuickQaAnswer {
   const todayKey = formatDateKeyLocal(now);
   const monthKey = todayKey.slice(0, 7);
+  const rosterMode = getRosterMode(dataset);
+  const roster = computeRosterForDate({
+    dateStr: todayKey,
+    rosterMode,
+    approvedLeaves: dataset.leaves,
+    isEarlyMorningNightWatchWindow: isEarlyMorningNightWatchWindow(now),
+  });
+
   const todayRoutines = dataset.routineLogs.filter((l) => l.dateKey === todayKey);
-  const lateToday = todayRoutines.filter((l) => l.isLate);
+  const excusedToday = todayRoutines.filter((l) => isExcusedRoutineLeaveLog(l));
+  const lateToday = todayRoutines.filter(
+    (l) => !isExcusedRoutineLeaveLog(l) && l.isLate
+  );
   const todayWakeups = dataset.wakeups.filter(
     (w) =>
       w.checkedInDate === todayKey ||
       getRecordDateKey(w.createdAt) === todayKey
   );
   const todayAttendances = dataset.attendances.filter(
-    (a) => getRecordDateKey(a.createdAt) === todayKey
+    (a) => getAttendanceDateKey(a) === todayKey
+  );
+  const pendingForgotTap = todayAttendances.filter(
+    (a) =>
+      a.verificationMethod === 'forgot_tap' && a.approvalStatus === 'pending'
   );
   const pendingSupplies = dataset.supplies.filter((s) => s.status === 'pending');
-  const todayLeaves = dataset.leaves.filter((l) => {
+
+  const todayPlannedLeaves = dataset.leaves.filter((l) => {
     if (l.status === 'rejected') return false;
-    const dates =
-      l.selectedDates && l.selectedDates.length > 0
-        ? l.selectedDates
-        : [l.leaveDate];
-    return dates.includes(todayKey);
+    if (isAutoLateDeductionLeave(l)) return false;
+    return isDateInLeaveRange(todayKey, l);
   });
+  const todayAutoLateLeaves = dataset.leaves.filter(
+    (l) =>
+      l.status !== 'rejected' &&
+      isAutoLateDeductionLeave(l) &&
+      isDateInLeaveRange(todayKey, l)
+  );
+
   const monthHealthCount = new Set(
     dataset.healths.filter((h) => h.monthKey === monthKey).map((h) => h.userId)
   ).size;
+  const healthCycle = getActiveHealthCycleState(now);
 
   const totalActions =
     todayRoutines.length +
@@ -316,18 +475,48 @@ function buildTodaySummaryAnswer(
     todayAttendances.length +
     pendingSupplies.length;
 
+  const routineSummaryParts: string[] = [];
+  if (lateToday.length > 0) routineSummaryParts.push(`สาย ${lateToday.length} ครั้ง`);
+  if (excusedToday.length > 0) {
+    routineSummaryParts.push(`ลาช่วงเช้า ${excusedToday.length} ครั้ง (ไม่มีโทษ)`);
+  }
+  const routineStatusNote =
+    routineSummaryParts.length > 0
+      ? ` (${routineSummaryParts.join(', ')})`
+      : ' (ตรงเวลาทั้งหมด)';
+
+  const leaveNoteParts: string[] = [];
+  if (todayPlannedLeaves.length > 0) {
+    leaveNoteParts.push(
+      `ลาวันนี้: ${todayPlannedLeaves.map((l) => cleanName(l.nickname)).join(', ')}`
+    );
+  } else {
+    leaveNoteParts.push('ไม่มีคนลาวันนี้');
+  }
+  if (todayAutoLateLeaves.length > 0) {
+    leaveNoteParts.push(
+      `ตัดวันลาอัตโนมัติ (มาสายเกินกำหนด): ${todayAutoLateLeaves
+        .map((l) => cleanName(l.nickname))
+        .join(', ')}`
+    );
+  }
+
   const items: string[] = [
-    `• กิจวัตรวันนี้ (${ROUTINE_MODE_LABELS[dataset.routineConfig.activeMode]}): กดแล้ว ${todayRoutines.length} ครั้ง${
-      lateToday.length > 0 ? ` (สาย ${lateToday.length} ครั้ง)` : ' (ตรงเวลาทั้งหมด)'
-    }`,
-    `• เช็กอินตื่นเช้าวันนี้: ${todayWakeups.length} คน`,
+    `• ตารางเวรวัน${roster.dayNameTh} (${getSchoolModeLabel(rosterMode)}): ${formatRosterShiftSummaryLine(roster)}`,
+    `• ยืนยันตัวตนลงเวลาวันนี้: ${getVerificationModeLabel(rosterMode)}`,
     `• พนักงานเข้า-ออกงานวันนี้: ${todayAttendances.length} รายการ${
-      todayLeaves.length > 0
-        ? ` · ลาวันนี้ ${todayLeaves.map((l) => cleanName(l.nickname)).join(', ')}`
-        : ' · ไม่มีคนลาวันนี้'
-    }`,
+      pendingForgotTap.length > 0
+        ? ` (รออนุมัติลืมกดลงเวลา ${pendingForgotTap.length})`
+        : ''
+    } · ${leaveNoteParts.join(' · ')}`,
+    `• กิจวัตรวันนี้ (${ROUTINE_MODE_LABELS[dataset.routineConfig.activeMode]}): กดแล้ว ${todayRoutines.length} ครั้ง${routineStatusNote}`,
+    `• เช็กอินตื่นเช้าวันนี้: ${todayWakeups.length} คน`,
     `• รายการเบิกซื้อของค้างพิจารณา: ${pendingSupplies.length} รายการ`,
-    `• อัปเดตสุขภาพเดือน ${formatDisplayMonth(monthKey)}: ${monthHealthCount}/${BUILT_IN_KIDS.length} คน`,
+    `• สุขภาพเดือน ${formatDisplayMonth(monthKey)}: ส่งแล้ว ${monthHealthCount}/${BUILT_IN_KIDS.length} คน (${
+      healthCycle.isOpen
+        ? `เปิดรับส่งถึง ${healthCycle.activeWindow.dueDateLabelTh}`
+        : `รอบถัดไป ${healthCycle.nextWindow.shortRangeLabelTh}`
+    })`,
     `• รถรับส่ง: พี่กุ๊ก (${translateDriverStatus(dataset.driverStatus.kookStatus)}) · พี่กิ๊ก (${translateDriverStatus(dataset.driverStatus.kikStatus)})`,
   ];
 
@@ -335,7 +524,7 @@ function buildTodaySummaryAnswer(
     matched: true,
     categoryLabel: 'สรุปยอดวันนี้',
     headline: `วันนี้ (${formatDisplayDate(todayKey)}) มีความเคลื่อนไหวรวม ${totalActions} รายการ`,
-    subline: `โหมดปัจจุบัน: ${ROUTINE_MODE_LABELS[dataset.routineConfig.activeMode]}`,
+    subline: `โหมดกิจวัตร: ${ROUTINE_MODE_LABELS[dataset.routineConfig.activeMode]} · เวรไนท์วอช: ${getStaffDisplayName(roster.nightWatch)}`,
     items,
   };
 }
@@ -370,7 +559,6 @@ function buildMissingAnswer(
     );
     const missingPins = btn.memberPins.filter((pin) => !donePins.has(pin));
     if (missingPins.length > 0 && missingPins.length < btn.memberPins.length) {
-      // Partial completion -> highlight exact missing kids
       totalMissingCount += missingPins.length;
       const names = missingPins
         .map((p) => `${getKidEmoji(p)} ${getKidNameByPin(p)}`)
@@ -394,7 +582,18 @@ function buildMissingAnswer(
     }
   }
 
-  // Morning wake-up missing today (if today is Sunday or already has wake-up logs)
+  const excusedTodayLogs = dataset.routineLogs.filter(
+    (l) => l.dateKey === todayKey && isExcusedRoutineLeaveLog(l)
+  );
+  if (excusedTodayLogs.length > 0) {
+    const excusedNames = Array.from(
+      new Set(excusedTodayLogs.map((l) => cleanName(l.nickname)))
+    );
+    routineMissingLines.push(
+      `• 🏥 แจ้งลาช่วงเช้า (ไม่ไปโรงเรียน · ไม่มีบทลงโทษ): ${excusedNames.join(', ')}`
+    );
+  }
+
   const todayWakeups = dataset.wakeups.filter(
     (w) =>
       w.checkedInDate === todayKey ||
@@ -412,14 +611,18 @@ function buildMissingAnswer(
     }
   }
 
-  // Monthly health missing
+  const healthCycle = getActiveHealthCycleState(now);
   const healthDonePins = new Set(
     dataset.healths.filter((h) => h.monthKey === monthKey).map((h) => h.userId)
   );
   const missingHealth = BUILT_IN_KIDS.filter((k) => !healthDonePins.has(k.pin));
   if (missingHealth.length > 0) {
     routineMissingLines.push(
-      `• 🩺 สุขภาพเดือน ${formatDisplayMonth(monthKey)} (ยังไม่ส่ง ${missingHealth.length}/${BUILT_IN_KIDS.length} คน): ${missingHealth
+      `• 🩺 สุขภาพเดือน ${formatDisplayMonth(monthKey)} (ยังไม่ส่ง ${missingHealth.length}/${BUILT_IN_KIDS.length} คน · ${
+        healthCycle.isOpen
+          ? `รอบเปิดส่งถึง ${healthCycle.activeWindow.dueDateLabelTh}`
+          : `รอบเปิด 3 วันทำการก่อนวันที่ 1 (${healthCycle.nextWindow.shortRangeLabelTh})`
+      }): ${missingHealth
         .slice(0, 8)
         .map((k) => k.nickname)
         .join(', ')}${missingHealth.length > 8 ? ` และอีก ${missingHealth.length - 8} คน` : ''}`
@@ -456,9 +659,7 @@ function buildLatestRecordsAnswer(dataset: QuickQaDataset): QuickQaAnswer {
     const ms = r.pressedAtMs || getRecordDateMs(r.createdAt);
     events.push({
       ms,
-      text: `• [${formatDateTimeShort(ms)}] กิจวัตร "${r.buttonTitle}" — ${cleanName(r.nickname)}${
-        r.isLate ? ` (${r.penaltyLabel})` : ' (ตรงเวลา)'
-      }`,
+      text: `• [${formatDateTimeShort(ms)}] กิจวัตร "${r.buttonTitle}" — ${cleanName(r.nickname)}${formatRoutineLogStatusTag(r)}`,
     });
   }
   for (const w of dataset.wakeups.slice(0, 15)) {
@@ -483,17 +684,22 @@ function buildLatestRecordsAnswer(dataset: QuickQaDataset): QuickQaAnswer {
     });
   }
   for (const a of dataset.attendances.slice(0, 15)) {
-    const ms = getRecordDateMs(a.createdAt);
+    const ms = getAttendanceRecordMs(a);
     events.push({
       ms,
-      text: `• [${formatDateTimeShort(ms)}] ${translateAttendanceAction(a.actionType)} — ${cleanName(a.nickname)}`,
+      text: `• [${formatDateTimeShort(ms)}] ${translateAttendanceAction(a.actionType)} — ${cleanName(a.nickname)}${
+        a.shiftLabel ? ` (${a.shiftLabel})` : ''
+      }${translateVerificationBadge(a)}`,
     });
   }
   for (const l of dataset.leaves.slice(0, 15)) {
     const ms = getRecordDateMs(l.createdAt);
+    const label = isAutoLateDeductionLeave(l)
+      ? 'ตัดวันลาอัตโนมัติ (มาสายเกินกำหนด)'
+      : translateLeaveType(l.leaveType);
     events.push({
       ms,
-      text: `• [${formatDateTimeShort(ms)}] ${translateLeaveType(l.leaveType)} (${formatDisplayDate(l.leaveDate)}) — ${cleanName(l.nickname)} [${translateLeaveStatus(l.status)}]`,
+      text: `• [${formatDateTimeShort(ms)}] ${label} (${formatDisplayDate(l.leaveDate)}) — ${cleanName(l.nickname)} [${translateLeaveStatus(l.status)}]`,
     });
   }
 
@@ -518,6 +724,14 @@ function buildAllStatusAnswer(
   const todayKey = formatDateKeyLocal(now);
   const monthKey = todayKey.slice(0, 7);
   const weekKey = getWeekCycleKey(now);
+  const currentYear = now.getFullYear();
+  const rosterMode = getRosterMode(dataset);
+  const roster = computeRosterForDate({
+    dateStr: todayKey,
+    rosterMode,
+    approvedLeaves: dataset.leaves,
+    isEarlyMorningNightWatchWindow: isEarlyMorningNightWatchWindow(now),
+  });
 
   const weekly = buildWeeklySummaryItems(dataset.routineLogs, weekKey);
   const totalFines = weekly.reduce((acc, w) => acc + w.totalFineBaht, 0);
@@ -526,12 +740,22 @@ function buildAllStatusAnswer(
     0
   );
   const totalKitchen = weekly.reduce((acc, w) => acc + w.kitchenCleanings, 0);
+  const weekExcusedCount = dataset.routineLogs.filter(
+    (l) => l.weekCycleKey === weekKey && isExcusedRoutineLeaveLog(l)
+  ).length;
 
   const pendingSupplies = dataset.supplies.filter((s) => s.status === 'pending');
-  const pendingLeaves = dataset.leaves.filter((l) => l.status === 'submitted');
+  const pendingLeaves = dataset.leaves.filter(
+    (l) => l.status === 'submitted' && !isAutoLateDeductionLeave(l)
+  );
+  const pendingForgotTap = dataset.attendances.filter(
+    (a) =>
+      a.verificationMethod === 'forgot_tap' && a.approvalStatus === 'pending'
+  );
   const healthDoneCount = new Set(
     dataset.healths.filter((h) => h.monthKey === monthKey).map((h) => h.userId)
   ).size;
+  const healthCycle = getActiveHealthCycleState(now);
 
   const kookOtMins = dataset.otLogs
     .filter((o) => o.staffKey === 'kook')
@@ -540,18 +764,29 @@ function buildAllStatusAnswer(
     .filter((o) => o.staffKey === 'kik')
     .reduce((sum, o) => sum + (o.durationMinutes || 0), 0);
 
+  const quotaSummary = CORE_STAFF_MEMBERS.map((m) => {
+    const bd = getLeaveBreakdownInYear(dataset.leaves, m.staffKey, currentYear);
+    return `${m.nickname} ${bd.totalUsed}/${ANNUAL_LEAVE_QUOTA} วัน`;
+  }).join(' · ');
+
   return {
     matched: true,
     categoryLabel: 'เช็กสถานะทั้งหมด',
     headline: `ภาพรวมระบบ BARNHEM (${ROUTINE_MODE_LABELS[dataset.routineConfig.activeMode]})`,
-    subline: `รอบสัปดาห์เริ่ม ${formatDisplayDate(weekKey)} · อัปเดตเมื่อ ${formatTimeShort(dataset.loadedAtMs)} น.`,
+    subline: `รอบสัปดาห์เริ่ม ${formatDisplayDate(weekKey)} · ${getVerificationModeLabel(rosterMode)}`,
     items: [
-      `• พี่กุ๊ก (KOOK): ${translateDriverStatus(dataset.driverStatus.kookStatus)} (OT สะสม ${(kookOtMins / 60).toFixed(1)} ชม.)`,
-      `• พี่กิ๊ก (KIK): ${translateDriverStatus(dataset.driverStatus.kikStatus)} (OT สะสม ${(kikOtMins / 60).toFixed(1)} ชม.)`,
-      `• กิจวัตรสัปดาห์นี้: กดรวม ${dataset.routineLogs.filter((l) => l.weekCycleKey === weekKey).length} ครั้ง · ปรับรวม ${totalFines} บ. · หักฟรีเดย์ ${totalFreeDeductions} · ล้างครัว ${totalKitchen}`,
-      `• เบิกซื้อของใช้: รอพิจารณา ${pendingSupplies.length} รายการ (ทั้งหมด ${dataset.supplies.length} รายการ)`,
-      `• ใบลางานรออนุมัติ: ${pendingLeaves.length} รายการ`,
-      `• สุขภาพเดือน ${formatDisplayMonth(monthKey)}: ส่งแล้ว ${healthDoneCount}/${BUILT_IN_KIDS.length} คน`,
+      `• เวรวัน${roster.dayNameTh} (${getSchoolModeLabel(rosterMode)}): ${formatRosterShiftSummaryLine(roster)}`,
+      `• โควตาวันลาทีมงานปี ${currentYear + 543} (30 วัน/ปี): ${quotaSummary}`,
+      `• คำขอรออนุมัติ: ใบลา ${pendingLeaves.length} รายการ · ลืมกดลงเวลา ${pendingForgotTap.length} รายการ · เบิกของ ${pendingSupplies.length} รายการ`,
+      `• พี่กุ๊ก: ${translateDriverStatus(dataset.driverStatus.kookStatus)} (OT ${(kookOtMins / 60).toFixed(1)} ชม.) · พี่กิ๊ก: ${translateDriverStatus(dataset.driverStatus.kikStatus)} (OT ${(kikOtMins / 60).toFixed(1)} ชม.)`,
+      `• กิจวัตรสัปดาห์นี้: กดรวม ${dataset.routineLogs.filter((l) => l.weekCycleKey === weekKey).length} ครั้ง · ปรับ ${totalFines} บ. · หักฟรีเดย์ ${totalFreeDeductions} · ล้างครัว ${totalKitchen}${
+        weekExcusedCount > 0 ? ` · ลาช่วงเช้า ${weekExcusedCount} ครั้ง (ไม่มีโทษ)` : ''
+      }`,
+      `• สุขภาพเดือน ${formatDisplayMonth(monthKey)}: ส่งแล้ว ${healthDoneCount}/${BUILT_IN_KIDS.length} คน (${
+        healthCycle.isOpen
+          ? `เปิดรับส่งถึง ${healthCycle.activeWindow.dueDateLabelTh}`
+          : `สรุปวันที่ 2 / รอบถัดไป ${healthCycle.nextWindow.shortRangeLabelTh}`
+      })`,
     ],
   };
 }
@@ -570,6 +805,7 @@ function buildPersonAnswer(
   const todayKey = formatDateKeyLocal(now);
   const monthKey = todayKey.slice(0, 7);
   const weekKey = getWeekCycleKey(now);
+  const currentYear = now.getFullYear();
 
   const items: string[] = [];
 
@@ -577,9 +813,22 @@ function buildPersonAnswer(
     const todayRoutines = dataset.routineLogs.filter(
       (l) => l.userId === person.pin && l.dateKey === todayKey
     );
+    const todayNormalRoutines = todayRoutines.filter(
+      (l) => !isExcusedRoutineLeaveLog(l)
+    );
+    const todayExcusedRoutines = todayRoutines.filter((l) =>
+      isExcusedRoutineLeaveLog(l)
+    );
     const weekSummary = buildWeeklySummaryItems(dataset.routineLogs, weekKey).find(
       (w) => w.userId === person.pin
     );
+    const weeklyExcusedCount = dataset.routineLogs.filter(
+      (l) =>
+        l.userId === person.pin &&
+        l.weekCycleKey === weekKey &&
+        isExcusedRoutineLeaveLog(l)
+    ).length;
+
     const todayWake = dataset.wakeups.find(
       (w) =>
         w.userId === person.pin &&
@@ -588,7 +837,6 @@ function buildPersonAnswer(
     const latestHealth = dataset.healths.find((h) => h.userId === person.pin);
     const personSupplies = dataset.supplies.filter((s) => s.userId === person.pin);
 
-    // Check remaining routines today for this kid in active mode
     const pendingTodayButtons = dataset.routineConfig.buttons.filter((b) => {
       if (!b.enabled) return false;
       const modeOk = b.isSueaOnly ? true : b.mode === dataset.routineConfig.activeMode;
@@ -603,13 +851,27 @@ function buildPersonAnswer(
       return !done;
     });
 
+    const todayParts: string[] = [];
+    if (todayNormalRoutines.length > 0) {
+      todayParts.push(
+        `กดแล้ว ${todayNormalRoutines.length} (${todayNormalRoutines
+          .map((r) => r.buttonTitle)
+          .join(', ')})`
+      );
+    }
+    if (todayExcusedRoutines.length > 0) {
+      todayParts.push(
+        `ลาช่วงเช้า ${todayExcusedRoutines.length} (${todayExcusedRoutines
+          .map((r) => r.buttonTitle)
+          .join(', ')} · ไม่มีโทษ)`
+      );
+    }
     items.push(
-      `• กิจวัตรวันนี้: กดแล้ว ${todayRoutines.length} รายการ${
-        todayRoutines.length > 0
-          ? ` (${todayRoutines.map((r) => r.buttonTitle).join(', ')})`
-          : ''
+      `• กิจวัตรวันนี้: ${
+        todayParts.length > 0 ? todayParts.join(' · ') : 'ยังไม่มีการกดวันนี้'
       }`
     );
+
     if (pendingTodayButtons.length > 0) {
       items.push(
         `• กิจวัตรวันนี้ที่ยังไม่กด (${pendingTodayButtons.length}): ${pendingTodayButtons
@@ -617,14 +879,28 @@ function buildPersonAnswer(
           .join(', ')}`
       );
     } else {
-      items.push('• กิจวัตรในรอบวันนี้: กดครบตามรายการแล้ว');
+      items.push('• กิจวัตรในรอบวันนี้: ครบตามรายการแล้ว');
     }
 
     if (weekSummary) {
+      const statParts = [
+        `ตรงเวลา ${weekSummary.onTimeCount}`,
+        `สาย ${weekSummary.lateCount}`,
+      ];
+      if (weeklyExcusedCount > 0) {
+        statParts.push(`ลาช่วงเช้า ${weeklyExcusedCount} (ไม่มีโทษ)`);
+      }
+      if (weekSummary.totalFineBaht > 0) {
+        statParts.push(`ปรับ ${weekSummary.totalFineBaht} บ.`);
+      }
+      if (weekSummary.freeDayDeductions > 0) {
+        statParts.push(`หักฟรีเดย์ ${weekSummary.freeDayDeductions}`);
+      }
+      if (weekSummary.kitchenCleanings > 0) {
+        statParts.push(`ล้างครัว ${weekSummary.kitchenCleanings}`);
+      }
       items.push(
-        `• สถิติสัปดาห์นี้: กด ${weekSummary.totalCheckins} ครั้ง (ตรงเวลา ${weekSummary.onTimeCount}, สาย ${weekSummary.lateCount}${
-          weekSummary.totalFineBaht > 0 ? `, ปรับ ${weekSummary.totalFineBaht} บ.` : ''
-        })`
+        `• สถิติสัปดาห์นี้: กดรวม ${weekSummary.totalCheckins} ครั้ง (${statParts.join(', ')})`
       );
     }
 
@@ -660,26 +936,74 @@ function buildPersonAnswer(
   }
 
   // Staff / Driver / Manager
+  const rosterMode = getRosterMode(dataset);
+  const earlyNightWatch = isEarlyMorningNightWatchWindow(now);
+  const normalRoster = computeRosterForDate({
+    dateStr: todayKey,
+    rosterMode,
+    absentStaffKey: null,
+    isEarlyMorningNightWatchWindow: earlyNightWatch,
+  });
+  const effectiveRoster = computeRosterForDate({
+    dateStr: todayKey,
+    rosterMode,
+    approvedLeaves: dataset.leaves,
+    isEarlyMorningNightWatchWindow: earlyNightWatch,
+  });
+
+  const coreKey = (
+    person.staffKey === 'kook' ||
+    person.staffKey === 'kik' ||
+    person.staffKey === 'ked' ||
+    person.staffKey === 'ake'
+      ? person.staffKey
+      : null
+  ) as CoreStaffKey | null;
+
   const staffAttendToday = dataset.attendances.filter(
-    (a) => a.userId === person.pin && getRecordDateKey(a.createdAt) === todayKey
+    (a) =>
+      (a.userId === person.pin || (coreKey && a.staffKey === coreKey)) &&
+      getAttendanceDateKey(a) === todayKey
   );
-  const latestAttend = dataset.attendances.find((a) => a.userId === person.pin);
+  const latestAttend = dataset.attendances.find(
+    (a) => a.userId === person.pin || (coreKey && a.staffKey === coreKey)
+  );
   const staffLeaves = dataset.leaves.filter(
     (l) =>
       l.userId === person.pin ||
-      (person.staffKey && l.staffKey === person.staffKey)
+      (coreKey && resolveLeaveStaffKey(l) === coreKey)
   );
-  const onLeaveToday = staffLeaves.some((l) => {
-    if (l.status === 'rejected') return false;
-    const dates =
-      l.selectedDates && l.selectedDates.length > 0
-        ? l.selectedDates
-        : [l.leaveDate];
-    return dates.includes(todayKey);
-  });
+  const onLeaveToday = staffLeaves.find(
+    (l) =>
+      l.status !== 'rejected' &&
+      !isAutoLateDeductionLeave(l) &&
+      isDateInLeaveRange(todayKey, l)
+  );
 
-  if (person.staffKey === 'kook' || person.staffKey === 'kik') {
-    const isKook = person.staffKey === 'kook';
+  if (coreKey) {
+    const duty = getPersonalDutyForDate(
+      coreKey,
+      effectiveRoster,
+      normalRoster,
+      earlyNightWatch
+    );
+    const bd = getLeaveBreakdownInYear(dataset.leaves, coreKey, currentYear);
+    const remainingQuota = Math.max(0, ANNUAL_LEAVE_QUOTA - bd.totalUsed);
+    items.push(
+      `• ตารางเวรวันนี้ (${duty.shiftCode === 'OFF' ? 'หยุด' : `กะ ${duty.shiftCode}`}): ${duty.headline} · ${duty.nightWatchText}`
+    );
+    items.push(
+      `• วันหยุดประจำสัปดาห์: ${getWeeklyOffDayLabel(coreKey)} (ระบบล็อกสีเทาอัตโนมัติ ไม่หักโควตา)`
+    );
+    items.push(
+      `• โควตาวันลาปี ${currentYear + 543}: ใช้แล้ว ${bd.totalUsed}/${ANNUAL_LEAVE_QUOTA} วัน (อนุมัติ ${bd.approvedDays}, รออนุมัติ ${bd.pendingDays}${
+        bd.autoLateDays > 0 ? `, ตัดวันลาอัตโนมัติ ${bd.autoLateDays}` : ''
+      }) · คงเหลือ ${remainingQuota} วัน`
+    );
+  }
+
+  if (coreKey === 'kook' || coreKey === 'kik') {
+    const isKook = coreKey === 'kook';
     const dStatus = isKook
       ? dataset.driverStatus.kookStatus
       : dataset.driverStatus.kikStatus;
@@ -687,33 +1011,54 @@ function buildPersonAnswer(
       ? dataset.driverStatus.kookNote
       : dataset.driverStatus.kikNote;
     const otMins = dataset.otLogs
-      .filter((o) => o.staffKey === person.staffKey)
+      .filter((o) => o.staffKey === coreKey)
       .reduce((acc, o) => acc + (o.durationMinutes || 0), 0);
     items.push(
-      `• สถานะคนขับรถตอนนี้: ${translateDriverStatus(dStatus)}${dNote ? ` — "${dNote}"` : ''}`
+      `• สถานะคนขับรถตอนนี้: ${translateDriverStatus(dStatus)}${dNote ? ` — "${dNote}"` : ''} · OT สะสม ${(otMins / 60).toFixed(1)} ชม.`
     );
-    items.push(`• เวลาสะสมขับรถ OT: ${(otMins / 60).toFixed(1)} ชม. (${otMins} นาที)`);
   }
 
-  items.push(
-    staffAttendToday.length > 0
-      ? `• เข้า-ออกงานวันนี้ (${staffAttendToday.length} ครั้ง): ${staffAttendToday
-          .map(
-            (a) =>
-              `${translateAttendanceAction(a.actionType)} ${formatTimeShort(getRecordDateMs(a.createdAt))} น.`
-          )
-          .join(', ')}`
-      : latestAttend
-      ? `• เข้า-ออกงานวันนี้: ยังไม่พบรายการวันนี้ (ล่าสุด ${translateAttendanceAction(latestAttend.actionType)} เมื่อ ${formatDateTimeShort(getRecordDateMs(latestAttend.createdAt))})`
-      : '• เข้า-ออกงาน: ยังไม่พบรายการในระบบ'
-  );
+  if (staffAttendToday.length > 0) {
+    items.push(
+      `• เข้า-ออกงานวันนี้ (${staffAttendToday.length} ครั้ง): ${staffAttendToday
+        .map(
+          (a) =>
+            `${translateAttendanceAction(a.actionType)} ${formatTimeShort(getAttendanceRecordMs(a))} น.${translateVerificationBadge(a)}`
+        )
+        .join(', ')}`
+    );
+    const forgotClockInToday = staffAttendToday.find(
+      (a) =>
+        a.actionType === 'clock_in' &&
+        a.verificationMethod === 'forgot_tap' &&
+        a.approvalStatus !== 'rejected'
+    );
+    if (forgotClockInToday) {
+      const unlockInfo = getForgotTapClockOutUnlockMs({
+        dateStr: todayKey,
+        shiftLabel: forgotClockInToday.shiftLabel,
+        rosterMode,
+        clockInMs: getAttendanceRecordMs(forgotClockInToday),
+      });
+      items.push(
+        `• ชดเชยเวลาออกงาน (ลืมกดลงเวลา): ปลดล็อกปุ่มออกงานเวลา ${unlockInfo.unlockLabel} น. (ปกติ ${unlockInfo.normalEndLabel} น. +15 นาที)`
+      );
+    }
+  } else {
+    items.push(
+      latestAttend
+        ? `• เข้า-ออกงานวันนี้: ยังไม่พบรายการวันนี้ (ล่าสุด ${translateAttendanceAction(latestAttend.actionType)} เมื่อ ${formatDateTimeShort(getAttendanceRecordMs(latestAttend))}${translateVerificationBadge(latestAttend)})`
+        : '• เข้า-ออกงาน: ยังไม่พบรายการในระบบ'
+    );
+  }
 
+  const latestNormalLeave = staffLeaves.find((l) => !isAutoLateDeductionLeave(l));
   items.push(
     onLeaveToday
-      ? '• สถานะวันลาวันนี้: อยู่ในวันลาวันนี้'
-      : `• ประวัติการลา: ทั้งหมด ${staffLeaves.length} รายการ${
-          staffLeaves[0]
-            ? ` (ล่าสุด ${translateLeaveType(staffLeaves[0].leaveType)} ${formatDisplayDate(staffLeaves[0].leaveDate)} [${translateLeaveStatus(staffLeaves[0].status)}])`
+      ? `• สถานะวันลาวันนี้: ${translateLeaveType(onLeaveToday.leaveType)} [${translateLeaveStatus(onLeaveToday.status)}]`
+      : `• ประวัติการลา: ทั้งหมด ${staffLeaves.filter((l) => !isAutoLateDeductionLeave(l)).length} รายการ${
+          latestNormalLeave
+            ? ` (ล่าสุด ${translateLeaveType(latestNormalLeave.leaveType)} ${formatDisplayDate(latestNormalLeave.leaveDate)} [${translateLeaveStatus(latestNormalLeave.status)}])`
             : ''
         }`
   );
@@ -723,6 +1068,75 @@ function buildPersonAnswer(
     categoryLabel: 'ข้อมูลรายบุคคล (ทีมงาน)',
     headline: `${person.nickname}${person.position ? ` (${person.position})` : ''}`,
     subline: `สรุปสถานะ ณ ${formatDisplayDate(todayKey)}`,
+    items,
+  };
+}
+
+function buildRosterAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
+  const todayKey = formatDateKeyLocal(now);
+  const tomorrowDate = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1
+  );
+  const tomorrowKey = formatDateStrLocal(tomorrowDate);
+  const rosterMode = getRosterMode(dataset);
+  const earlyNightWatch = isEarlyMorningNightWatchWindow(now);
+
+  const todayRoster = computeRosterForDate({
+    dateStr: todayKey,
+    rosterMode,
+    approvedLeaves: dataset.leaves,
+    isEarlyMorningNightWatchWindow: earlyNightWatch,
+  });
+  const tomorrowRoster = computeRosterForDate({
+    dateStr: tomorrowKey,
+    rosterMode,
+    approvedLeaves: dataset.leaves,
+  });
+
+  const items: string[] = [
+    `• กะเช้าวันนี้: ${
+      todayRoster.shiftA.length > 0
+        ? `กะ A (${todayRoster.shiftTimes.A}): ${formatStaffList(todayRoster.shiftA)}`
+        : todayRoster.shiftB.length > 0
+        ? `กะ B (${todayRoster.shiftTimes.B}): ${formatStaffList(todayRoster.shiftB)}`
+        : '-'
+    }`,
+    `• กะสาย/บ่ายวันนี้: ${
+      todayRoster.shiftC.length > 0
+        ? `กะ C (${todayRoster.shiftTimes.C}): ${formatStaffList(todayRoster.shiftC)} · `
+        : ''
+    }กะ D (${todayRoster.shiftTimes.D}): ${formatStaffList(todayRoster.shiftD)}`,
+    `• เวรไนท์วอช (${earlyNightWatch ? 'ช่วงเช้ามืด 00:00–04:00 น.' : 'คืนนี้'}): ${getStaffDisplayName(todayRoster.nightWatch)}${
+      todayRoster.off.length > 0
+        ? ` · หยุดประจำสัปดาห์/ลา: ${formatStaffList(todayRoster.off)}`
+        : ''
+    }`,
+  ];
+
+  if (todayRoster.swapSummary) {
+    items.push(`• การสลับกะวันนี้: ${todayRoster.swapSummary}`);
+  }
+  if (todayRoster.substitutionNote) {
+    items.push(`• หมายเหตุแทนกะ: ${todayRoster.substitutionNote}`);
+  }
+
+  items.push(
+    `• พรีวิววันพรุ่งนี้ (วัน${tomorrowRoster.dayNameTh} ${formatDisplayDate(tomorrowKey)}): ${formatRosterShiftSummaryLine(tomorrowRoster)}`
+  );
+  items.push(
+    '• วันหยุดประจำสัปดาห์ (ล็อกสีเทาอัตโนมัติ): พี่กิ๊ก (ศุกร์) · พี่เกด (พฤหัสบดี) · พี่กุ๊ก (เสาร์) · พี่เอก (อาทิตย์)'
+  );
+  items.push(
+    '• กฎเวรไนท์วอช & แทนกะ: ช่วง 00:00–04:00 น. = คนเข้ากะเช้าวันนั้น · ช่วง 04:01–23:59 น. = คนเข้ากะเช้าวันถัดไป (คำนวณแทนกะ 4 กรณีอัตโนมัติ)'
+  );
+
+  return {
+    matched: true,
+    categoryLabel: 'ตารางเวร & กะงาน',
+    headline: `ตารางเวรวัน${todayRoster.dayNameTh} (${formatDisplayDate(todayKey)})`,
+    subline: `${getSchoolModeLabel(rosterMode)} · ${getVerificationModeLabel(rosterMode)}`,
     items,
   };
 }
@@ -808,8 +1222,12 @@ function buildHealthAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
   const symptomatic = thisMonth.filter(
     (h) => h.condition && !h.condition.includes('แข็งแรงดี')
   );
+  const healthCycle = getActiveHealthCycleState(now);
 
   const items: string[] = [
+    `• รอบบันทึกสุขภาพประจำเดือน: เปิดรับ ${healthCycle.activeWindow.shortRangeLabelTh} (3 วันทำการก่อนวันที่ 1 ถึงวันที่ 1) · สรุปให้ผู้จัดการวันที่ 2 (${
+      healthCycle.isOpen ? 'กำลังเปิดรับข้อมูลอยู่' : `รอบถัดไป ${healthCycle.nextWindow.shortRangeLabelTh}`
+    })`,
     `• ส่งข้อมูลเดือน ${formatDisplayMonth(monthKey)} แล้ว: ${donePins.size}/${BUILT_IN_KIDS.length} คน`,
   ];
 
@@ -835,24 +1253,46 @@ function buildHealthAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
     matched: true,
     categoryLabel: 'ข้อมูลสุขภาพประจำเดือน',
     headline: `สุขภาพเดือน ${formatDisplayMonth(monthKey)}: ส่งแล้ว ${donePins.size}/${BUILT_IN_KIDS.length} คน`,
+    subline: healthCycle.isOpen
+      ? `รอบ ${healthCycle.activeWindow.monthLabelTh} เปิดให้บันทึกแล้ว`
+      : `นอกรอบบันทึกปกติ (เปิดรอบถัดไป ${healthCycle.nextWindow.windowStartLabelTh})`,
     items,
   };
 }
 
 function buildLeaveAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
   const todayKey = formatDateKeyLocal(now);
-  const activeToday = dataset.leaves.filter((l) => {
-    if (l.status === 'rejected') return false;
-    const dates =
-      l.selectedDates && l.selectedDates.length > 0
-        ? l.selectedDates
-        : [l.leaveDate];
-    return dates.includes(todayKey);
-  });
-  const pending = dataset.leaves.filter((l) => l.status === 'submitted');
+  const currentYear = now.getFullYear();
+
+  const activeToday = dataset.leaves.filter(
+    (l) =>
+      l.status !== 'rejected' &&
+      !isAutoLateDeductionLeave(l) &&
+      isDateInLeaveRange(todayKey, l)
+  );
+  const autoLateToday = dataset.leaves.filter(
+    (l) =>
+      l.status !== 'rejected' &&
+      isAutoLateDeductionLeave(l) &&
+      isDateInLeaveRange(todayKey, l)
+  );
+  const pending = dataset.leaves.filter(
+    (l) => l.status === 'submitted' && !isAutoLateDeductionLeave(l)
+  );
   const upcoming = dataset.leaves
-    .filter((l) => l.status !== 'rejected' && (l.endDate || l.leaveDate) >= todayKey)
-    .slice(0, 6);
+    .filter(
+      (l) =>
+        l.status !== 'rejected' &&
+        !isAutoLateDeductionLeave(l) &&
+        (l.endDate || l.leaveDate) >= todayKey
+    )
+    .slice(0, 5);
+
+  const quotaLines = CORE_STAFF_MEMBERS.map((m) => {
+    const bd = getLeaveBreakdownInYear(dataset.leaves, m.staffKey, currentYear);
+    const rem = Math.max(0, ANNUAL_LEAVE_QUOTA - bd.totalUsed);
+    return `${m.nickname} ใช้ ${bd.totalUsed}/${ANNUAL_LEAVE_QUOTA} (เหลือ ${rem} · หยุด${getWeeklyOffDayLabel(m.staffKey)})`;
+  }).join(' | ');
 
   const items: string[] = [];
   if (activeToday.length > 0) {
@@ -862,8 +1302,21 @@ function buildLeaveAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
         .join(', ')}`
     );
   } else {
-    items.push(`• ลาวันนี้ (${formatDisplayDate(todayKey)}): ไม่มีทีมงานลางาน`);
+    items.push(`• ลาวันนี้ (${formatDisplayDate(todayKey)}): ไม่มีทีมงานแจ้งลางาน`);
   }
+
+  if (autoLateToday.length > 0) {
+    items.push(
+      `• ตัดวันลาอัตโนมัติวันนี้ (มาสายเกินกำหนด): ${autoLateToday
+        .map((l) => `${cleanName(l.nickname)}`)
+        .join(', ')}`
+    );
+  }
+
+  items.push(`• โควตาวันลาปี ${currentYear + 543} (คนละ ${ANNUAL_LEAVE_QUOTA} วัน/ปี): ${quotaLines}`);
+  items.push(
+    '• กติกาปฏิทินทีม: ปฏิทินแสดง 3 สถานะ (🟠 รออนุมัติ กดยกเลิกคืนโควตาได้, 🟢 อนุมัติแล้ว, 🚫 วันหยุดปกติสีเทา) · เลือกวันลาหลายวันระบบข้ามวันหยุดสีเทาให้อัตโนมัติ ไม่หักโควตา + ป้องกันลากะเช้า/ไนท์วอชชนกัน'
+  );
 
   for (const l of upcoming) {
     items.push(
@@ -875,32 +1328,85 @@ function buildLeaveAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
 
   return {
     matched: true,
-    categoryLabel: 'วันลา & สลับกะทีมงาน',
+    categoryLabel: 'วันลา & โควตาทีมงาน',
     headline: `วันนี้ลา ${activeToday.length} คน · รออนุมัติ ${pending.length} รายการ`,
+    subline: `โควตาปีละ ${ANNUAL_LEAVE_QUOTA} วัน/คน (ไม่หักวันหยุดประจำสัปดาห์ · ชดเชย OT/สลับกะไม่ตัดโควตา)`,
     items,
   };
 }
 
 function buildAttendanceAnswer(dataset: QuickQaDataset, now: Date): QuickQaAnswer {
   const todayKey = formatDateKeyLocal(now);
+  const rosterMode = getRosterMode(dataset);
   const todayLogs = dataset.attendances.filter(
-    (a) => getRecordDateKey(a.createdAt) === todayKey
+    (a) => getAttendanceDateKey(a) === todayKey
+  );
+  const pendingForgotTap = dataset.attendances.filter(
+    (a) =>
+      a.verificationMethod === 'forgot_tap' && a.approvalStatus === 'pending'
   );
   const list = (todayLogs.length > 0 ? todayLogs : dataset.attendances)
-    .slice(0, 8)
+    .slice(0, 6)
     .map((a) => {
-      const ms = getRecordDateMs(a.createdAt);
+      const ms = getAttendanceRecordMs(a);
       return `• [${formatDateTimeShort(ms)}] ${cleanName(a.nickname)} — ${translateAttendanceAction(a.actionType)}${
         a.shiftLabel ? ` (${a.shiftLabel})` : ''
-      }`;
+      }${translateVerificationBadge(a)}`;
     });
+
+  const morningDeadline = `${String(MORNING_FIXED_DEADLINE_HOUR).padStart(
+    2,
+    '0'
+  )}:${String(MORNING_FIXED_DEADLINE_MINUTE).padStart(2, '0')}`;
+
+  const items = [
+    `• โหมดยืนยันตัวตนหลักวันนี้: ${getVerificationModeLabel(rosterMode)}`,
+    ...(list.length > 0 ? list : ['• ยังไม่พบประวัติการเข้า-ออกงาน']),
+    `• กติกาลงเวลา: กะเช้า (A/B) เช็กอินได้ถึง ${morningDeadline} น. · กะบ่าย (C/D) สายได้ไม่เกิน ${LATE_GRACE_MINUTES} นาที (เกินกำหนดตัดวันลาอัตโนมัติ 1 วัน) · 🆘 ลืมกดลงเวลาชดเชยเวลาออกงาน +${FORGOT_TAP_CLOCK_OUT_COMPENSATION_MINUTES} นาที (A 13:45, B 15:15, C 17:15, D 23:15 น.)`,
+  ];
 
   return {
     matched: true,
     categoryLabel: 'เข้า-ออกงานทีมงาน',
-    headline: `บันทึกเข้า-ออกงานวันนี้ ${todayLogs.length} รายการ`,
-    subline: todayLogs.length === 0 ? 'แสดงรายการล่าสุดที่มีในระบบแทน' : undefined,
-    items: list.length > 0 ? list : ['• ยังไม่พบประวัติการเข้า-ออกงาน'],
+    headline: `บันทึกเข้า-ออกงานวันนี้ ${todayLogs.length} รายการ${
+      pendingForgotTap.length > 0
+        ? ` · รออนุมัติลืมกด ${pendingForgotTap.length}`
+        : ''
+    }`,
+    subline:
+      todayLogs.length === 0
+        ? 'แสดงรายการล่าสุดที่มีในระบบแทน'
+        : `วิธีหลักวันนี้: ${getVerificationModeLabel(rosterMode)}`,
+    items,
+  };
+}
+
+function buildAttendanceRulesAnswer(
+  dataset: QuickQaDataset,
+  now: Date
+): QuickQaAnswer {
+  const rosterMode = getRosterMode(dataset);
+  const todayKey = formatDateKeyLocal(now);
+  const pendingForgotTap = dataset.attendances.filter(
+    (a) =>
+      a.verificationMethod === 'forgot_tap' && a.approvalStatus === 'pending'
+  );
+  const morningDeadline = `${String(MORNING_FIXED_DEADLINE_HOUR).padStart(
+    2,
+    '0'
+  )}:${String(MORNING_FIXED_DEADLINE_MINUTE).padStart(2, '0')}`;
+
+  return {
+    matched: true,
+    categoryLabel: 'กติกาลงเวลา & ยืนยันตัวตน',
+    headline: `กติกาลงเวลาเข้า-ออกงาน (${formatDisplayDate(todayKey)})`,
+    subline: `โหมดที่ผู้จัดการเปิดใช้วันนี้: ${getVerificationModeLabel(rosterMode)}`,
+    items: [
+      `• โหมดยืนยันตัวตนหลัก: ผู้จัดการสลับได้ระหว่าง โหมด A (📸 ถ่ายรูปประทับลายน้ำวัน-เวลาจริง) หรือ โหมด B (🔢 รหัสสุ่ม 4 หลักบนกระดานหน้างาน รีเฟรชทุกวัน 00:00 น.)`,
+      `• ช่วงเวลาเข้างาน & ตัดวันลาอัตโนมัติ: ปุ่มเปิดก่อนเริ่มกะ 15 นาที (ซ่อนฟังก์ชันกด 5 ครั้งเข้าก่อนเวลาแล้ว) · กะเช้า A/B เช็กอินได้ถึง ${morningDeadline} น. · กะบ่าย C/D สายได้ ${LATE_GRACE_MINUTES} นาที · เกินกำหนดระบบตัดวันลาอัตโนมัติ 1 วัน`,
+      `• 🆘 ลืมกดลงเวลา (ชดเชย +${FORGOT_TAP_CLOCK_OUT_COMPENSATION_MINUTES} นาที): ต้องส่งคำขอให้ผู้จัดการตรวจสอบและปรับเวลาเข้างาน (รออนุมัติตอนนี้ ${pendingForgotTap.length} รายการ) โดยปุ่มออกงานจะปลดล็อกช้ากว่าเวลาเลิกกะปกติ ${FORGOT_TAP_CLOCK_OUT_COMPENSATION_MINUTES} นาที (กะ A 13:45 · กะ B 15:15 · กะ C 17:15 · กะ D 23:15 น.)`,
+      '• ลาด่วน: ซ่อนตัวเลขโควตา 3/3 บนปุ่มแล้ว และปุ่มจะแสดงขึ้นที่หน้าเข้างานเฉพาะเมื่อกดเข้างานครบ 2 ชั่วโมงแล้วเท่านั้น (หากมีเวรไนท์วอชคืนนั้นจะไม่สามารถกดลาด่วนได้)',
+    ],
   };
 }
 
@@ -920,6 +1426,9 @@ function buildPenaltyAndRoutineAnswer(
     (acc, w) => acc + w.kitchenCleanings,
     0
   );
+  const weekExcusedLogs = dataset.routineLogs.filter(
+    (l) => l.weekCycleKey === weekKey && isExcusedRoutineLeaveLog(l)
+  );
 
   const items: string[] = [];
   if (withPenalties.length === 0) {
@@ -937,6 +1446,19 @@ function buildPenaltyAndRoutineAnswer(
     }
   }
 
+  if (weekExcusedLogs.length > 0) {
+    const names = Array.from(
+      new Set(weekExcusedLogs.map((l) => cleanName(l.nickname)))
+    ).join(', ');
+    items.push(
+      `• 🏥 ลาช่วงเช้า (ไม่ไปโรงเรียน) สัปดาห์นี้ ${weekExcusedLogs.length} ครั้ง (${names}): ถือว่าไม่มีบทลงโทษใดๆ (ไม่เสียค่าปรับ / ไม่หักฟรีเดย์ / ไม่ล้างครัว)`
+    );
+  } else {
+    items.push(
+      '• กติกาเช็คอินช่วงเช้า (ปุ่มลา): หากน้องไม่ได้ไปโรงเรียนช่วงเช้า พี่เลี้ยงสามารถกดรายชื่อและกด "ปุ่มลา" ได้ โดยน้องจะไม่ได้รับบทลงโทษใดๆ ค่ะ'
+    );
+  }
+
   return {
     matched: true,
     categoryLabel: 'กิจวัตร & บทลงโทษสัปดาห์นี้',
@@ -944,8 +1466,40 @@ function buildPenaltyAndRoutineAnswer(
     subline:
       totalFree > 0 || totalKitchen > 0
         ? `หักฟรีเดย์รวม ${totalFree} วัน · ทำความสะอาดครัว ${totalKitchen} ครั้ง`
-        : undefined,
+        : 'สรุปรอบสัปดาห์ทุกวันศุกร์ 22:45 น. · ไม่ถูกลงโทษสะสมสิทธิ์เกมพี่หมีสอยดาว',
     items,
+  };
+}
+
+function buildSystemUpdatesSummaryAnswer(
+  dataset: QuickQaDataset,
+  now: Date
+): QuickQaAnswer {
+  const rosterMode = getRosterMode(dataset);
+  const healthCycle = getActiveHealthCycleState(now);
+  const morningDeadline = `${String(MORNING_FIXED_DEADLINE_HOUR).padStart(
+    2,
+    '0'
+  )}:${String(MORNING_FIXED_DEADLINE_MINUTE).padStart(2, '0')}`;
+
+  return {
+    matched: true,
+    categoryLabel: 'อัปเดตกติกาและระบบปัจจุบัน',
+    headline: 'สรุปฟีเจอร์และกติกาทั้งหมดที่อัปเดตล่าสุดในระบบ BARNHEM',
+    subline: `โหมดกิจวัตร: ${ROUTINE_MODE_LABELS[dataset.routineConfig.activeMode]} · ${getVerificationModeLabel(rosterMode)}`,
+    items: [
+      `1) ตารางเวร 4 พี่เลี้ยง & แทนกะอัตโนมัติ: พี่กิ๊ก (หยุด ศ.) · พี่เกด (หยุด พฤ.) · พี่กุ๊ก (หยุด ส.) · พี่เอก (หยุด อา.) + แทนกะเช้าและคำนวณเวรไนท์วอชตามคนเข้ากะเช้าวันถัดไปอัตโนมัติ 4 กรณี (${getSchoolModeLabel(rosterMode)})`,
+      `2) ยืนยันตัวตนลงเวลาเข้า-ออกงาน: ผู้จัดการสลับโหมดหลักได้ระหว่าง โหมด A (📸 ถ่ายรูปประทับลายน้ำ) กับ โหมด B (🔢 รหัสสุ่ม 4 หลักบนกระดานหน้างาน รีเฟรชทุก 00:00 น.)`,
+      `3) กติกาเข้า-ออกงาน & 🆘 ลืมกดลงเวลา: กะเช้า (A/B) เช็กอินได้ถึง ${morningDeadline} น. · กะบ่าย (C/D) สายได้ ${LATE_GRACE_MINUTES} นาที (เกินกำหนดตัดวันลา 1 วัน) · ซ่อนปุ่มกด 5 ครั้งเข้าก่อนเวลาแล้ว · หากกด 🆘 ลืมกดลงเวลา ปุ่มออกงานจะปลดล็อกชดเชย +${FORGOT_TAP_CLOCK_OUT_COMPENSATION_MINUTES} นาที (A 13:45, B 15:15, C 17:15, D 23:15 น.) และรออนุมัติจากผู้จัดการ`,
+      '4) ปุ่มลาด่วน: ซ่อนตัวเลขโควตา 3/3 และซ่อนปุ่มจนกว่าจะกดเข้างานครบ 2 ชั่วโมงแล้วจึงขึ้นให้ใช้ในหน้าเข้างาน (เว้นคืนมีเวรไนท์วอช)',
+      `5) ระบบลางาน & ปฏิทินทีม: โควตา ${ANNUAL_LEAVE_QUOTA} วัน/ปี · เลือกวันลาหลายวันระบบข้ามวันหยุดสีเทา (🚫) อัตโนมัติไม่หักโควตา · แสดง 3 สถานะ (🟠 รออนุมัติ กดยกเลิกคืนโควตาได้, 🟢 อนุมัติแล้ว, 🚫 วันหยุดปกติ)`,
+      '6) เช็คอินกิจวัตรช่วงเช้าเพิ่ม "ปุ่มลา": สำหรับน้องที่ไม่ได้ไปโรงเรียนช่วงเช้า พี่เลี้ยงกดรายชื่อแล้วกดปุ่มลาได้เลย ถือว่าไม่ได้รับบทลงโทษใดๆ (ไม่ปรับ/ไม่หักฟรีเดย์/ไม่ล้างครัว)',
+      `7) สุขภาพประจำเดือน & พี่หมีสอยดาว: สุขภาพเปิดส่ง 3 วันทำการก่อนวันที่ 1 ถึงวันที่ 1 และสรุปรายงานวันที่ 2 (${
+        healthCycle.isOpen
+          ? 'รอบนี้เปิดอยู่'
+          : `รอบถัดไป ${healthCycle.nextWindow.shortRangeLabelTh}`
+      }) · เกมพี่หมีสอยดาวสะสมสิทธิ์รายสัปดาห์เมื่อไม่ถูกลงโทษ`,
+    ],
   };
 }
 
@@ -969,6 +1523,11 @@ function extractDateKeyFromQuery(queryText: string, now: Date): string | null {
     return formatDateKeyLocal(y);
   }
 
+  if (q.includes('พรุ่งนี้')) {
+    const t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    return formatDateKeyLocal(t);
+  }
+
   const dmMatch = q.match(/\b(\d{1,2})[-/](\d{1,2})\b/);
   if (dmMatch) {
     const day = Number(dmMatch[1]);
@@ -984,40 +1543,70 @@ function buildDateSpecificAnswer(
   dateKey: string,
   dataset: QuickQaDataset
 ): QuickQaAnswer {
+  const rosterMode = getRosterMode(dataset);
+  const dateRoster = computeRosterForDate({
+    dateStr: dateKey,
+    rosterMode,
+    approvedLeaves: dataset.leaves,
+  });
+
   const rLogs = dataset.routineLogs.filter((l) => l.dateKey === dateKey);
+  const rLate = rLogs.filter((r) => !isExcusedRoutineLeaveLog(r) && r.isLate);
+  const rExcused = rLogs.filter((r) => isExcusedRoutineLeaveLog(r));
+
   const wLogs = dataset.wakeups.filter(
     (w) =>
       w.checkedInDate === dateKey || getRecordDateKey(w.createdAt) === dateKey
   );
   const aLogs = dataset.attendances.filter(
-    (a) => getRecordDateKey(a.createdAt) === dateKey
+    (a) => getAttendanceDateKey(a) === dateKey
   );
-  const lLogs = dataset.leaves.filter((l) => {
-    const dates =
-      l.selectedDates && l.selectedDates.length > 0
-        ? l.selectedDates
-        : [l.leaveDate];
-    return dates.includes(dateKey);
-  });
+  const lLogs = dataset.leaves.filter(
+    (l) =>
+      l.status !== 'rejected' &&
+      !isAutoLateDeductionLeave(l) &&
+      isDateInLeaveRange(dateKey, l)
+  );
+  const autoLateLogs = dataset.leaves.filter(
+    (l) =>
+      l.status !== 'rejected' &&
+      isAutoLateDeductionLeave(l) &&
+      isDateInLeaveRange(dateKey, l)
+  );
+
+  const routineNotes: string[] = [];
+  if (rLate.length > 0) routineNotes.push(`สาย ${rLate.length} ครั้ง`);
+  if (rExcused.length > 0) routineNotes.push(`ลาช่วงเช้า ${rExcused.length} ครั้ง`);
 
   const items: string[] = [
+    `• ตารางเวรวัน${dateRoster.dayNameTh}: ${formatRosterShiftSummaryLine(dateRoster)}`,
     `• กิจวัตร: ${rLogs.length} รายการ${
-      rLogs.filter((r) => r.isLate).length > 0
-        ? ` (สาย ${rLogs.filter((r) => r.isLate).length} ครั้ง)`
-        : ''
+      routineNotes.length > 0 ? ` (${routineNotes.join(', ')})` : ''
     }`,
     `• เช็กอินตื่นเช้า: ${wLogs.length} คน${
       wLogs.length > 0 ? ` (${wLogs.map((w) => cleanName(w.nickname)).join(', ')})` : ''
     }`,
     `• พนักงานเข้า-ออกงาน: ${aLogs.length} รายการ`,
-    `• วันลา: ${lLogs.length > 0 ? lLogs.map((l) => `${cleanName(l.nickname)} (${translateLeaveType(l.leaveType)})`).join(', ') : 'ไม่มี'}`,
+    `• วันลา: ${
+      lLogs.length > 0
+        ? lLogs
+            .map((l) => `${cleanName(l.nickname)} (${translateLeaveType(l.leaveType)})`)
+            .join(', ')
+        : 'ไม่มี'
+    }${
+      autoLateLogs.length > 0
+        ? ` · ตัดวันลาอัตโนมัติ: ${autoLateLogs
+            .map((l) => cleanName(l.nickname))
+            .join(', ')}`
+        : ''
+    }`,
   ];
 
   const displayDate = formatDisplayDate(dateKey);
   return {
     matched: true,
     categoryLabel: `ข้อมูลวันที่ ${displayDate}`,
-    headline: `วันที่ ${displayDate}: รวมพบ ${rLogs.length + wLogs.length + aLogs.length + lLogs.length} รายการ`,
+    headline: `วันที่ ${displayDate} (วัน${dateRoster.dayNameTh}): รวมพบ ${rLogs.length + wLogs.length + aLogs.length + lLogs.length} รายการ`,
     items,
   };
 }
@@ -1034,7 +1623,7 @@ export function answerQuickQuestion(
     return buildTodaySummaryAnswer(dataset, now);
   }
 
-  // 1. Exact Quick Chip / High-Level Summary Intents
+  // 1. Exact Quick Chip / High-Level Summary & Rule Updates Intents
   if (
     qLower.includes('สรุปยอดวันนี้') ||
     qLower === 'สรุปวันนี้' ||
@@ -1042,6 +1631,19 @@ export function answerQuickQuestion(
     qLower === 'วันนี้'
   ) {
     return buildTodaySummaryAnswer(dataset, now);
+  }
+
+  if (
+    qLower.includes('อัปเดตกติกา') ||
+    qLower.includes('กติกาปัจจุบัน') ||
+    qLower.includes('กติกาใหม่') ||
+    qLower.includes('กติกาทั้งหมด') ||
+    qLower.includes('เปลี่ยนแปลง') ||
+    qLower.includes('ระบบใหม่') ||
+    qLower.includes('ฟีเจอร์ใหม่') ||
+    qLower.includes('อัพเดทล่าสุด')
+  ) {
+    return buildSystemUpdatesSummaryAnswer(dataset, now);
   }
 
   if (
@@ -1058,7 +1660,7 @@ export function answerQuickQuestion(
   if (
     qLower.includes('รายการล่าสุด') ||
     qLower === 'ล่าสุด' ||
-    qLower.includes('อัปเดตล่าสุด')
+    qLower === 'อัปเดตล่าสุด'
   ) {
     return buildLatestRecordsAnswer(dataset);
   }
@@ -1098,6 +1700,49 @@ export function answerQuickQuestion(
 
   // 4. Domain keyword matchers
   if (
+    qLower.includes('ลืมกดลงเวลา') ||
+    qLower.includes('ลืมลงเวลา') ||
+    qLower.includes('ชดเชย 15') ||
+    qLower.includes('15 นาที') ||
+    qLower.includes('ยืนยันตัวตน') ||
+    qLower.includes('รหัส 4 หลัก') ||
+    qLower.includes('รหัสกระดาน') ||
+    qLower.includes('ลาด่วน') ||
+    qLower.includes('2 ชั่วโมง') ||
+    qLower.includes('กด 5 ครั้ง') ||
+    qLower.includes('ตัดวันลา')
+  ) {
+    return buildAttendanceRulesAnswer(dataset, now);
+  }
+
+  if (
+    qLower.includes('ตารางเวร') ||
+    qLower.includes('เวรวันนี้') ||
+    qLower.includes('ใครเข้าเวร') ||
+    qLower.includes('กะเช้า') ||
+    qLower.includes('กะบ่าย') ||
+    qLower.includes('กะ a') ||
+    qLower.includes('กะ b') ||
+    qLower.includes('กะ c') ||
+    qLower.includes('กะ d') ||
+    qLower.includes('วันหยุดประจำสัปดาห์') ||
+    qLower.includes('แทนกะ') ||
+    qLower.includes('ปิดเทอม')
+  ) {
+    return buildRosterAnswer(dataset, now);
+  }
+
+  if (
+    qLower.includes('ปุ่มลา') ||
+    qLower.includes('ลาช่วงเช้า') ||
+    qLower.includes('ไม่ไปโรงเรียน') ||
+    qLower.includes('เช็คอินช่วงเช้า') ||
+    qLower.includes('เช็กอินช่วงเช้า')
+  ) {
+    return buildPenaltyAndRoutineAnswer(dataset, now);
+  }
+
+  if (
     qLower.includes('คนขับ') ||
     qLower.includes('ขับรถ') ||
     qLower.includes('ot') ||
@@ -1133,6 +1778,7 @@ export function answerQuickQuestion(
   if (
     qLower.includes('ลางาน') ||
     qLower.includes('วันลา') ||
+    qLower.includes('โควตา') ||
     qLower.includes('สลับกะ') ||
     qLower.includes('แลกกะ') ||
     qLower.includes('ใครลา') ||
@@ -1145,7 +1791,8 @@ export function answerQuickQuestion(
     qLower.includes('เข้างาน') ||
     qLower.includes('ออกงาน') ||
     qLower.includes('ไนท์วอช') ||
-    qLower.includes('เข้า-ออก')
+    qLower.includes('เข้า-ออก') ||
+    qLower.includes('ลงเวลา')
   ) {
     return buildAttendanceAnswer(dataset, now);
   }
@@ -1186,7 +1833,8 @@ export function answerQuickQuestion(
     qLower.includes('ลงโทษ') ||
     qLower.includes('ฟรีเดย์') ||
     qLower.includes('ล้างครัว') ||
-    qLower.includes('กิจวัตร')
+    qLower.includes('กิจวัตร') ||
+    qLower.includes('สอยดาว')
   ) {
     return buildPenaltyAndRoutineAnswer(dataset, now);
   }
@@ -1208,7 +1856,7 @@ export function answerQuickQuestion(
     const blob = `${r.buttonTitle} ${r.nickname} ${r.penaltyLabel} ${r.note}`.toLowerCase();
     if (searchTerms.some((t) => blob.includes(t))) {
       fuzzyHits.push(
-        `• [กิจวัตร ${formatDisplayDate(r.dateKey)}] ${r.buttonTitle} — ${cleanName(r.nickname)} (${r.penaltyLabel})`
+        `• [กิจวัตร ${formatDisplayDate(r.dateKey)}] ${r.buttonTitle} — ${cleanName(r.nickname)}${formatRoutineLogStatusTag(r)}`
       );
     }
   }
@@ -1252,10 +1900,10 @@ export function answerQuickQuestion(
     ],
     suggestions: [
       'สรุปยอดวันนี้',
+      'ตารางเวรวันนี้',
+      'วันลา & โควตา',
+      'อัปเดตกติกาปัจจุบัน',
       'ใครยังไม่ส่ง/ยังไม่มา',
-      'สถานะคนขับรถ',
-      'รายการเบิกของ',
-      'สรุปค่าปรับสัปดาห์นี้',
     ],
   };
 }

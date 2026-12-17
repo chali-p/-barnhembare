@@ -232,6 +232,45 @@ service cloud.firestore {
       allow delete: if resource.data.staffKey in ['kook', 'kik'];
     }
 
+    match /driver_ride_requests/{requestId} {
+      allow get: if requestId.size() <= 128 && requestId.matches('^[a-zA-Z0-9_\\-]+$');
+      allow list: if resource.data.requestDate >= '2020-01-01'
+        && resource.data.requestDate <= '2099-12-31';
+      allow create: if requestId.size() <= 128
+        && requestId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll(['userId', 'nickname', 'requestDate', 'destination', 'departTime', 'returnTime', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['userId', 'nickname', 'requestDate', 'destination', 'departTime', 'returnTime', 'status', 'replyNote', 'reviewedByPin', 'reviewedByName', 'reviewedAtMs', 'createdAt'])
+        && isPin(request.resource.data.userId)
+        && request.resource.data.userId != '0000'
+        && request.resource.data.userId != '1942'
+        && !(request.resource.data.userId in ['9015', '4382', '9794', '2525', '3693', '1629'])
+        && (!exists(/databases/$(database)/documents/users/$(request.resource.data.userId))
+          || get(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.role == 'kid')
+        && request.resource.data.nickname is string && request.resource.data.nickname.size() >= 1 && request.resource.data.nickname.size() <= 60
+        && request.resource.data.requestDate is string && request.resource.data.requestDate.size() == 10 && request.resource.data.requestDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.destination is string && request.resource.data.destination.size() >= 1 && request.resource.data.destination.size() <= 200
+        && request.resource.data.departTime is string && request.resource.data.departTime.size() == 5 && request.resource.data.departTime.matches('^[0-9]{2}:[0-9]{2}$')
+        && request.resource.data.returnTime is string && request.resource.data.returnTime.size() == 5 && request.resource.data.returnTime.matches('^[0-9]{2}:[0-9]{2}$')
+        && request.resource.data.status == 'pending'
+        && (!('replyNote' in request.resource.data.keys()) || (request.resource.data.replyNote is string && request.resource.data.replyNote.size() <= 200))
+        && (!('reviewedByPin' in request.resource.data.keys()) || (request.resource.data.reviewedByPin is string && request.resource.data.reviewedByPin.size() <= 4))
+        && (!('reviewedByName' in request.resource.data.keys()) || (request.resource.data.reviewedByName is string && request.resource.data.reviewedByName.size() <= 60))
+        && (!('reviewedAtMs' in request.resource.data.keys()) || (request.resource.data.reviewedAtMs is number && request.resource.data.reviewedAtMs >= 0))
+        && request.resource.data.createdAt == request.time;
+      allow update: if requestId.size() <= 128
+        && requestId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'replyNote', 'reviewedByPin', 'reviewedByName', 'reviewedAtMs'])
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.requestDate == resource.data.requestDate
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.status in ['approved', 'rejected']
+        && isStaff(request.resource.data.reviewedByPin)
+        && request.resource.data.reviewedByName is string && request.resource.data.reviewedByName.size() >= 1 && request.resource.data.reviewedByName.size() <= 60
+        && request.resource.data.reviewedAtMs is number && request.resource.data.reviewedAtMs > 0
+        && (!('replyNote' in request.resource.data.keys()) || (request.resource.data.replyNote is string && request.resource.data.replyNote.size() <= 200));
+      allow delete: if requestId.size() <= 128 && requestId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     match /ot_logs/{logId} {
       allow get: if logId.size() <= 128;
       allow list: if resource.data.staffKey in ['kook', 'kik'];

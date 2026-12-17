@@ -16,9 +16,12 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  MapPin,
   Moon,
   RefreshCw,
   RotateCcw,
+  Send,
+  ShieldCheck,
   SlidersHorizontal,
   Snowflake,
   Sparkles,
@@ -33,13 +36,16 @@ import {
   DEFAULT_DRIVER_STATUS,
   DEFAULT_WEATHER_PIN,
   clearAllDriverLogs,
+  clearAllDriverRideRequests,
   clearAllDriverUnavailability,
   clearAllOtLogs,
   clearAllOtRedemptions,
   deleteDriverLog,
+  deleteDriverRideRequest,
   deleteOtLogByAdmin,
   deleteOtRedemption,
   fetchDriverLogs,
+  fetchDriverRideRequests,
   fetchDriverStatus,
   fetchDriverUnavailability,
   fetchDriverWeatherAssets,
@@ -50,13 +56,16 @@ import {
   resetDriverStatusToDefault,
   resetStaleMidnightDriversIfNeeded,
   resetWeatherPinToAuto,
+  reviewDriverRideRequest,
   reviewOtRedemption,
   saveDriverWeatherAsset,
   saveWeatherPin,
   startDriverSession,
   stopDriverSession,
+  submitDriverRideRequest,
   submitOtRedemption,
   subscribeDriverLogs,
+  subscribeDriverRideRequests,
   subscribeDriverStatus,
   subscribeDriverUnavailability,
   subscribeDriverWeatherAssets,
@@ -70,6 +79,7 @@ import {
   BarnhemUser,
   DEFAULT_DRIVER_WEATHER_IMAGES,
   DriverLogRecord,
+  DriverRideRequestRecord,
   DriverStatusConfig,
   DriverStatusValue,
   DriverUnavailabilityRecord,
@@ -79,6 +89,7 @@ import {
   OtRedemptionRecord,
   WeatherMood,
   WeatherPinConfig,
+  formatKidDisplayName,
   isManagerUser,
 } from '../types';
 import {
@@ -259,6 +270,7 @@ export function DriverStatusPage({
   const canManageDrivers = isMasterAdmin || isManager;
   const canQuickUpdate =
     staffKey === 'kook' || staffKey === 'kik' || isMasterAdmin;
+  const canReviewRideRequests = Boolean(user && user.role === 'staff');
 
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(
     null
@@ -302,6 +314,9 @@ export function DriverStatusPage({
   const [unavailRecords, setUnavailRecords] = useState<
     DriverUnavailabilityRecord[]
   >([]);
+  const [rideRequests, setRideRequests] = useState<DriverRideRequestRecord[]>(
+    []
+  );
   const [otLogs, setOtLogs] = useState<OtLogRecord[]>([]);
   const [otRedemptions, setOtRedemptions] = useState<OtRedemptionRecord[]>([]);
 
@@ -343,12 +358,316 @@ export function DriverStatusPage({
     month: currentCalMonthIdx,
   }));
   const [togglingDate, setTogglingDate] = useState('');
+  const [calendarNotice, setCalendarNotice] = useState('');
+
+  // Kid PIN + Ride Request Form Modal state
+  const [kidPinModalOpen, setKidPinModalOpen] = useState(false);
+  const [pendingRideDate, setPendingRideDate] = useState('');
+  const [kidPinValue, setKidPinValue] = useState('');
+  const [kidPinChecking, setKidPinChecking] = useState(false);
+  const [kidPinError, setKidPinError] = useState('');
+  const [kidPinShake, setKidPinShake] = useState(false);
+
+  const [rideFormOpen, setRideFormOpen] = useState(false);
+  const [verifiedRideKid, setVerifiedRideKid] = useState<{
+    userId: string;
+    nickname: string;
+    displayName: string;
+  } | null>(null);
+  const [rideRequestDate, setRideRequestDate] = useState(() =>
+    getTodayDateInput()
+  );
+  const [rideDestination, setRideDestination] = useState('');
+  const [rideDepartTime, setRideDepartTime] = useState('09:00');
+  const [rideReturnTime, setRideReturnTime] = useState('11:00');
+  const [rideFormError, setRideFormError] = useState('');
+  const [submittingRide, setSubmittingRide] = useState(false);
+
+  // Staff/Nanny/Driver quick PIN unlock for Ride Request Inbox
+  const [staffReviewPinOpen, setStaffReviewPinOpen] = useState(false);
+  const [staffReviewPinValue, setStaffReviewPinValue] = useState('');
+  const [staffReviewChecking, setStaffReviewChecking] = useState(false);
+  const [staffReviewError, setStaffReviewError] = useState('');
+  const [staffReviewShake, setStaffReviewShake] = useState(false);
+
+  const [reviewingRideId, setReviewingRideId] = useState('');
+  const [rideReplyNotes, setRideReplyNotes] = useState<Record<string, string>>(
+    {}
+  );
 
   useEffect(() => {
     if (!canViewAllMonths) {
       setCalMonth({ year: currentCalYear, month: currentCalMonthIdx });
     }
   }, [canViewAllMonths, currentCalYear, currentCalMonthIdx]);
+
+  const isDateUnavailableOnCalendar = (dateStr: string): boolean => {
+    return unavailRecords.some(
+      (r) =>
+        (r.staffKey === 'kook' || r.staffKey === 'kik') && r.date === dateStr
+    );
+  };
+
+  const findFirstAvailableRideDate = (): string => {
+    const base = new Date(`${todayStr}T00:00:00`);
+    for (let i = 0; i < 31; i += 1) {
+      const candidate = new Date(base);
+      candidate.setDate(base.getDate() + i);
+      const str = formatDateStrLocal(candidate);
+      if (!isDateUnavailableOnCalendar(str)) return str;
+    }
+    return todayStr;
+  };
+
+  const openKidRidePinModal = (dateStr?: string) => {
+    const targetDate = dateStr || findFirstAvailableRideDate();
+    if (isDateUnavailableOnCalendar(targetDate)) {
+      setCalendarNotice('วันดังกล่าวไม่ว่างออกรถ กรุณาเลือกวันอื่น');
+      return;
+    }
+    setCalendarNotice('');
+    setPendingRideDate(targetDate);
+    setKidPinValue('');
+    setKidPinError('');
+    setKidPinShake(false);
+    setKidPinModalOpen(true);
+  };
+
+  const triggerKidPinError = (msg: string) => {
+    setKidPinError(msg);
+    setKidPinShake(true);
+    window.setTimeout(() => {
+      setKidPinShake(false);
+      setKidPinValue('');
+    }, 450);
+  };
+
+  const verifyKidRidePin = async (fullPin: string) => {
+    setKidPinChecking(true);
+    setKidPinError('');
+    try {
+      if (fullPin === '1942') {
+        triggerKidPinError(
+          'รหัสนี้เป็นของผู้ดูแลระบบ กรุณากรอก PIN 4 หลักของน้อง'
+        );
+        return;
+      }
+      const found = await getUserByPin(fullPin);
+      if (!found) {
+        triggerKidPinError('รหัส PIN ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
+        return;
+      }
+      if (found.role !== 'kid') {
+        triggerKidPinError(
+          'รหัสนี้เป็นของพี่เลี้ยง/เจ้าหน้าที่ กรุณากรอก PIN 4 หลักของน้อง'
+        );
+        return;
+      }
+      const cleanNick = found.nickname.replace(/\s*📱/g, '').trim();
+      const displayName = formatKidDisplayName(cleanNick, found) || cleanNick;
+      setVerifiedRideKid({
+        userId: found.userId,
+        nickname: cleanNick || found.nickname,
+        displayName,
+      });
+      setRideRequestDate(pendingRideDate || findFirstAvailableRideDate());
+      setRideDestination('');
+      setRideDepartTime('09:00');
+      setRideReturnTime('11:00');
+      setRideFormError('');
+      setKidPinModalOpen(false);
+      setKidPinValue('');
+      setRideFormOpen(true);
+    } catch {
+      triggerKidPinError('ไม่สามารถตรวจสอบรหัส PIN ได้ กรุณาลองใหม่');
+    } finally {
+      setKidPinChecking(false);
+    }
+  };
+
+  const handleKidPinDigit = (digit: string) => {
+    if (kidPinChecking || kidPinValue.length >= 4) return;
+    const next = kidPinValue + digit;
+    setKidPinValue(next);
+    setKidPinError('');
+    if (next.length === 4) {
+      void verifyKidRidePin(next);
+    }
+  };
+
+  const handleSubmitRideRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verifiedRideKid) return;
+    setRideFormError('');
+    if (!rideRequestDate || !/^\d{4}-\d{2}-\d{2}$/.test(rideRequestDate)) {
+      setRideFormError('กรุณาเลือกวันที่ต้องการไป');
+      return;
+    }
+    if (rideRequestDate < todayStr) {
+      setRideFormError('ไม่สามารถขอรถย้อนหลังได้ กรุณาเลือกตั้งแต่วันนี้เป็นต้นไป');
+      return;
+    }
+    if (isDateUnavailableOnCalendar(rideRequestDate)) {
+      setRideFormError('วันดังกล่าวไม่ว่างออกรถ กรุณาเลือกวันอื่น');
+      return;
+    }
+    const cleanDest = rideDestination.trim();
+    if (!cleanDest) {
+      setRideFormError('กรุณากรอกสถานที่หรือเหตุผลที่จะไป');
+      return;
+    }
+    if (!/^\d{2}:\d{2}$/.test(rideDepartTime) || !/^\d{2}:\d{2}$/.test(rideReturnTime)) {
+      setRideFormError('กรุณาระบุเวลาไปและเวลากลับให้ครบถ้วน');
+      return;
+    }
+    if (rideReturnTime <= rideDepartTime) {
+      setRideFormError('เวลากลับควรอยู่หลังเวลาที่จะออกเดินทาง');
+      return;
+    }
+
+    setSubmittingRide(true);
+    try {
+      await submitDriverRideRequest({
+        userId: verifiedRideKid.userId,
+        nickname: verifiedRideKid.nickname,
+        requestDate: rideRequestDate,
+        destination: cleanDest,
+        departTime: rideDepartTime,
+        returnTime: rideReturnTime,
+      });
+      setRideFormOpen(false);
+      const [y, m, d] = rideRequestDate.split('-');
+      const datePretty = y && m && d ? `${d}-${m}-${y}` : rideRequestDate;
+      setCalendarNotice('');
+      setStatusMessage(
+        `ส่งคำขอพาไปข้างนอกของ ${verifiedRideKid.displayName} วันที่ ${datePretty} (${rideDepartTime} - ${rideReturnTime} น.) เรียบร้อยแล้ว — สถานะ: 🟠 รอตอบรับ`
+      );
+      setVerifiedRideKid(null);
+    } catch (err) {
+      setRideFormError(
+        err instanceof Error ? err.message : 'ไม่สามารถส่งคำขอได้ กรุณาลองใหม่'
+      );
+    } finally {
+      setSubmittingRide(false);
+    }
+  };
+
+  const triggerStaffReviewPinError = (msg: string) => {
+    setStaffReviewError(msg);
+    setStaffReviewShake(true);
+    window.setTimeout(() => {
+      setStaffReviewShake(false);
+      setStaffReviewPinValue('');
+    }, 450);
+  };
+
+  const verifyStaffReviewPin = async (fullPin: string) => {
+    setStaffReviewChecking(true);
+    setStaffReviewError('');
+    try {
+      let verified: BarnhemUser | null = null;
+      if (fullPin === '1942') {
+        verified = {
+          userId: '1942',
+          nickname: 'ผู้ดูแลระบบ',
+          role: 'staff',
+          pin: '1942',
+          isMasterAdmin: true,
+        };
+      } else {
+        verified = await getUserByPin(fullPin);
+      }
+      if (!verified || verified.role !== 'staff') {
+        triggerStaffReviewPinError(
+          'รหัสนี้ไม่ใช่รหัสของพี่เลี้ยง / คนขับรถ / ผู้จัดการ'
+        );
+        return;
+      }
+      onUserUpdated?.(verified);
+      setStaffReviewPinOpen(false);
+      setStaffReviewPinValue('');
+      setStatusMessage(
+        `เข้าสู่ระบบ ${verified.nickname} แล้ว — สามารถกดตอบรับคำขอพาไปข้างนอกได้ทันที`
+      );
+    } catch {
+      triggerStaffReviewPinError('ไม่สามารถตรวจสอบรหัส PIN ได้ กรุณาลองใหม่');
+    } finally {
+      setStaffReviewChecking(false);
+    }
+  };
+
+  const handleStaffReviewPinDigit = (digit: string) => {
+    if (staffReviewChecking || staffReviewPinValue.length >= 4) return;
+    const next = staffReviewPinValue + digit;
+    setStaffReviewPinValue(next);
+    setStaffReviewError('');
+    if (next.length === 4) {
+      void verifyStaffReviewPin(next);
+    }
+  };
+
+  const handleReviewRideRequest = async (
+    req: DriverRideRequestRecord,
+    status: 'approved' | 'rejected'
+  ) => {
+    if (!user || user.role !== 'staff') return;
+    setReviewingRideId(req.id);
+    setErrorMessage('');
+    try {
+      const noteText = (rideReplyNotes[req.id] || '').trim();
+      await reviewDriverRideRequest({
+        requestId: req.id,
+        status,
+        replyNote: noteText,
+        reviewedByPin: user.pin,
+        reviewedByName: user.nickname,
+      });
+      setRideReplyNotes((prev) => {
+        const next = { ...prev };
+        delete next[req.id];
+        return next;
+      });
+      setStatusMessage(
+        status === 'approved'
+          ? `✅ อนุมัติคำขอพา ${req.nickname} ไปข้างนอกวันที่ ${req.requestDate} แล้ว`
+          : `❌ แจ้งกลับไม่สะดวกสำหรับคำขอของ ${req.nickname} วันที่ ${req.requestDate} แล้ว`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'ไม่สามารถตอบรับคำขอได้'
+      );
+    } finally {
+      setReviewingRideId('');
+    }
+  };
+
+  const requestDeleteRideRequest = (req: DriverRideRequestRecord) => {
+    if (!canManageDrivers) return;
+    setConfirmAction({
+      title: 'ยืนยันลบคำขอพาไปข้างนอก',
+      description: `ต้องการลบคำขอของ ${req.nickname} วันที่ ${req.requestDate} (${req.destination}) ออกจากรายการใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันลบคำขอ',
+      onConfirm: async () => {
+        await deleteDriverRideRequest(req.id);
+        setRideRequests((prev) => prev.filter((item) => item.id !== req.id));
+        setStatusMessage(`ลบคำขอของ ${req.nickname} เรียบร้อยแล้ว`);
+      },
+    });
+  };
+
+  const requestClearAllRideRequests = () => {
+    if (!canManageDrivers) return;
+    setConfirmAction({
+      title: 'ยืนยันล้างรายการคำขอพาไปข้างนอกทั้งหมด',
+      description: `ต้องการลบรายการคำขอพาไปข้างนอกทั้งหมด (${rideRequests.length} รายการ) เพื่อรีเซ็ตใหม่ใช่หรือไม่?`,
+      confirmLabel: 'ยืนยันล้างคำขอทั้งหมด',
+      onConfirm: async () => {
+        const count = await clearAllDriverRideRequests();
+        setRideRequests([]);
+        setStatusMessage(`ล้างคำขอพาไปข้างนอกแล้ว ${count} รายการ`);
+      },
+    });
+  };
 
   const openDriverLoginModal = (driver: 'kook' | 'kik') => {
     setLoginModalDriver(driver);
@@ -437,13 +756,14 @@ export function DriverStatusPage({
     setLoading(true);
     setErrorMessage('');
     try {
-      const [statusData, logs, pinData, assets, unavails, ots] =
+      const [statusData, logs, pinData, assets, unavails, rides, ots] =
         await Promise.all([
           fetchDriverStatus(),
           fetchDriverLogs(20),
           fetchWeatherPin(),
           fetchDriverWeatherAssets(),
           fetchDriverUnavailability(),
+          fetchDriverRideRequests(120),
           fetchOtLogs(150),
         ]);
 
@@ -463,6 +783,7 @@ export function DriverStatusPage({
       setDriverLogs(logs);
       setWeatherAssets(assets);
       setUnavailRecords(unavails);
+      setRideRequests(rides);
       setOtLogs(ots);
 
       const pinnedDateKey = getTimestampDateKey(pinData?.updatedAt);
@@ -541,6 +862,11 @@ export function DriverStatusPage({
       (records) => setUnavailRecords(records),
       handleSubErr
     );
+    const unsubRides = subscribeDriverRideRequests(
+      120,
+      (records) => setRideRequests(records),
+      handleSubErr
+    );
 
     const unsubOt =
       canQuickUpdate || canManageDrivers
@@ -561,6 +887,7 @@ export function DriverStatusPage({
       unsubWeather();
       unsubAssets();
       unsubUnavail();
+      unsubRides();
       unsubOt();
       unsubRedeem();
     };
@@ -2307,12 +2634,20 @@ export function DriverStatusPage({
                   ? 'ดูปฏิทินคนขับรถได้ทั้ง 12 เดือน (แตะวันที่ที่ไม่ว่างเพื่อปลดล็อกได้)'
                   : `แสดงเฉพาะเดือนปัจจุบัน (${THAI_MONTHS[currentCalMonthIdx]} ${
                       currentCalYear + 543
-                    }) · คนขับรถแตะที่รูปหมีเพื่อเข้าสู่ระบบแจ้งวันว่าง/ไม่ว่างได้ตลอด 12 เดือน`}
+                    }) · น้องๆ แตะวันว่างสีขาว หรือปุ่มขอรถเพื่อกรอก PIN 4 หลักส่งคำขอได้ทันที`}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openKidRidePinModal()}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#3B947C] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-sm hover:bg-[#2F7D68] active:scale-[0.98] transition-all"
+            >
+              <Car className="w-4 h-4 shrink-0" />
+              <span>🚗 ขอรบกวนพาไปข้างนอกหน่อยครับ/ค่ะ</span>
+            </button>
             {canManageDrivers && unavailRecords.length > 0 && (
               <button
                 type="button"
@@ -2477,6 +2812,22 @@ export function DriverStatusPage({
           </div>
         )}
 
+        {calendarNotice && (
+          <BearAlertBox variant="error">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold">{calendarNotice}</p>
+              <button
+                type="button"
+                onClick={() => setCalendarNotice('')}
+                aria-label="ปิดการแจ้งเตือนปฏิทิน"
+                className="p-0.5 rounded hover:bg-black/5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </BearAlertBox>
+        )}
+
         <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-[#287863]">
           {THAI_WEEKDAYS.map((w) => (
             <div key={w} className="py-1">
@@ -2496,23 +2847,51 @@ export function DriverStatusPage({
             const kikBusy = visibleUnavailRecords.some(
               (r) => r.staffKey === 'kik' && r.date === dateStr
             );
+            const dayRides = rideRequests.filter(
+              (r) => r.requestDate === dateStr
+            );
             const isToday = dateStr === todayStr;
-            const canClickCell =
-              canQuickUpdate ||
-              (canManageDrivers && (kookBusy || kikBusy));
+            const isPastDate = dateStr < todayStr;
+            const isDriverOrManagerMode = canQuickUpdate || canManageDrivers;
+
+            const handleCellClick = () => {
+              if (isDriverOrManagerMode) {
+                if (canQuickUpdate || (canManageDrivers && (kookBusy || kikBusy))) {
+                  void handleToggleDateUnavailability(dateStr);
+                }
+                return;
+              }
+              if (kookBusy || kikBusy) {
+                setCalendarNotice('วันดังกล่าวไม่ว่างออกรถ กรุณาเลือกวันอื่น');
+                return;
+              }
+              if (isPastDate) {
+                setCalendarNotice(
+                  'ไม่สามารถขอรถย้อนหลังได้ กรุณาเลือกตั้งแต่วันนี้เป็นต้นไป'
+                );
+                return;
+              }
+              openKidRidePinModal(dateStr);
+            };
+
+            const cellDisabled =
+              togglingDate === dateStr ||
+              (isDriverOrManagerMode &&
+                !canQuickUpdate &&
+                !(kookBusy || kikBusy));
 
             return (
               <button
                 key={dateStr}
                 type="button"
-                disabled={togglingDate === dateStr || !canClickCell}
-                onClick={() => void handleToggleDateUnavailability(dateStr)}
-                className={`min-h-[60px] rounded-xl border p-1 flex flex-col items-stretch justify-start text-left transition-all disabled:cursor-default ${
+                disabled={cellDisabled}
+                onClick={handleCellClick}
+                className={`min-h-[64px] rounded-xl border p-1 flex flex-col items-stretch justify-start text-left transition-all disabled:cursor-default ${
                   kookBusy || kikBusy
-                    ? 'bg-[#FCE8EB] border-[#EFAFB7]'
-                    : canClickCell
-                    ? 'bg-white border-[#C1E8DA] hover:border-[#3B947C]'
-                    : 'bg-white border-[#C1E8DA]'
+                    ? 'bg-[#FCE8EB] border-[#EFAFB7] hover:bg-[#FADCE1]'
+                    : !isDriverOrManagerMode && isPastDate
+                    ? 'bg-[#F8FAFC] border-[#E2E8F0] opacity-75'
+                    : 'bg-white border-[#C1E8DA] hover:border-[#3B947C] hover:bg-[#F5FCF9]'
                 }`}
               >
                 <div className="flex items-center justify-between">
@@ -2540,10 +2919,220 @@ export function DriverStatusPage({
                       🚫 ไม่ว่าง (พี่กิ๊ก)
                     </div>
                   )}
+                  {dayRides.slice(0, 2).map((req) => {
+                    const pillCls =
+                      req.status === 'approved'
+                        ? 'bg-[#D8F2E8] text-[#1F6A55] border-[#8FD0B9]'
+                        : req.status === 'rejected'
+                        ? 'bg-[#FCE8EB] text-[#8F2835] border-[#EFAFB7]'
+                        : 'bg-[#FFF4E0] text-[#9A5B13] border-[#F6C88A]';
+                    const prefix =
+                      req.status === 'approved'
+                        ? '✅ อนุมัติ'
+                        : req.status === 'rejected'
+                        ? '❌ ไม่สะดวก'
+                        : '🟠 รอตอบรับ';
+                    return (
+                      <div
+                        key={req.id}
+                        className={`rounded border px-1 py-0.5 text-[9px] font-bold truncate ${pillCls}`}
+                      >
+                        {prefix} ({req.nickname})
+                      </div>
+                    );
+                  })}
+                  {dayRides.length > 2 && (
+                    <div className="text-[9px] font-bold text-[#7C5C4C] px-0.5">
+                      +{dayRides.length - 2} คำขอ
+                    </div>
+                  )}
                 </div>
               </button>
             );
           })}
+        </div>
+
+        {/* Ride Requests Inbox inside Section 4 */}
+        <div className="pt-3 border-t border-[#C1E8DA] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-bold text-[#5C3A21] font-display flex items-center gap-1.5">
+                <Car className="w-4 h-4 text-[#287863]" />
+                <span>กล่องรายการคำขอพาไปข้างนอก ({rideRequests.length})</span>
+              </h3>
+              <span className="rounded-lg bg-[#FFF4E0] border border-[#F6C88A] px-2 py-0.5 text-[11px] font-bold text-[#9A5B13] tabular-nums">
+                🟠 รอตอบรับ{' '}
+                {rideRequests.filter((r) => r.status === 'pending').length}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {!canReviewRideRequests && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStaffReviewPinValue('');
+                    setStaffReviewError('');
+                    setStaffReviewShake(false);
+                    setStaffReviewPinOpen(true);
+                  }}
+                  className="min-h-[36px] px-3 py-1 rounded-xl bg-[#EEF9F4] border border-[#8FD0B9] text-[#287863] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#D8F2E8]"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>เข้าสู่ระบบพี่เลี้ยง / คนขับรถ เพื่อตอบรับคำขอ</span>
+                </button>
+              )}
+              {canManageDrivers && rideRequests.length > 0 && (
+                <button
+                  type="button"
+                  onClick={requestClearAllRideRequests}
+                  className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#FAD6DC]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>ล้างคำขอทั้งหมด</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {rideRequests.length === 0 ? (
+            <div className="rounded-2xl bg-[#EEF9F4] border border-[#C1E8DA] p-3.5 text-xs text-[#7C5C4C]">
+              ยังไม่มีคำขอพาไปข้างนอก — น้องๆ สามารถกดปุ่ม &ldquo;🚗 ขอรบกวนพาไปข้างนอกหน่อยครับ/ค่ะ&rdquo; หรือแตะวันว่างสีขาวบนปฏิทินได้เลย
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {rideRequests.map((req) => {
+                const [y, m, d] = req.requestDate.split('-');
+                const dateLabel =
+                  y && m && d ? `${d}-${m}-${y}` : req.requestDate;
+                const statusBadge =
+                  req.status === 'approved'
+                    ? {
+                        cls: 'bg-[#D8F2E8] border-[#62B59E] text-[#1F6A55]',
+                        text: '✅ อนุมัติพาไปได้',
+                      }
+                    : req.status === 'rejected'
+                    ? {
+                        cls: 'bg-[#FCE8EB] border-[#EFAFB7] text-[#8F2835]',
+                        text: '❌ ไม่สะดวก',
+                      }
+                    : {
+                        cls: 'bg-[#FFF4E0] border-[#F6C88A] text-[#9A5B13]',
+                        text: '🟠 รอตอบรับ',
+                      };
+
+                return (
+                  <div
+                    key={req.id}
+                    className={`rounded-2xl border p-3.5 space-y-2 transition-all ${
+                      req.status === 'pending'
+                        ? 'bg-[#FFFDF8] border-[#F6C88A]'
+                        : req.status === 'approved'
+                        ? 'bg-[#F3FBF8] border-[#B6E4D4]'
+                        : 'bg-[#FFF7F8] border-[#EFAFB7]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm font-bold text-[#5C3A21]">
+                          น้อง{req.nickname}
+                        </span>
+                        <span
+                          className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold ${statusBadge.cls}`}
+                        >
+                          {statusBadge.text}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-bold text-[#287863] tabular-nums">
+                          📅 {dateLabel}
+                        </span>
+                        {canManageDrivers && (
+                          <button
+                            type="button"
+                            onClick={() => requestDeleteRideRequest(req)}
+                            aria-label="ลบคำขอพาไปข้างนอก"
+                            className="p-1 rounded-lg bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] hover:bg-[#FAD6DC]"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-[#5C3A21] space-y-1">
+                      <div className="flex items-center gap-1.5 font-semibold text-[#287863] tabular-nums">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          เวลาไป {req.departTime} น. — กลับ {req.returnTime} น.
+                        </span>
+                      </div>
+                      <div className="flex items-start gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#7C5C4C]" />
+                        <span className="font-medium break-words">
+                          {req.destination}
+                        </span>
+                      </div>
+                    </div>
+
+                    {req.status !== 'pending' && (
+                      <div className="rounded-xl bg-white/80 border border-[#E2E8F0] px-2.5 py-1.5 text-[11px] text-[#5C3A21] space-y-0.5">
+                        <div className="font-bold text-[#287863]">
+                          ตอบรับโดย: {req.reviewedByName || 'พี่เลี้ยง/คนขับรถ'}
+                        </div>
+                        {req.replyNote && (
+                          <div className="text-[#7C5C4C]">
+                            หมายเหตุ: {req.replyNote}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {canReviewRideRequests && req.status === 'pending' && (
+                      <div className="pt-1.5 border-t border-[#F3E2C6] space-y-2">
+                        <input
+                          type="text"
+                          maxLength={200}
+                          value={rideReplyNotes[req.id] || ''}
+                          onChange={(e) =>
+                            setRideReplyNotes((prev) => ({
+                              ...prev,
+                              [req.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="ข้อความแจ้งกลับน้อง (ไม่บังคับ) เช่น รอหน้าบ้าน 09:00 น."
+                          className="w-full min-h-[34px] rounded-xl bg-white border border-[#C1E8DA] px-2.5 text-xs text-[#5C3A21] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#3B947C]"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={reviewingRideId === req.id}
+                            onClick={() =>
+                              void handleReviewRideRequest(req, 'approved')
+                            }
+                            className="min-h-[38px] rounded-xl bg-[#3B947C] text-white text-xs font-bold inline-flex items-center justify-center gap-1 hover:bg-[#2F7D68] disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>✅ อนุมัติพาไปได้</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewingRideId === req.id}
+                            onClick={() =>
+                              void handleReviewRideRequest(req, 'rejected')
+                            }
+                            className="min-h-[38px] rounded-xl bg-[#FCE8EB] border border-[#EFAFB7] text-[#8F2835] text-xs font-bold inline-flex items-center justify-center gap-1 hover:bg-[#FAD6DC] disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>❌ ไม่สะดวก (แจ้งกลับ)</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
 
@@ -2755,6 +3344,433 @@ export function DriverStatusPage({
                 type="button"
                 disabled={modalChecking}
                 onClick={() => setModalPin((prev) => prev.slice(0, -1))}
+                aria-label="ลบตัวเลข"
+                className="min-h-[48px] rounded-2xl bg-[#EEF9F4] border-2 border-[#C1E8DA] text-xs font-semibold text-[#7C5C4C] flex items-center justify-center gap-1 active:scale-95 transition-all disabled:opacity-50"
+              >
+                <Delete className="w-4 h-4" />
+                <span>ลบ</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Kid 4-Digit PIN Modal for Ride Request */}
+      {kidPinModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ยืนยันตัวตนผู้ขอด้วยรหัส PIN 4 หลัก"
+          className="fixed inset-0 z-50 bg-[#3B2618]/45 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-[#FBFEFD] border-2 border-[#8FD0B9] p-5 shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <BearAvatar className="w-10 h-10 shrink-0" />
+                <div>
+                  <h2 className="text-base font-bold text-[#5C3A21] font-display">
+                    🚗 ขอรบกวนพาไปข้างนอก
+                  </h2>
+                  <p className="text-[11px] text-[#7C5C4C]">
+                    กรอกรหัสผ่าน (PIN 4 หลัก) ของน้อง เพื่อดึงชื่อผู้ขออัตโนมัติ
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!kidPinChecking) setKidPinModalOpen(false);
+                }}
+                aria-label="ปิดหน้าต่าง"
+                className="p-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-[#5C3A21] hover:bg-[#D8F2E8]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {pendingRideDate && (
+              <div className="rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] px-3 py-1.5 text-center text-xs font-bold text-[#287863] tabular-nums">
+                📅 วันที่เลือกขอรถ:{' '}
+                {(() => {
+                  const [y, m, d] = pendingRideDate.split('-');
+                  return y && m && d ? `${d}-${m}-${y}` : pendingRideDate;
+                })()}
+              </div>
+            )}
+
+            <div
+              className={`grid grid-cols-4 gap-2 max-w-[220px] mx-auto ${
+                kidPinShake ? 'animate-pin-shake' : ''
+              }`}
+            >
+              {[0, 1, 2, 3].map((idx) => {
+                const filled = idx < kidPinValue.length;
+                return (
+                  <div
+                    key={idx}
+                    className={`h-12 rounded-2xl border-2 flex items-center justify-center transition-all ${
+                      filled
+                        ? 'bg-[#D8F2E8] border-[#3B947C] text-[#287863] scale-[1.03]'
+                        : 'bg-white border-[#C1E8DA]'
+                    }`}
+                  >
+                    {filled ? (
+                      <BearPawIcon className="w-5 h-5" />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-[#B6E4D4]" />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {kidPinChecking && (
+              <p className="text-center text-xs font-semibold text-[#287863]">
+                กำลังตรวจสอบรหัส PIN ของน้อง...
+              </p>
+            )}
+
+            {kidPinError && (
+              <BearAlertBox variant="error">
+                <p className="text-xs font-semibold">{kidPinError}</p>
+              </BearAlertBox>
+            )}
+
+            <div className="grid grid-cols-3 gap-2">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                <button
+                  key={digit}
+                  type="button"
+                  disabled={kidPinChecking}
+                  onClick={() => handleKidPinDigit(digit)}
+                  className="min-h-[48px] rounded-2xl bg-white border-2 border-[#C1E8DA] text-lg font-bold text-[#4A2E20] tabular-nums hover:bg-[#EEF9F4] active:scale-95 transition-all disabled:opacity-50"
+                >
+                  {digit}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={kidPinChecking}
+                onClick={() => {
+                  setKidPinValue('');
+                  setKidPinError('');
+                }}
+                className="min-h-[48px] rounded-2xl bg-[#EEF9F4] border-2 border-[#C1E8DA] text-xs font-semibold text-[#7C5C4C] flex items-center justify-center gap-1 active:scale-95 transition-all disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>ล้าง</span>
+              </button>
+              <button
+                type="button"
+                disabled={kidPinChecking}
+                onClick={() => handleKidPinDigit('0')}
+                className="min-h-[48px] rounded-2xl bg-white border-2 border-[#C1E8DA] text-lg font-bold text-[#4A2E20] tabular-nums hover:bg-[#EEF9F4] active:scale-95 transition-all disabled:opacity-50"
+              >
+                0
+              </button>
+              <button
+                type="button"
+                disabled={kidPinChecking}
+                onClick={() => setKidPinValue((prev) => prev.slice(0, -1))}
+                aria-label="ลบตัวเลข"
+                className="min-h-[48px] rounded-2xl bg-[#EEF9F4] border-2 border-[#C1E8DA] text-xs font-semibold text-[#7C5C4C] flex items-center justify-center gap-1 active:scale-95 transition-all disabled:opacity-50"
+              >
+                <Delete className="w-4 h-4" />
+                <span>ลบ</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Kid Ride Request Form Modal */}
+      {rideFormOpen && verifiedRideKid && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ฟอร์มขอรบกวนพาไปข้างนอก"
+          className="fixed inset-0 z-50 bg-[#3B2618]/45 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleSubmitRideRequest}
+            className="w-full max-w-md rounded-3xl bg-[#FBFEFD] border-2 border-[#8FD0B9] p-5 shadow-xl space-y-3.5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-[#D8F2E8] border border-[#8FD0B9] flex items-center justify-center text-[#287863] shrink-0">
+                  <Car className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-[#5C3A21] font-display">
+                    🚗 ขอรบกวนพาไปข้างนอกหน่อยครับ/ค่ะ
+                  </h2>
+                  <p className="text-[11px] text-[#7C5C4C]">
+                    กรอกรายละเอียดสั้นๆ เพื่อส่งให้พี่เลี้ยงและคนขับรถตอบรับ
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!submittingRide) setRideFormOpen(false);
+                }}
+                aria-label="ปิดหน้าต่าง"
+                className="p-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-[#5C3A21] hover:bg-[#D8F2E8]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* 1. ชื่อผู้ขอ (Auto-filled & Locked) */}
+            <div className="rounded-2xl bg-[#EEF9F4] border border-[#B6E4D4] p-3 flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-bold text-[#287863]">
+                  1. ชื่อผู้ขอ (ยืนยันจากรหัส PIN แล้ว)
+                </div>
+                <div className="text-sm font-bold text-[#5C3A21]">
+                  น้อง{verifiedRideKid.displayName}
+                </div>
+              </div>
+              <span className="rounded-xl bg-[#D8F2E8] border border-[#62B59E] px-2.5 py-1 text-[11px] font-bold text-[#1F6A55] inline-flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>ยืนยันแล้ว</span>
+              </span>
+            </div>
+
+            {/* 2. วันที่ต้องการไป */}
+            <div className="space-y-1">
+              <label
+                htmlFor="ride-request-date"
+                className="block text-xs font-bold text-[#5C3A21]"
+              >
+                2. วันที่ต้องการไป
+              </label>
+              <input
+                id="ride-request-date"
+                type="date"
+                min={todayStr}
+                max={max12MonthDateStr}
+                value={rideRequestDate}
+                onChange={(e) => {
+                  setRideRequestDate(e.target.value);
+                  setRideFormError('');
+                }}
+                className="w-full min-h-[42px] rounded-xl bg-white border-2 border-[#C1E8DA] px-3 text-sm font-semibold text-[#5C3A21] focus:outline-none focus:border-[#3B947C]"
+              />
+              {rideRequestDate &&
+                isDateUnavailableOnCalendar(rideRequestDate) && (
+                  <p className="text-xs font-bold text-[#8F2835]">
+                    🚫 วันดังกล่าวไม่ว่างออกรถ กรุณาเลือกวันอื่น
+                  </p>
+                )}
+            </div>
+
+            {/* 3. จะไปไหน / เพื่ออะไร */}
+            <div className="space-y-1">
+              <label
+                htmlFor="ride-destination"
+                className="block text-xs font-bold text-[#5C3A21]"
+              >
+                3. จะไปไหน / เพื่ออะไร
+              </label>
+              <input
+                id="ride-destination"
+                type="text"
+                maxLength={200}
+                required
+                value={rideDestination}
+                onChange={(e) => {
+                  setRideDestination(e.target.value);
+                  setRideFormError('');
+                }}
+                placeholder="เช่น ไปซื้อของทำรายงาน, ไปหาหมอ, ไปทำธุระที่โรงเรียน"
+                className="w-full min-h-[42px] rounded-xl bg-white border-2 border-[#C1E8DA] px-3 text-sm text-[#5C3A21] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#3B947C]"
+              />
+            </div>
+
+            {/* 4. อยากไปกี่โมง & 5. กลับกี่โมง */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label
+                  htmlFor="ride-depart-time"
+                  className="block text-xs font-bold text-[#5C3A21]"
+                >
+                  4. อยากไปกี่โมง
+                </label>
+                <input
+                  id="ride-depart-time"
+                  type="time"
+                  required
+                  value={rideDepartTime}
+                  onChange={(e) => {
+                    setRideDepartTime(e.target.value);
+                    setRideFormError('');
+                  }}
+                  className="w-full min-h-[42px] rounded-xl bg-white border-2 border-[#C1E8DA] px-3 text-sm font-semibold text-[#5C3A21] tabular-nums focus:outline-none focus:border-[#3B947C]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="ride-return-time"
+                  className="block text-xs font-bold text-[#5C3A21]"
+                >
+                  5. กลับกี่โมง
+                </label>
+                <input
+                  id="ride-return-time"
+                  type="time"
+                  required
+                  value={rideReturnTime}
+                  onChange={(e) => {
+                    setRideReturnTime(e.target.value);
+                    setRideFormError('');
+                  }}
+                  className="w-full min-h-[42px] rounded-xl bg-white border-2 border-[#C1E8DA] px-3 text-sm font-semibold text-[#5C3A21] tabular-nums focus:outline-none focus:border-[#3B947C]"
+                />
+              </div>
+            </div>
+
+            {rideFormError && (
+              <BearAlertBox variant="error">
+                <p className="text-xs font-semibold">{rideFormError}</p>
+              </BearAlertBox>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={submittingRide}
+                onClick={() => setRideFormOpen(false)}
+                className="min-h-[42px] px-4 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-xs font-bold text-[#5C3A21] hover:bg-[#D8F2E8]"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  submittingRide ||
+                  !rideRequestDate ||
+                  isDateUnavailableOnCalendar(rideRequestDate)
+                }
+                className="min-h-[42px] px-5 rounded-xl bg-[#3B947C] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-sm hover:bg-[#2F7D68] disabled:opacity-50"
+              >
+                <Send className="w-4 h-4 shrink-0" />
+                <span>{submittingRide ? 'กำลังส่งคำขอ...' : 'ส่งคำขอ'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Staff / Nanny / Driver Quick PIN Login for Ride Request Inbox */}
+      {staffReviewPinOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="เข้าสู่ระบบพี่เลี้ยงหรือคนขับรถเพื่อตอบรับคำขอ"
+          className="fixed inset-0 z-50 bg-[#3B2618]/45 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-[#FBFEFD] border-2 border-[#8FD0B9] p-5 shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <BearAvatar className="w-10 h-10 shrink-0" />
+                <div>
+                  <h2 className="text-base font-bold text-[#5C3A21] font-display">
+                    เข้าสู่ระบบพี่เลี้ยง / คนขับรถ
+                  </h2>
+                  <p className="text-[11px] text-[#7C5C4C]">
+                    กรอก PIN 4 หลัก เพื่ออนุมัติหรือแจ้งกลับคำขอพาไปข้างนอก
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!staffReviewChecking) setStaffReviewPinOpen(false);
+                }}
+                aria-label="ปิดหน้าต่าง"
+                className="p-1.5 rounded-xl bg-[#EEF9F4] border border-[#B6E4D4] text-[#5C3A21] hover:bg-[#D8F2E8]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div
+              className={`grid grid-cols-4 gap-2 max-w-[220px] mx-auto ${
+                staffReviewShake ? 'animate-pin-shake' : ''
+              }`}
+            >
+              {[0, 1, 2, 3].map((idx) => {
+                const filled = idx < staffReviewPinValue.length;
+                return (
+                  <div
+                    key={idx}
+                    className={`h-12 rounded-2xl border-2 flex items-center justify-center transition-all ${
+                      filled
+                        ? 'bg-[#D8F2E8] border-[#3B947C] text-[#287863] scale-[1.03]'
+                        : 'bg-white border-[#C1E8DA]'
+                    }`}
+                  >
+                    {filled ? (
+                      <BearPawIcon className="w-5 h-5" />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-[#B6E4D4]" />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {staffReviewChecking && (
+              <p className="text-center text-xs font-semibold text-[#287863]">
+                กำลังตรวจสอบรหัส PIN...
+              </p>
+            )}
+
+            {staffReviewError && (
+              <BearAlertBox variant="error">
+                <p className="text-xs font-semibold">{staffReviewError}</p>
+              </BearAlertBox>
+            )}
+
+            <div className="grid grid-cols-3 gap-2">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                <button
+                  key={digit}
+                  type="button"
+                  disabled={staffReviewChecking}
+                  onClick={() => handleStaffReviewPinDigit(digit)}
+                  className="min-h-[48px] rounded-2xl bg-white border-2 border-[#C1E8DA] text-lg font-bold text-[#4A2E20] tabular-nums hover:bg-[#EEF9F4] active:scale-95 transition-all disabled:opacity-50"
+                >
+                  {digit}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={staffReviewChecking}
+                onClick={() => {
+                  setStaffReviewPinValue('');
+                  setStaffReviewError('');
+                }}
+                className="min-h-[48px] rounded-2xl bg-[#EEF9F4] border-2 border-[#C1E8DA] text-xs font-semibold text-[#7C5C4C] flex items-center justify-center gap-1 active:scale-95 transition-all disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>ล้าง</span>
+              </button>
+              <button
+                type="button"
+                disabled={staffReviewChecking}
+                onClick={() => handleStaffReviewPinDigit('0')}
+                className="min-h-[48px] rounded-2xl bg-white border-2 border-[#C1E8DA] text-lg font-bold text-[#4A2E20] tabular-nums hover:bg-[#EEF9F4] active:scale-95 transition-all disabled:opacity-50"
+              >
+                0
+              </button>
+              <button
+                type="button"
+                disabled={staffReviewChecking}
+                onClick={() =>
+                  setStaffReviewPinValue((prev) => prev.slice(0, -1))
+                }
                 aria-label="ลบตัวเลข"
                 className="min-h-[48px] rounded-2xl bg-[#EEF9F4] border-2 border-[#C1E8DA] text-xs font-semibold text-[#7C5C4C] flex items-center justify-center gap-1 active:scale-95 transition-all disabled:opacity-50"
               >

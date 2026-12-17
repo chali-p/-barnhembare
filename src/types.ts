@@ -399,7 +399,25 @@ export interface DriverUnavailabilityRecord {
   nickname: string;
   date: string;
   createdByPin: string;
-  createdAt?: { seconds: number; nanoseconds: number } | Date | null;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
+}
+
+export type DriverRideRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface DriverRideRequestRecord {
+  id: string;
+  userId: string;
+  nickname: string;
+  requestDate: string;
+  destination: string;
+  departTime: string;
+  returnTime: string;
+  status: DriverRideRequestStatus;
+  replyNote?: string;
+  reviewedByPin?: string;
+  reviewedByName?: string;
+  reviewedAtMs?: number;
+  createdAt?: { seconds: number; nanoseconds?: number } | Date | null;
 }
 
 export interface OtLogRecord {

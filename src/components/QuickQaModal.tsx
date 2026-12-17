@@ -8,10 +8,12 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_DRIVER_STATUS,
+  DEFAULT_ROSTER_MODE,
   fetchAllReports,
   fetchDriverStatus,
   fetchDriverUnavailability,
   fetchOtLogs,
+  fetchRosterMode,
 } from '../firebase';
 import { RoutineLogRecord, RoutineSystemConfig } from '../types';
 import {
@@ -89,6 +91,7 @@ export function QuickQaModal({
     driverStatus: DEFAULT_DRIVER_STATUS,
     otLogs: [],
     driverUnavailability: [],
+    rosterMode: DEFAULT_ROSTER_MODE,
     loadedAtMs: Date.now(),
   });
 
@@ -99,12 +102,13 @@ export function QuickQaModal({
     setLoading(true);
     setLoadError('');
     try {
-      const [reports, driverStatus, otLogs, driverUnavailability] =
+      const [reports, driverStatus, otLogs, driverUnavailability, rosterMode] =
         await Promise.all([
           fetchAllReports(120),
           fetchDriverStatus().catch(() => DEFAULT_DRIVER_STATUS),
           fetchOtLogs(60).catch(() => []),
           fetchDriverUnavailability().catch(() => []),
+          fetchRosterMode().catch(() => DEFAULT_ROSTER_MODE),
         ]);
       setRemoteData({
         wakeups: reports.wakeups,
@@ -115,6 +119,7 @@ export function QuickQaModal({
         driverStatus,
         otLogs,
         driverUnavailability,
+        rosterMode,
         loadedAtMs: Date.now(),
       });
     } catch (err) {
@@ -390,7 +395,7 @@ export function QuickQaModal({
               autoFocus
               value={queryText}
               onChange={(e) => setQueryText(e.target.value)}
-              placeholder="ถามน้องหมีได้เลย... (เช่น ชื่อคน, วันที่, เบิกของ)"
+              placeholder="ถามน้องหมีได้เลย... (เช่น ชื่อคน, ตารางเวร, วันลา, กติกาใหม่, วันที่)"
               className="flex-1 min-w-0 bg-transparent py-2 text-sm text-[#4A2E20] placeholder:text-[#B09280] focus:outline-none"
             />
             {queryText && (
